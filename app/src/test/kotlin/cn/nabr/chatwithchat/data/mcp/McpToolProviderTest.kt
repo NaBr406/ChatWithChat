@@ -4,7 +4,6 @@ import cn.nabr.chatwithchat.data.tool.ToolApprovalAuthority
 import cn.nabr.chatwithchat.data.tool.ToolApprovalCoordinator
 import cn.nabr.chatwithchat.data.tool.ToolApprovalPolicy
 import cn.nabr.chatwithchat.data.tool.ToolCall
-import cn.nabr.chatwithchat.data.tool.ToolDefinition
 import cn.nabr.chatwithchat.data.tool.ToolEffect
 import cn.nabr.chatwithchat.data.tool.ToolEnablementOverrides
 import cn.nabr.chatwithchat.data.tool.ToolEnablementResolver
@@ -20,18 +19,17 @@ import io.modelcontextprotocol.kotlin.sdk.types.ImageContent
 import io.modelcontextprotocol.kotlin.sdk.types.ResourceLink
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import io.modelcontextprotocol.kotlin.sdk.types.TextResourceContents
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Test
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
 
 class McpToolProviderTest {
 
@@ -72,10 +70,10 @@ class McpToolProviderTest {
     }
 
     @Test
-    fun discoveryExposure_isResidentSoAServersToolsAreUsableAsASet() {
-        // A server is only useful as a set: pricing a basket needs the pricing tool visible at the same
-        // time as the menu tool. Overflow past the advertisement budget still falls back to discover_tools.
-        assertEquals(ToolExposure.Resident, provider().discoveryMetadata.exposure)
+    fun discoveryExposure_groupsToolsBehindTheirServer() {
+        val metadata = provider().discoveryMetadata
+        assertEquals(ToolExposure.OnDemand, metadata.exposure)
+        assertTrue(metadata.mcpServer != null)
     }
 
     @Test

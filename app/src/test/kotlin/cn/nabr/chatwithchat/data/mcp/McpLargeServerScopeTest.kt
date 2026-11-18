@@ -1,8 +1,8 @@
 package cn.nabr.chatwithchat.data.mcp
 
+import cn.nabr.chatwithchat.data.tool.McpToolScope
 import cn.nabr.chatwithchat.data.tool.ToolCall
 import cn.nabr.chatwithchat.data.tool.ToolCatalogEntry
-import cn.nabr.chatwithchat.data.tool.ToolDefinition
 import cn.nabr.chatwithchat.data.tool.ToolRegistry
 import cn.nabr.chatwithchat.data.tool.ToolScopePlanner
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
@@ -25,7 +25,7 @@ import org.junit.Test
  * appears at scale — a server whose tools do not all fit the advertisement budget.
  *
  * The property under test is not "all 29 fit". It is that the tools a task actually needs are reachable,
- * and that whatever does not fit is dropped by relevance rather than by alphabet.
+ * without advertising their schemas until the model selects the server.
  */
 class McpLargeServerScopeTest {
 
@@ -55,109 +55,32 @@ class McpLargeServerScopeTest {
     }
 
     @Test
-    fun theOrderingPathIsAdvertisedToTheModel() {
+    fun initialRequestOnlyAdvertisesServerSummary() {
         val scope = ToolScopePlanner().createScope(catalogEntries(), initialIntent = "帮我点一份巨无霸套餐")
 
-        val advertised = scope.advertisedToolNames
-        // Without these four in one scope the model cannot get from "I want a burger" to a placed order:
-        // find a store, list its menu, price the basket, submit it.
-        val missing = ORDERING_PATH.filterNot { tool -> namespaced(tool) in advertised }
-
-        assertEquals(
-            "the ordering path must survive the advertisement budget; advertised=${advertised.size} of $FIXTURE_COUNT",
-            emptyList<String>(),
-            missing
-        )
+        assertEquals(setOf(McpToolScope.LOAD_MCP_TOOLS), scope.advertisedToolNames)
+        val catalog = scope.definitions.single()
+        assertTrue(catalog.description.contains("29 个工具"))
+        assertTrue(catalog.toPromptText().length < 2_000)
+        assertTrue(ORDERING_PATH.none { catalog.description.contains(namespaced(it)) })
     }
 
     @Test
-    fun aTruncatedScopeStillLeavesDiscoveryReachable() {
-        // Deliberately far too small for 29 tools: the point is that overflow degrades rather than strands.
-        val scope = tightPlanner().createScope(catalogEntries(), initialIntent = "点餐")
+    fun loadingServerMakesEverySchemaAvailableEvenWithTightInitialBudget() {
+        val scope = ToolScopePlanner(maxAdvertisedTools = 4, maxAdvertisedSchemaChars = 2_000)
+            .createScope(catalogEntries(), initialIntent = "点餐")
 
-        assertTrue(
-            "an oversized server must keep discover_tools so the remainder stays reachable",
-            scope.contains(ToolDefinition.DiscoverTools.name)
-        )
+        val result = scope.loadMcpTools(ToolCall("load", McpToolScope.LOAD_MCP_TOOLS, """{"server":"mcd"}"""))
+
+        assertTrue(result.content, !result.isError)
+        assertEquals(FIXTURE_COUNT, scope.mcpExecutableToolNames.size)
+        assertEquals(2, scope.definitions.size)
+        val dispatcher = scope.definitions.single { it.name == McpToolScope.CALL_MCP_TOOL }
+        catalogEntries().forEach { entry ->
+            assertTrue(entry.definition.name, dispatcher.description.contains(entry.definition.toPromptText()))
+        }
+        assertTrue(ORDERING_PATH.all { namespaced(it) in scope.mcpExecutableToolNames })
     }
-
-    @Test
-    fun discoveryFindsStoreToolsFromAChineseQuery() {
-        val scope = tightPlanner().createScope(catalogEntries(), initialIntent = "点餐")
-
-        val result = scope.discover(discoverCall("查询附近的门店"))
-
-        // Every Chinese query used to score zero, so discovery returned nothing for a Chinese conversation.
-        // The assertion is on the returned set, not on one tool: the server has several store lookups
-        // (到店 / 外送 / 派对) and nothing in their Chinese text distinguishes "附近" — that word appears only
-        // in an English tool name. Demanding a specific winner would test a coin flip.
-        assertTrue("discovery must not error: ${result.content}", !result.isError)
-        val discovered = result.metadata["discovered_tool_names"].orEmpty()
-        assertTrue("a Chinese query must surface store tools, got: $discovered", discovered.contains("store"))
-    }
-
-    @Test
-    fun discoveryCanReturnMoreThanOneToolWhenTheServerOverflows() {
-        val scope = tightPlanner().createScope(catalogEntries(), initialIntent = "点餐")
-
-        val discovered = scope.discover(discoverCall("查询门店餐品价格"))
-            .metadata["discovered_tool_names"].orEmpty()
-            .split(',')
-            .filter { name -> name.isNotBlank() }
-
-        // Residents used to fill every slot, leaving discovery exactly one — so an overflowing server that
-        // needs four tools together could never assemble them, one call at a time.
-        assertTrue("discovery should deliver a set, got: $discovered", discovered.size > 1)
-    }
-
-    @Test
-    fun advertisedPromptCostStaysBounded() {
-        val scope = ToolScopePlanner().createScope(catalogEntries(), initialIntent = "点餐")
-        val cost = scope.definitions.sumOf { definition -> definition.toPromptText().length }
-
-        // Not a claim that this is a good number — a guard so a schema-shape change that inflates a 29-tool
-        // server's prompt cost fails here instead of silently truncating the ordering path.
-        assertTrue("advertised prompt cost grew unexpectedly: $cost chars", cost <= MAX_EXPECTED_PROMPT_CHARS)
-    }
-
-    @Test
-    fun theWholeServerFitsTheDefaultBudget() {
-        val scope = ToolScopePlanner().createScope(catalogEntries(), initialIntent = "帮我点一份巨无霸套餐")
-
-        // The budget is sized for exactly this shape of server, so discovery should not be needed at all.
-        assertEquals(FIXTURE_COUNT, scope.advertisedToolNames.count { name -> name.startsWith("mcp_") })
-    }
-
-    @Test
-    fun anOverflowingResidentSetIsCutByRelevanceNotAlphabet() {
-        // Room for a handful only. The store lookup sorts late alphabetically, so if it survives here the
-        // cut is being made on intent rather than on name.
-        val scope = ToolScopePlanner(maxAdvertisedTools = 8, maxAdvertisedSchemaChars = 48_000)
-            .createScope(catalogEntries(), initialIntent = "查询附近的门店")
-
-        assertTrue(
-            "relevance ranking must keep the matching tool; advertised=${scope.advertisedToolNames}",
-            namespaced("query-nearby-stores") in scope.advertisedToolNames
-        )
-    }
-
-    @Test
-    fun aQueryThatMatchesNothingIsNotReportedAsABudgetFailure() {
-        val scope = tightPlanner().createScope(catalogEntries(), initialIntent = "点餐")
-
-        val result = scope.discover(discoverCall("量子物理论文检索"))
-
-        // It used to return tool_scope_budget_exceeded, which sent the model retrying a query that was
-        // never the problem instead of rewording it.
-        assertTrue("a no-match query is not an error: ${result.content}", !result.isError)
-    }
-
-    /**
-     * A budget this server overflows, without being so small that nothing could fit anyway.
-     * 29 tools cost 23,544 chars, so 16 slots / 16,000 chars truncates on count — the realistic shape of
-     * overflow, and the case where discovery has to carry the remainder.
-     */
-    private fun tightPlanner() = ToolScopePlanner(maxAdvertisedTools = 16, maxAdvertisedSchemaChars = 16_000)
 
     private fun catalogEntries(): List<ToolCatalogEntry> {
         val registry = ToolRegistry(emptyList())
@@ -207,12 +130,14 @@ class McpLargeServerScopeTest {
     private companion object {
         private const val SERVER_ID = "mcd-fixture"
         private const val FIXTURE_COUNT = 29
-        private const val MAX_EXPECTED_PROMPT_CHARS = 24_000
 
         private val ORDERING_PATH =
             listOf("query-nearby-stores", "query-meals", "calculate-price", "create-order")
 
-        private val fixtureJson = Json { isLenient = true; ignoreUnknownKeys = true }
+        private val fixtureJson = Json {
+            isLenient = true
+            ignoreUnknownKeys = true
+        }
 
         private val SERVER = McpServerConfig(
             serverId = SERVER_ID,
@@ -224,12 +149,6 @@ class McpLargeServerScopeTest {
 
         private fun namespaced(toolName: String): String =
             "mcp_mcd_${toolName.replace('-', '_')}"
-
-        private fun discoverCall(query: String) = ToolCall(
-            id = "discover_1",
-            name = ToolDefinition.DiscoverTools.name,
-            arguments = """{"query":"$query"}"""
-        )
 
         /**
          * Rows are `name<<>>description<<>>schema`, one tool per record. Split on the record boundary

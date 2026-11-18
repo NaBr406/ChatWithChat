@@ -53,9 +53,13 @@ class ToolPromptBuilder(
         }.trim()
 
         val scratchpadPrefix = "\n\nTool scratchpad:\n"
+        // Loading a server must not evict all prior results merely because its full schemas exceed
+        // the initial prompt budget. The selected catalog is replaced, never accumulated, by the scope.
+        val loadedMcpChars = tools.filter { it.name == McpToolScope.CALL_MCP_TOOL }
+            .sumOf { it.toPromptText().length }
         val scratchpadBudget = minOf(
             config.toolResultInjectionLimit(),
-            maxPromptChars - promptPrefix.length - scratchpadPrefix.length
+            maxPromptChars + loadedMcpChars - promptPrefix.length - scratchpadPrefix.length
         ).coerceAtLeast(0)
         val boundedScratchpad = formatScratchpad(scratchpad, config, scratchpadBudget)
             ?.trimStart()
@@ -100,6 +104,12 @@ class ToolPromptBuilder(
         var usedDescriptionChars = 0
 
         return basicLines.indices.joinToString(separator = "\n") { index ->
+            val tool = distinctTools[index]
+            if (tool.name == McpToolScope.LOAD_MCP_TOOLS || tool.name == McpToolScope.CALL_MCP_TOOL) {
+                // These descriptions contain the server directory / complete loaded schemas. A first
+                // sentence summary would erase the capability catalog in JSON mode.
+                return@joinToString tool.toPromptText()
+            }
             val basic = basicLines[index]
             val detailed = detailedLines[index]
             val addedChars = detailed.length - basic.length

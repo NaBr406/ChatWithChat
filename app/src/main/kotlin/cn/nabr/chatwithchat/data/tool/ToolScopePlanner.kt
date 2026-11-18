@@ -31,6 +31,7 @@ class ToolScopePlanner(
     ): ToolScope {
         val candidates = entries
             .asSequence()
+            .filter { entry -> entry.discovery.mcpServer == null }
             .map { entry -> ToolScopeCandidate(entry.definition, entry.discovery) }
             .filter { candidate -> candidate.definition.name != ToolDefinition.DiscoverTools.name }
             .distinctBy { candidate -> candidate.definition.name }
@@ -43,38 +44,18 @@ class ToolScopePlanner(
             maxInitialOnDemandTools = maxInitialOnDemandTools,
             maxDiscoveryResults = maxDiscoveryResults,
             maxDiscoveryCalls = maxDiscoveryCalls,
-            advertisementSizer = advertisementSizer
+            advertisementSizer = advertisementSizer,
+            mcpScope = McpToolScope(entries)
         )
     }
 
     private companion object {
-        /**
-         * Advertisement budget, sized against a measured real server.
-         *
-         * A production ordering server (29 tools, Chinese descriptions, nested basket schemas) costs 23,544
-         * chars of prompt text — see `McpLargeServerScopeTest`. At the previous ceiling of 20 tools the
-         * *count* was what truncated it, not the chars, and the tools it dropped were the ones a task needs:
-         * a coherent server is only useful as a set, since the model cannot price a basket if it can see
-         * `calculate-price` but not `query-meals`.
-         *
-         * These are ceilings, not costs — nothing is advertised that the user did not enable. Overflow
-         * degrades by relevance now, and `shouldReserveDiscovery` keeps `discover_tools` reachable.
-         */
+        // Initial built-in schemas and MCP server summaries share this budget. An explicitly loaded
+        // server uses a single dispatcher with its complete catalog, outside the initial schema cap.
         private const val DEFAULT_MAX_ADVERTISED_TOOLS = 48
         private const val DEFAULT_MAX_ADVERTISED_SCHEMA_CHARS = 48_000
 
-        /**
-         * How many on-demand built-ins are pre-advertised before `discover_tools` is needed.
-         *
-         * This was one, on the reasoning that pre-advertising more than the single best intent match spends
-         * prompt budget on tools the request never asked for. The budget argument does not survive contact
-         * with the numbers: the whole built-in set costs a few hundred chars against a 48,000-char ceiling,
-         * and the tools that actually consume it are MCP servers, which are resident and never compete for
-         * these slots. What the ceiling of one bought instead was a coordination tax — any request needing
-         * two built-ins together had to spend a `discover_tools` round first, and whatever it discovered was
-         * only callable from the round after that. Requests that gave up mid-chain answered from the one
-         * tool they could see, which is the failure the user reported as "工具之间的协调差得离谱".
-         */
+        // Preload several matching built-ins so common multi-tool tasks do not require discovery.
         private const val DEFAULT_MAX_INITIAL_ON_DEMAND_TOOLS = 4
         private const val DEFAULT_MAX_DISCOVERY_RESULTS = 6
         private const val DEFAULT_MAX_DISCOVERY_CALLS = 3
@@ -89,14 +70,15 @@ class ToolScope internal constructor(
     private val maxInitialOnDemandTools: Int,
     private val maxDiscoveryResults: Int,
     private val maxDiscoveryCalls: Int,
-    private val advertisementSizer: ToolAdvertisementSizer
+    private val advertisementSizer: ToolAdvertisementSizer,
+    private val mcpScope: McpToolScope
 ) {
     private val candidatesByName = candidates.associateBy { candidate -> candidate.definition.name }
     private val advertisedNames = linkedSetOf<String>()
     private var discoveryCalls = 0
     private var reservedDiscoverySlots = 0
 
-    val definitions: List<ToolDefinition>
+    private val ordinaryDefinitions: List<ToolDefinition>
         get() = advertisedNames.mapNotNull { name ->
             if (name == ToolDefinition.DiscoverTools.name) {
                 ToolDefinition.DiscoverTools
@@ -105,8 +87,19 @@ class ToolScope internal constructor(
             }
         }
 
+    val definitions: List<ToolDefinition>
+        get() = ordinaryDefinitions + mcpScope.definitions
+
     val advertisedToolNames: Set<String>
-        get() = advertisedNames.toSet()
+        get() = definitions.mapTo(linkedSetOf(), ToolDefinition::name)
+
+    internal val mcpExecutableToolNames: Set<String>
+        get() = mcpScope.executableToolNames
+
+    internal fun loadMcpTools(call: ToolCall): ToolResult = mcpScope.load(call)
+
+    internal fun resolveMcpCall(call: ToolCall, allowedToolNames: Set<String>): Result<ToolCall> =
+        mcpScope.resolve(call, allowedToolNames)
 
     internal val maxDiscoveryRounds: Int
         get() = maxDiscoveryCalls.coerceAtLeast(0)
@@ -139,7 +132,7 @@ class ToolScope internal constructor(
         selectCandidates(initialIntent, maxInitialOnDemandTools).forEach(::advertise)
     }
 
-    fun contains(toolName: String): Boolean = toolName in advertisedNames
+    fun contains(toolName: String): Boolean = toolName in advertisedToolNames
 
     fun discover(call: ToolCall): ToolResult {
         val query = call.discoveryQuery().getOrElse { throwable ->
@@ -204,10 +197,13 @@ class ToolScope internal constructor(
         if (newCandidates.isEmpty()) return false
 
         val isDiscoveryControl = candidate.definition.name == ToolDefinition.DiscoverTools.name
-        val availableSlots = maxAdvertisedTools.coerceAtLeast(0) - advertisedNames.size -
+        val availableSlots = ordinaryToolLimit() - advertisedNames.size -
             if (isDiscoveryControl) 0 else reservedDiscoverySlots
         if (newCandidates.size > availableSlots) return false
-        val prospectiveDefinitions = definitions + newCandidates.map(ToolScopeCandidate::definition)
+        // Explicitly loaded MCP schemas are carried by one dispatcher, outside the initial schema
+        // budget. Otherwise a large selected server would silently lose tools again.
+        val prospectiveDefinitions = ordinaryDefinitions + listOfNotNull(mcpScope.catalogDefinition) +
+            newCandidates.map(ToolScopeCandidate::definition)
         val prospectiveCost = runCatching {
             advertisementSizer.estimateChars(prospectiveDefinitions)
         }.getOrElse {
@@ -230,13 +226,14 @@ class ToolScope internal constructor(
      * that most requests actually use.
      */
     private fun discoveryHeadroom(): Int {
-        val maxTools = maxAdvertisedTools.coerceAtLeast(0)
+        val maxTools = ordinaryToolLimit()
         val cap = (maxTools / DISCOVERY_HEADROOM_DIVISOR).coerceAtLeast(1)
         return maxDiscoveryResults.coerceAtLeast(1).coerceAtMost(cap)
     }
 
-    private fun shouldReserveDiscovery(residentCandidates: List<ToolScopeCandidate>): Boolean {        if (residentCandidates.isEmpty()) return false
-        val maxTools = maxAdvertisedTools.coerceAtLeast(0)
+    private fun shouldReserveDiscovery(residentCandidates: List<ToolScopeCandidate>): Boolean {
+        if (residentCandidates.isEmpty()) return false
+        val maxTools = ordinaryToolLimit()
         val hasOnDemandCandidates = candidates.any { candidate ->
             candidate.metadata.exposure == ToolExposure.OnDemand
         }
@@ -266,6 +263,9 @@ class ToolScope internal constructor(
 
     private fun isDiscoverable(candidate: ToolScopeCandidate): Boolean =
         candidate.definition.name !in advertisedNames && companionClosure(candidate) != null
+
+    private fun ordinaryToolLimit(): Int =
+        (maxAdvertisedTools.coerceAtLeast(0) - if (mcpScope.catalogDefinition != null) 2 else 0).coerceAtLeast(0)
 
     private fun companionClosure(candidate: ToolScopeCandidate): List<ToolScopeCandidate>? {
         val closure = mutableListOf<ToolScopeCandidate>()
@@ -359,7 +359,7 @@ internal data class ToolScopeCandidate(
 }
 
 internal fun Collection<ToolResult>.hasSuccessfulToolDiscovery(): Boolean = any { result ->
-    result.name == ToolDefinition.DiscoverTools.name &&
+    (result.name == ToolDefinition.DiscoverTools.name || result.name == McpToolScope.LOAD_MCP_TOOLS) &&
         !result.isError &&
         result.metadata["discovered_tool_names"]
             ?.split(',')

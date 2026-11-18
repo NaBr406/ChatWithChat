@@ -69,6 +69,8 @@ internal fun List<ToolCatalogEntry>.supersedesWebSearchShortcut(
  */
 data class ToolDiscoveryMetadata(
     val exposure: ToolExposure = ToolExposure.OnDemand,
+    /** MCP tools are advertised as a server catalog until the model explicitly loads that server. */
+    val mcpServer: McpServerDiscovery? = null,
     val intentTags: Set<String> = emptySet(),
     val requiredCompanionToolNames: Set<String> = emptySet(),
     val priority: Int = 0,
@@ -89,3 +91,8 @@ enum class ToolExposure {
     Resident,
     OnDemand
 }
+
+data class McpServerDiscovery(
+    val id: String,
+    val displayName: String
+)

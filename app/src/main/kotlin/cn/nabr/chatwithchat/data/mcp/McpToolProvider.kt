@@ -1,5 +1,6 @@
 package cn.nabr.chatwithchat.data.mcp
 
+import cn.nabr.chatwithchat.data.tool.McpServerDiscovery
 import cn.nabr.chatwithchat.data.tool.ToolApprovalPolicy
 import cn.nabr.chatwithchat.data.tool.ToolCall
 import cn.nabr.chatwithchat.data.tool.ToolCategory
@@ -82,20 +83,10 @@ class McpToolProvider(
         enablementGroup = ToolEnablementGroup.McpServer
     )
 
-    /**
-     * Resident, not on-demand.
-     *
-     * A configured MCP server is only useful as a set: the model cannot price a basket if it can see
-     * `query-meals` but not `calculate-price`. Hiding the set behind `discover_tools` also leaned on the
-     * intent matcher, which cannot help a CJK query — `ToolScopePlanner.discoveryWords` tokenizes on word
-     * boundaries, so a Chinese description collapses to a single long token that no short query contains.
-     *
-     * The advertisement budget was raised to fit a whole server. A server larger than the budget still
-     * degrades safely: `shouldReserveDiscovery` keeps a `discover_tools` slot, so the tools that did not
-     * fit stay reachable — just alphabetically rather than by relevance.
-     */
+    /** ToolScope groups these tools by server and exposes schemas only after an explicit load. */
     override val discoveryMetadata: ToolDiscoveryMetadata = ToolDiscoveryMetadata(
-        exposure = ToolExposure.Resident,
+        exposure = ToolExposure.OnDemand,
+        mcpServer = McpServerDiscovery(server.alias, server.displayName),
         intentTags = descriptor.intentTags(),
         // A configured server is first-party data the open web does not have. Without this the pre-flight
         // web-search shortcut answered the turn before the tool loop ever ran, and a connected server looked
@@ -216,10 +207,11 @@ class McpToolProvider(
     private fun ContentBlock.textForModelOrNull(): String? = when (this) {
         is TextContent -> text
         is EmbeddedResource -> when (val contents = resource) {
-            is TextResourceContents -> contents.uri
-                .takeIf { uri -> uri.isNotBlank() }
-                ?.let { uri -> "[resource $uri]\n${contents.text}" }
-                ?: contents.text
+            is TextResourceContents ->
+                contents.uri
+                    .takeIf { uri -> uri.isNotBlank() }
+                    ?.let { uri -> "[resource $uri]\n${contents.text}" }
+                    ?: contents.text
             // A blob is base64 bytes: forwarding it would spend the whole result budget on something the
             // model cannot read, so it is counted as omitted like an image.
             else -> null
@@ -299,9 +291,7 @@ class McpToolProvider(
  * on. They are capped because a verbose description would otherwise swamp the name-derived terms, and only
  * word-shaped tokens are kept.
  *
- * This helps Latin-script queries. It does little for CJK, where `ToolScopePlanner.discoveryWords`
- * tokenizes on word boundaries and a Chinese phrase becomes one long token — which is why MCP tools are
- * advertised as [ToolExposure.Resident] rather than relying on this matching at all.
+ * MCP server selection does not depend on this intent matcher.
  */
 private fun McpToolDescriptor.intentTags(): Set<String> {
     val fromName = toolName.split('_', '-', '.', '/')

@@ -267,18 +267,35 @@ class ToolLoopOrchestrator(
         onProgress: suspend (ApiState) -> Unit = {}
     ): List<ToolResult> {
         val activeToolNames = scope.advertisedToolNames.intersect(allowedToolNames)
+        val mcpToolNames = scope.mcpExecutableToolNames
         val availableCalls = calls.selectAvailable(activeToolNames) { call ->
             // A tool that stopped being advertised because its budget ran out is refused for that reason,
             // not for not existing.
             executionSession.exhaustionReason(call.name) ?: "tool_unavailable:${call.name}"
         }
-        val (allowedCalls, budgetRejectedCalls) = executionSession.select(availableCalls.allowed)
-        val rejectedCalls = availableCalls.rejected + budgetRejectedCalls
+        val routingFailures = mutableListOf<ToolResult>()
+        val routedCalls = availableCalls.allowed.mapNotNull { call ->
+            if (call.name != McpToolScope.CALL_MCP_TOOL) {
+                call
+            } else {
+                scope.resolveMcpCall(call, mcpToolNames).getOrElse { failure ->
+                    val message = failure.message.orEmpty()
+                    val code = if (message.startsWith("tool_unavailable:")) "tool_unavailable" else "tool_arguments_invalid"
+                    routingFailures += call.errorResult(message, code)
+                    null
+                }
+            }
+        }
+        // Budget, validation, approvals and progress labels all use the underlying MCP tool identity.
+        val (allowedCalls, budgetRejectedCalls) = executionSession.select(routedCalls)
+        val rejectedCalls = availableCalls.rejected + routingFailures + budgetRejectedCalls
         rejectedCalls.forEach { rejected ->
             onProgress(ApiState.ToolFailed(rejected.name, rejected.content))
         }
 
-        val scopeControlCalls = allowedCalls.filter { call -> call.name == ToolDefinition.DiscoverTools.name }
+        val scopeControlCalls = allowedCalls.filter { call ->
+            call.name == ToolDefinition.DiscoverTools.name || call.name == McpToolScope.LOAD_MCP_TOOLS
+        }
         val ordinaryCalls = allowedCalls - scopeControlCalls.toSet()
         val scopeResults = mutableMapOf<String, ToolResult>()
         scopeControlCalls.forEach { call ->
@@ -286,13 +303,19 @@ class ToolLoopOrchestrator(
         }
         val ordinaryResults = executeCallsWithProgress(
             calls = ordinaryCalls,
-            activeToolNames = activeToolNames,
+            activeToolNames = activeToolNames + mcpToolNames,
             sessionState = executionSession.state,
             onProgress = onProgress
         ).associateBy(ToolResult::callId)
-        val rawResults = allowedCalls.map { call ->
-            scopeResults[call.id] ?: ordinaryResults.getValue(call.id)
-        } + rejectedCalls
+        val resultNames = calls.associate { call -> call.id to call.name }
+        val rawResults = (
+            allowedCalls.map { call ->
+                scopeResults[call.id] ?: ordinaryResults.getValue(call.id)
+            } + rejectedCalls
+            ).map { result ->
+            // Preserve the function name used on the wire (required by Gemini and the JSON scratchpad).
+            result.copy(name = resultNames[result.callId] ?: result.name)
+        }
         return executionSession.bound(rawResults).also { results ->
             results.forEach { result -> toolExecutor.recordSessionResult(result, executionSession.state) }
         }
@@ -396,12 +419,13 @@ class ToolLoopOrchestrator(
         scope: ToolScope,
         onProgress: suspend (ApiState) -> Unit
     ): ToolResult {
-        onProgress(ApiState.ToolStarted(call.name, DISCOVER_TOOLS_PROGRESS_LABEL))
-        val result = scope.discover(call)
+        val label = if (call.name == McpToolScope.LOAD_MCP_TOOLS) "正在加载 MCP 工具" else DISCOVER_TOOLS_PROGRESS_LABEL
+        onProgress(ApiState.ToolStarted(call.name, label))
+        val result = if (call.name == McpToolScope.LOAD_MCP_TOOLS) scope.loadMcpTools(call) else scope.discover(call)
         if (result.isError) {
             onProgress(ApiState.ToolFailed(call.name, result.content, result.metadata["error_code"]))
         } else {
-            onProgress(ApiState.ToolFinished(call.name, DISCOVER_TOOLS_PROGRESS_LABEL))
+            onProgress(ApiState.ToolFinished(call.name, label))
         }
         return result
     }
