@@ -1,6 +1,7 @@
 package cn.nabr.chatwithchat.di
 
 import cn.nabr.chatwithchat.data.database.dao.McpDao
+import cn.nabr.chatwithchat.data.mcp.McpAutoApprovalPolicy
 import cn.nabr.chatwithchat.data.mcp.McpConnectionManager
 import cn.nabr.chatwithchat.data.mcp.McpServerRepository
 import cn.nabr.chatwithchat.data.mcp.McpServerRepositoryImpl
@@ -8,6 +9,7 @@ import cn.nabr.chatwithchat.data.mcp.McpServerUrlPolicy
 import cn.nabr.chatwithchat.data.mcp.McpToolRegistrar
 import cn.nabr.chatwithchat.data.mcp.McpToolRegistrarImpl
 import cn.nabr.chatwithchat.data.mcp.McpToolSync
+import cn.nabr.chatwithchat.data.tool.ToolAutoApprovalPolicy
 import cn.nabr.chatwithchat.data.tool.ToolRegistry
 import dagger.Module
 import dagger.Provides
@@ -27,6 +29,9 @@ annotation class McpHttpClient
 @Module
 @InstallIn(SingletonComponent::class)
 object McpModule {
+    @Provides
+    @Singleton
+    fun provideToolAutoApprovalPolicy(policy: McpAutoApprovalPolicy): ToolAutoApprovalPolicy = policy
 
     /**
      * A dedicated Ktor client rather than the shared [cn.nabr.chatwithchat.data.network.NetworkClient].

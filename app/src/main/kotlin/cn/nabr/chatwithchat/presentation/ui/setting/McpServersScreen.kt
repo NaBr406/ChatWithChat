@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -36,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -62,11 +64,8 @@ import cn.nabr.chatwithchat.presentation.common.settingsSwitchColors
 /**
  * MCP server management: one card per server, expanding to its tools.
  *
- * The screen leans on two ideas that come from the trust model rather than from layout taste. Server
- * annotations are shown but explicitly labelled as unverified server claims, because they carry no weight
- * in the security policy and a user should not read them as guarantees. And tools the app refused are
- * listed with their reason instead of being hidden, so a missing capability is explainable rather than
- * looking like a bug.
+ * Server annotations remain labelled as claims. The optional default-allow preference explains which
+ * claims it uses; rejected tools remain visible with the reason they cannot be loaded.
  */
 @Composable
 fun McpServersScreen(
@@ -97,7 +96,8 @@ fun McpServersScreen(
         onServerEnabledChange = viewModel::setServerEnabled,
         onRefreshClick = viewModel::refresh,
         onDeleteClick = { entry -> pendingDeleteServer = entry },
-        onToolEnabledChange = viewModel::setToolEnabled
+        onToolEnabledChange = viewModel::setToolEnabled,
+        onAllowLowRiskOperationsChange = viewModel::setAllowLowRiskOperations
     )
 
     if (showAddDialog) {
@@ -145,7 +145,8 @@ internal fun McpServersContent(
     onServerEnabledChange: (String, Boolean) -> Unit,
     onRefreshClick: (String) -> Unit,
     onDeleteClick: (McpServerCatalogEntry) -> Unit,
-    onToolEnabledChange: (String, Boolean) -> Unit
+    onToolEnabledChange: (String, Boolean) -> Unit,
+    onAllowLowRiskOperationsChange: (Boolean) -> Unit = {}
 ) {
     Scaffold(
         modifier = Modifier
@@ -181,6 +182,9 @@ internal fun McpServersContent(
             item(key = "trust-notice") {
                 McpTrustNotice()
             }
+            item(key = "low-risk-approval") {
+                McpLowRiskPreference(state.allowLowRiskOperations, onAllowLowRiskOperationsChange)
+            }
             if (state.catalog.isEmpty()) {
                 item(key = "empty") {
                     McpEmptyState(onAddClick = onAddClick)
@@ -202,6 +206,27 @@ internal fun McpServersContent(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun McpLowRiskPreference(enabled: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = settingsMaterialColors()
+    SettingsMaterialGroup {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(value = enabled, role = Role.Switch, onValueChange = onChange)
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.mcp_allow_low_risk), color = colors.primaryLabel, style = MaterialTheme.typography.bodyLarge)
+                Text(stringResource(R.string.mcp_allow_low_risk_description), color = colors.secondaryLabel, style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked = enabled, onCheckedChange = null, colors = settingsSwitchColors())
         }
     }
 }

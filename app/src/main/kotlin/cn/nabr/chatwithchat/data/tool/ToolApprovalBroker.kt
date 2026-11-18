@@ -10,7 +10,8 @@ import kotlinx.coroutines.flow.asStateFlow
 @Singleton
 class ToolApprovalBroker @Inject constructor(
     private val coordinator: ToolApprovalCoordinator,
-    private val sessionGrants: ToolApprovalSessionGrants = ToolApprovalSessionGrants()
+    private val sessionGrants: ToolApprovalSessionGrants = ToolApprovalSessionGrants(),
+    private val autoApprovalPolicy: ToolAutoApprovalPolicy = ToolAutoApprovalPolicy.Never
 ) {
     data class PendingApproval(
         val requestId: String,
@@ -71,6 +72,12 @@ class ToolApprovalBroker @Inject constructor(
      * caller that cannot identify the conversation falls back to strict per-call approval.
      */
     suspend fun awaitApproval(call: ToolCall, chatId: Int = 0, turnKey: String? = null): Decision {
+        if (autoApprovalPolicy.allows(call)) {
+            return coordinator.approveFromDefaultPolicy(call, chatId = chatId, turnKey = turnKey)
+                .getOrNull()
+                ?.let(Decision::WithContext)
+                ?: Decision.Unavailable
+        }
         val scopeKey = coordinator.sessionApprovalScope(call.name)
         if (scopeKey != null && sessionGrants.isGranted(chatId, scopeKey)) {
             return coordinator.approveFromSessionGrant(call, chatId = chatId, turnKey = turnKey)

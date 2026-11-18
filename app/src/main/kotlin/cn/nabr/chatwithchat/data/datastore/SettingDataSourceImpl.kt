@@ -18,7 +18,8 @@ import kotlinx.coroutines.flow.map
 
 class SettingDataSourceImpl @Inject constructor(
     private val dataStore: DataStore<Preferences>
-) : SettingDataSource, ContextWindowOverrideStore {
+) : SettingDataSource,
+    ContextWindowOverrideStore {
     private val apiStatusMap = mapOf(
         ApiType.OPENAI to booleanPreferencesKey("openai_status"),
         ApiType.GLM to booleanPreferencesKey("glm_status"),
@@ -86,6 +87,7 @@ class SettingDataSourceImpl @Inject constructor(
     private val memoryMaintenanceNotificationsEnabledKey = booleanPreferencesKey("memory_maintenance_notifications_enabled")
     private val automaticStickerRepliesEnabledKey = booleanPreferencesKey("automatic_sticker_replies_enabled")
     private val toolCallingModeKey = stringPreferencesKey("tool_calling_mode")
+    private val mcpAllowLowRiskOperationsKey = booleanPreferencesKey("mcp_allow_low_risk_operations")
     private val enabledToolNamesKey = stringSetPreferencesKey("enabled_tool_names")
     private val disabledToolNamesKey = stringSetPreferencesKey("disabled_tool_names")
     private val webSearchModeKey = stringPreferencesKey("web_search_mode")
@@ -193,6 +195,10 @@ class SettingDataSourceImpl @Inject constructor(
         dataStore.edit { pref ->
             pref[toolCallingModeKey] = mode
         }
+    }
+
+    override suspend fun updateMcpAllowLowRiskOperations(enabled: Boolean) {
+        dataStore.edit { pref -> pref[mcpAllowLowRiskOperationsKey] = enabled }
     }
 
     override suspend fun updateToolEnabled(toolName: String, enabled: Boolean) {
@@ -329,6 +335,10 @@ class SettingDataSourceImpl @Inject constructor(
         pref[toolCallingModeKey]
     }.first()
 
+    override suspend fun getMcpAllowLowRiskOperations(): Boolean? = dataStore.data.map { pref ->
+        pref[mcpAllowLowRiskOperationsKey]
+    }.first()
+
     override suspend fun getEnabledToolNames(): Set<String> = dataStore.data.map { pref ->
         pref[enabledToolNamesKey].orEmpty()
     }.first()
@@ -355,5 +365,4 @@ class SettingDataSourceImpl @Inject constructor(
 
     private fun contextWindowOverrideKey(platformUid: String) =
         intPreferencesKey("context_window_override_$platformUid")
-
 }

@@ -16,6 +16,17 @@ import org.junit.Test
 
 class SettingDataSourceImplTest {
     @Test
+    fun mcpLowRiskPreferencePersistsAndCanBeRevoked() = runBlocking {
+        val store = InMemoryPreferencesDataStore()
+        val source = SettingDataSourceImpl(store)
+        assertEquals(null, source.getMcpAllowLowRiskOperations())
+        source.updateMcpAllowLowRiskOperations(true)
+        assertEquals(true, SettingDataSourceImpl(store).getMcpAllowLowRiskOperations())
+        source.updateMcpAllowLowRiskOperations(false)
+        assertEquals(false, SettingDataSourceImpl(store).getMcpAllowLowRiskOperations())
+    }
+
+    @Test
     fun `memory model preference persists and clears its fixed pair atomically`() = runBlocking {
         val dataStore = InMemoryPreferencesDataStore()
         val dataSource = SettingDataSourceImpl(dataStore)

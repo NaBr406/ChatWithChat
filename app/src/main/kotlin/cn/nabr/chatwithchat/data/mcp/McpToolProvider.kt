@@ -47,15 +47,8 @@ interface McpToolInvoker {
 /**
  * Bridges one MCP tool into the app's tool platform.
  *
- * Every instance is write-capable and requires per-call approval, regardless of what the server said
- * about it. That is the whole trust model: [McpToolAnnotations] arrive from an unverified third party, the
- * MCP spec says a client must not make security decisions from them, and this app does not. The hints are
- * carried for display only.
- *
- * Two consequences fall out of that policy for free:
- * `ToolEnablementResolver.isSafeForDefaultEnablement` refuses to default-enable a write-capable tool, so
- * an MCP tool stays off until the user explicitly turns it on; and `ToolExecutor` routes every call
- * through `ToolApprovalBroker`, so the user confirms each invocation.
+ * Every instance retains a write-capable policy and a call-bound authorization token. The user's
+ * optional MCP default-allow preference can supply that authorization without opening a dialog.
  */
 class McpToolProvider(
     private val server: McpServerConfig,
@@ -102,6 +95,9 @@ class McpToolProvider(
         effect = ToolEffect.EXTERNAL_WRITE,
         approvalPolicy = ToolApprovalPolicy.REQUIRE_EACH_CALL
     )
+
+    /** User-selected classification: an omitted destructive hint also qualifies. */
+    val isLowRiskOperation: Boolean = descriptor.annotations.destructiveHint != true
 
     /**
      * Narrowed to one server *and* one tool on purpose.

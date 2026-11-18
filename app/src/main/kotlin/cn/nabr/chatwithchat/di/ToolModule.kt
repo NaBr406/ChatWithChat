@@ -20,6 +20,7 @@ import cn.nabr.chatwithchat.data.tool.ToolApprovalBroker
 import cn.nabr.chatwithchat.data.tool.ToolApprovalCoordinator
 import cn.nabr.chatwithchat.data.tool.ToolApprovalSessionGrants
 import cn.nabr.chatwithchat.data.tool.ToolAuditSink
+import cn.nabr.chatwithchat.data.tool.ToolAutoApprovalPolicy
 import cn.nabr.chatwithchat.data.tool.ToolExecutionContextFactory
 import cn.nabr.chatwithchat.data.tool.ToolExecutor
 import cn.nabr.chatwithchat.data.tool.ToolLoopOrchestrator
@@ -93,8 +94,9 @@ object ToolModule {
     @Singleton
     fun provideToolApprovalBroker(
         coordinator: ToolApprovalCoordinator,
-        sessionGrants: ToolApprovalSessionGrants
-    ): ToolApprovalBroker = ToolApprovalBroker(coordinator, sessionGrants)
+        sessionGrants: ToolApprovalSessionGrants,
+        autoApprovalPolicy: ToolAutoApprovalPolicy
+    ): ToolApprovalBroker = ToolApprovalBroker(coordinator, sessionGrants, autoApprovalPolicy)
 
     @Provides
     @Singleton

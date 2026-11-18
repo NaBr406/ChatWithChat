@@ -2,24 +2,24 @@ package cn.nabr.chatwithchat.presentation.ui.setting
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dagger.hilt.android.lifecycle.HiltViewModel
+import cn.nabr.chatwithchat.data.mcp.McpConnectionManager
 import cn.nabr.chatwithchat.data.mcp.McpProbeResult
 import cn.nabr.chatwithchat.data.mcp.McpServerCatalogEntry
 import cn.nabr.chatwithchat.data.mcp.McpServerConfig
 import cn.nabr.chatwithchat.data.mcp.McpServerRepository
 import cn.nabr.chatwithchat.data.mcp.McpServerUrlPolicy
-import cn.nabr.chatwithchat.data.mcp.McpConnectionManager
 import cn.nabr.chatwithchat.data.mcp.McpSyncResult
 import cn.nabr.chatwithchat.data.mcp.McpToolDescriptor
 import cn.nabr.chatwithchat.data.mcp.McpToolRegistrar
 import cn.nabr.chatwithchat.data.mcp.McpToolSync
 import cn.nabr.chatwithchat.data.mcp.McpTransport
+import cn.nabr.chatwithchat.data.mcp.McpUrlRejection
 import cn.nabr.chatwithchat.data.mcp.mcpServerScopePrefix
 import cn.nabr.chatwithchat.data.mcp.mcpToolScopeKey
-import cn.nabr.chatwithchat.data.mcp.McpUrlRejection
 import cn.nabr.chatwithchat.data.repository.SettingRepository
 import cn.nabr.chatwithchat.data.tool.ToolApprovalSessionGrants
 import cn.nabr.chatwithchat.data.tool.ToolEnablementOverrides
+import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,7 +49,8 @@ data class McpServersUiState(
     val overrides: ToolEnablementOverrides = ToolEnablementOverrides(),
     val busyServerIds: Set<String> = emptySet(),
     val expandedServerIds: Set<String> = emptySet(),
-    val isAddingServer: Boolean = false
+    val isAddingServer: Boolean = false,
+    val allowLowRiskOperations: Boolean = false
 ) {
     fun isToolEnabled(tool: McpToolDescriptor): Boolean =
         tool.namespacedName !in overrides.disabledToolNames &&
@@ -85,6 +86,8 @@ class McpServersViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             refreshOverrides()
+            val allowLowRiskOperations = settingRepository.fetchMcpAllowLowRiskOperations()
+            _uiState.update { it.copy(allowLowRiskOperations = allowLowRiskOperations) }
             repository.observeCatalog().collect { catalog ->
                 _uiState.update { state -> state.copy(catalog = catalog) }
             }
@@ -229,6 +232,15 @@ class McpServersViewModel @Inject constructor(
                         ?.let { tool -> sessionGrants.revokeByPrefix(mcpToolScopeKey(tool.serverId, tool.toolName)) }
                 }
                 refreshOverrides()
+            }
+        }
+    }
+
+    fun setAllowLowRiskOperations(enabled: Boolean) {
+        viewModelScope.launch {
+            overridesMutex.withLock {
+                settingRepository.updateMcpAllowLowRiskOperations(enabled)
+                _uiState.update { it.copy(allowLowRiskOperations = enabled) }
             }
         }
     }

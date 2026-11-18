@@ -3,9 +3,9 @@ package cn.nabr.chatwithchat.presentation.ui.setting
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -94,8 +94,7 @@ class McpServersScreenInstrumentedTest {
 
         // A tool cannot be armed on a server that is switched off, so the control says so.
         composeRule.onNodeWithText("read_file").assertIsDisplayed()
-        // Index 0 is the server switch (still usable, to turn the server on); index 1 is the tool switch.
-        composeRule.onAllNodes(isToggleable())[1].assertIsNotEnabled()
+        composeRule.onAllNodes(isToggleable() and !isEnabled()).assertCountEquals(1)
     }
 
     @Test
@@ -134,9 +133,21 @@ class McpServersScreenInstrumentedTest {
         assertEquals(SERVER_ID, expandedId)
     }
 
+    @Test
+    fun lowRiskPreferenceExplainsMissingHintsAndReportsToggle() {
+        var selected: Boolean? = null
+        render(McpServersUiState(), onAllowLowRiskOperationsChange = { selected = it })
+
+        composeRule.onNodeWithText(context.getString(R.string.mcp_allow_low_risk_description)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.mcp_allow_low_risk)).performClick()
+
+        assertEquals(true, selected)
+    }
+
     private fun render(
         state: McpServersUiState,
-        onToggleExpanded: (String) -> Unit = {}
+        onToggleExpanded: (String) -> Unit = {},
+        onAllowLowRiskOperationsChange: (Boolean) -> Unit = {}
     ) {
         composeRule.setContent {
             ChatWithChatTheme {
@@ -149,7 +160,8 @@ class McpServersScreenInstrumentedTest {
                     onServerEnabledChange = { _, _ -> },
                     onRefreshClick = {},
                     onDeleteClick = {},
-                    onToolEnabledChange = { _, _ -> }
+                    onToolEnabledChange = { _, _ -> },
+                    onAllowLowRiskOperationsChange = onAllowLowRiskOperationsChange
                 )
             }
         }

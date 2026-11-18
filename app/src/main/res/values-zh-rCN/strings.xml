@@ -790,7 +790,9 @@ Referer: https://example.com</string>
     <string name="mcp_servers_description">接入远程 MCP 服务器，按工具逐个启用</string>
     <string name="mcp_add_server">添加服务器</string>
     <string name="mcp_add_server_description">填写远程 MCP 服务器地址。新服务器默认关闭，需要你逐个启用它的工具。</string>
-    <string name="mcp_trust_notice">MCP 工具来自第三方服务器，一律按"可写入"处理：默认关闭，启用后每次调用都需要你确认。服务器自己声明的"只读"等标记仅作展示，不会降低这道确认。</string>
+    <string name="mcp_trust_notice">模型起初只看到 MCP 服务器列表和用途概要，按需加载所选服务器全部已启用工具。工具默认关闭；调用时按你的授权设置确认。</string>
+    <string name="mcp_allow_low_risk">默认允许低风险操作</string>
+    <string name="mcp_allow_low_risk_description">开启后，服务端未标记为破坏性的操作将自动允许，包括没有提供风险标记的工具。标记为破坏性的操作仍按现有授权设置确认。</string>
     <string name="mcp_empty_title">还没有 MCP 服务器</string>
     <string name="mcp_empty_description">点这里或右上角加号添加一个远程 MCP 服务器</string>
     <string name="mcp_refresh_tools">刷新工具列表</string>

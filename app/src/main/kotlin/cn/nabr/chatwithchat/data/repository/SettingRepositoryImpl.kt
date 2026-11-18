@@ -142,6 +142,9 @@ class SettingRepositoryImpl @Inject constructor(
     override suspend fun fetchAutomaticStickerRepliesEnabled(): Boolean =
         settingDataSource.getAutomaticStickerRepliesEnabled() ?: true
 
+    override suspend fun fetchMcpAllowLowRiskOperations(): Boolean =
+        settingDataSource.getMcpAllowLowRiskOperations() ?: false
+
     override suspend fun fetchToolCallingMode(): ToolCallingMode =
         ToolCallingMode.fromStorageValue(settingDataSource.getToolCallingMode())
 
@@ -263,6 +266,10 @@ class SettingRepositoryImpl @Inject constructor(
 
     override suspend fun updateAutomaticStickerRepliesEnabled(enabled: Boolean) {
         settingDataSource.updateAutomaticStickerRepliesEnabled(enabled)
+    }
+
+    override suspend fun updateMcpAllowLowRiskOperations(enabled: Boolean) {
+        settingDataSource.updateMcpAllowLowRiskOperations(enabled)
     }
 
     override suspend fun updateToolCallingMode(mode: ToolCallingMode) {

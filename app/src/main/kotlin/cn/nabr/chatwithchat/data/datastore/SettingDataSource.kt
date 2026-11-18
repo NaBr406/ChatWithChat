@@ -21,6 +21,7 @@ interface SettingDataSource {
     suspend fun updateMemoryMaintenanceNotificationsEnabled(enabled: Boolean)
     suspend fun updateAutomaticStickerRepliesEnabled(enabled: Boolean)
     suspend fun updateToolCallingMode(mode: String)
+    suspend fun updateMcpAllowLowRiskOperations(enabled: Boolean)
     suspend fun updateToolEnabled(toolName: String, enabled: Boolean)
     suspend fun updateWebSearchMode(mode: String)
     suspend fun updateWebSearchBackend(backend: String)
@@ -43,6 +44,7 @@ interface SettingDataSource {
     suspend fun getMemoryMaintenanceNotificationsEnabled(): Boolean?
     suspend fun getAutomaticStickerRepliesEnabled(): Boolean?
     suspend fun getToolCallingMode(): String?
+    suspend fun getMcpAllowLowRiskOperations(): Boolean?
     suspend fun getEnabledToolNames(): Set<String>
     suspend fun getDisabledToolNames(): Set<String>
     suspend fun getWebSearchMode(): String?

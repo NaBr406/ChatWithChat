@@ -28,6 +28,7 @@ interface SettingRepository {
     suspend fun fetchMemoryMaintenanceNotificationsEnabled(): Boolean
     suspend fun fetchAutomaticStickerRepliesEnabled(): Boolean = true
     suspend fun fetchToolCallingMode(): ToolCallingMode
+    suspend fun fetchMcpAllowLowRiskOperations(): Boolean = false
     suspend fun fetchDisabledToolNames(): Set<String>
     suspend fun fetchToolEnablementOverrides(): ToolEnablementOverrides = ToolEnablementOverrides(
         disabledToolNames = fetchDisabledToolNames()
@@ -54,6 +55,7 @@ interface SettingRepository {
     suspend fun updateMemoryMaintenanceNotificationsEnabled(enabled: Boolean)
     suspend fun updateAutomaticStickerRepliesEnabled(enabled: Boolean) = Unit
     suspend fun updateToolCallingMode(mode: ToolCallingMode)
+    suspend fun updateMcpAllowLowRiskOperations(enabled: Boolean)
     suspend fun updateToolEnabled(toolName: String, enabled: Boolean)
     suspend fun updateWebSearchMode(mode: WebSearchMode)
     suspend fun updateWebSearchBackend(backend: WebSearchBackend)

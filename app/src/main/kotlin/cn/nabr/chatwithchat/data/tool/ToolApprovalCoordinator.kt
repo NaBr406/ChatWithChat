@@ -79,6 +79,19 @@ class ToolApprovalCoordinator @Inject constructor(
         call: ToolCall,
         chatId: Int = 0,
         turnKey: String? = null
+    ): Result<ToolExecutionContext> = approveFromStandingGrant(call, chatId, turnKey)
+
+    /** The broker has checked the current user preference; mint a token bound to this exact call. */
+    internal fun approveFromDefaultPolicy(
+        call: ToolCall,
+        chatId: Int = 0,
+        turnKey: String? = null
+    ): Result<ToolExecutionContext> = approveFromStandingGrant(call, chatId, turnKey)
+
+    private fun approveFromStandingGrant(
+        call: ToolCall,
+        chatId: Int,
+        turnKey: String?
     ): Result<ToolExecutionContext> = runCatching {
         val entry = toolRegistry.catalogEntryFor(call.name)
             ?: throw IllegalArgumentException("unknown_tool:${call.name}")

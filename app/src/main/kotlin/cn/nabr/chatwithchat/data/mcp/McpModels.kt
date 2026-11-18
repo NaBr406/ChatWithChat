@@ -40,9 +40,9 @@ data class McpServerConfig(
 /**
  * Hints a server volunteers about one of its tools.
  *
- * Recorded for display only. The MCP spec is explicit that a client must not make security decisions
- * from these, and this app does not: every bridged tool gets the same write-capable policy regardless of
- * what the server claims. Showing them still helps a user judge a server before enabling its tools.
+ * Displayed as server-provided claims. If the user opts into default low-risk approval,
+ * destructiveHint != true qualifies, including an omitted hint. Every call still receives its own
+ * authorization token; a hint alone never enables a tool or opts the user into that preference.
  */
 data class McpToolAnnotations(
     val title: String? = null,

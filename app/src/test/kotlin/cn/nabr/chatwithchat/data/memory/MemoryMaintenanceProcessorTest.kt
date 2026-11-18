@@ -703,6 +703,7 @@ internal class FakeMaintenanceSettingRepository(
     override suspend fun updateMemoryModelPreference(preference: MemoryModelPreference) = Unit
     override suspend fun updateMemoryMaintenanceNotificationsEnabled(enabled: Boolean) = Unit
     override suspend fun updateToolCallingMode(mode: ToolCallingMode) = Unit
+    override suspend fun updateMcpAllowLowRiskOperations(enabled: Boolean) = Unit
     override suspend fun updateToolEnabled(toolName: String, enabled: Boolean) = Unit
     override suspend fun updateWebSearchMode(mode: WebSearchMode) = Unit
     override suspend fun updateWebSearchBackend(backend: WebSearchBackend) = Unit
