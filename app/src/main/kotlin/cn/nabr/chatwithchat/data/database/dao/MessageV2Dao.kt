@@ -10,6 +10,9 @@ import cn.nabr.chatwithchat.data.database.entity.MessageV2
 @Dao
 interface MessageV2Dao {
 
+    @Query("SELECT * FROM messages_v2 WHERE chat_id = :chatId ORDER BY created_at ASC, message_id ASC LIMIT 21 OFFSET :offset")
+    suspend fun getHistoryMessages(chatId: Int, offset: Int): List<MessageV2>
+
     @Query("SELECT * FROM messages_v2 WHERE chat_id=:chatInt")
     suspend fun loadMessages(chatInt: Int): List<MessageV2>
 

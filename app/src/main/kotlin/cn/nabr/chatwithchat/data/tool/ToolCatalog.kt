@@ -20,6 +20,7 @@ data class ToolSettingsMetadata(
 enum class ToolEnablementGroup {
     General,
     AutomaticStickerReplies,
+    Memory,
 
     /**
      * Tools bridged from an MCP server. Grouped so the general tool list can exclude them — a server

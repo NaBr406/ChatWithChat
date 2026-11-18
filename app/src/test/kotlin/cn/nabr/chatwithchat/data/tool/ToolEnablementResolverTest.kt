@@ -9,6 +9,31 @@ class ToolEnablementResolverTest {
     private val resolver = ToolEnablementResolver()
 
     @Test
+    fun `history tools follow memory setting instead of individual overrides`() {
+        val history = listOf(ToolDefinition.SearchConversations, ToolDefinition.ReadConversations).map { definition ->
+            ToolCatalogEntry(
+                definition = definition,
+                settings = ToolSettingsMetadata(
+                    userVisible = false,
+                    userOverrideAllowed = false,
+                    enablementGroup = ToolEnablementGroup.Memory
+                ),
+                permissionRequirements = emptyList(),
+                securityPolicy = ToolSecurityPolicy.ReadOnlyPrivate
+            )
+        }
+        val names = history.map { it.definition.name }.toSet()
+        assertEquals(
+            emptySet<String>(),
+            resolver.enabledToolNames(history, ToolEnablementOverrides(enabledToolNames = names), memoryEnabled = false)
+        )
+        assertEquals(
+            names,
+            resolver.enabledToolNames(history, ToolEnablementOverrides(disabledToolNames = names), memoryEnabled = true)
+        )
+    }
+
+    @Test
     fun `provider defaults apply when no override exists`() {
         val publicTool = catalogEntry("public", defaultEnabled = true, isSensitive = false)
         val sensitiveTool = catalogEntry("sensitive", defaultEnabled = false, isSensitive = true)

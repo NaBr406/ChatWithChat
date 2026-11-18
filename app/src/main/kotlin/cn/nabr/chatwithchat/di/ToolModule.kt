@@ -1,15 +1,12 @@
 package cn.nabr.chatwithchat.di
 
 import android.content.Context
-import dagger.Module
-import dagger.Provides
-import dagger.hilt.InstallIn
-import dagger.hilt.android.qualifiers.ApplicationContext
-import dagger.hilt.components.SingletonComponent
-import cn.nabr.chatwithchat.data.sticker.StickerRepository
+import cn.nabr.chatwithchat.data.database.dao.ChatRoomV2Dao
 import cn.nabr.chatwithchat.data.database.dao.MemoryProposalDao
+import cn.nabr.chatwithchat.data.database.dao.MessageV2Dao
 import cn.nabr.chatwithchat.data.memory.MemoryProposalStore
 import cn.nabr.chatwithchat.data.memory.RoomMemoryProposalStore
+import cn.nabr.chatwithchat.data.sticker.StickerRepository
 import cn.nabr.chatwithchat.data.tool.AndroidAlarmLauncher
 import cn.nabr.chatwithchat.data.tool.AndroidDeviceLocationReader
 import cn.nabr.chatwithchat.data.tool.AndroidScheduleEventLauncher
@@ -29,9 +26,14 @@ import cn.nabr.chatwithchat.data.tool.ToolLoopOrchestrator
 import cn.nabr.chatwithchat.data.tool.ToolPermissionChecker
 import cn.nabr.chatwithchat.data.tool.ToolProvider
 import cn.nabr.chatwithchat.data.tool.ToolRegistry
+import cn.nabr.chatwithchat.data.visual.VisualAssetRepository
 import cn.nabr.chatwithchat.data.websearch.WebPageExtractor
 import cn.nabr.chatwithchat.data.websearch.WebSearchRepository
-import cn.nabr.chatwithchat.data.visual.VisualAssetRepository
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
 import javax.inject.Singleton
 import kotlin.jvm.JvmSuppressWildcards
 
@@ -47,6 +49,8 @@ object ToolModule {
         memoryProposalStore: MemoryProposalStore,
         visualAssetRepository: VisualAssetRepository,
         askUserQuestionBroker: AskUserQuestionBroker,
+        chatRoomDao: ChatRoomV2Dao,
+        messageDao: MessageV2Dao,
         @ApplicationContext context: Context
     ): List<ToolProvider> = BuiltInTools(
         webSearchRepository,
@@ -57,7 +61,9 @@ object ToolModule {
         stickerRepository,
         memoryProposalStore,
         visualAssetRepository,
-        askUserQuestionBroker
+        askUserQuestionBroker,
+        chatRoomDao,
+        messageDao
     ).providers()
 
     @Provides

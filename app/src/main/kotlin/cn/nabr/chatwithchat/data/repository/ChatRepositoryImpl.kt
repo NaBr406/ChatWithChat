@@ -421,7 +421,8 @@ class ChatRepositoryImpl @Inject constructor(
         val enabledToolNames = toolEnablementResolver.enabledToolNames(
             catalog = toolLoopOrchestrator.toolCatalog,
             overrides = toolEnablementOverrides,
-            automaticStickerRepliesEnabled = automaticStickerRepliesEnabled
+            automaticStickerRepliesEnabled = automaticStickerRepliesEnabled,
+            memoryEnabled = runCatching { settingRepository.fetchMemoryEnabled() }.getOrDefault(false)
         )
         val automaticStickerToolNames = toolLoopOrchestrator.toolCatalog
             .asSequence()

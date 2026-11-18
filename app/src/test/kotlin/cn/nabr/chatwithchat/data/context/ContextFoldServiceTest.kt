@@ -547,6 +547,12 @@ class ContextFoldServiceTest {
 
         override suspend fun loadMessages(chatInt: Int): List<MessageV2> = rows.filter { it.chatId == chatInt }
 
+        override suspend fun getHistoryMessages(chatId: Int, offset: Int): List<MessageV2> =
+            rows.filter { it.chatId == chatId }
+                .sortedWith(compareBy(MessageV2::createdAt, MessageV2::id))
+                .drop(offset)
+                .take(21)
+
         override suspend fun findChatIdByInitialRequestId(initialRequestId: Int): Int? = null
 
         override suspend fun searchMessagesByContent(query: String): List<Int> = emptyList()

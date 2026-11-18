@@ -10,6 +10,12 @@ import cn.nabr.chatwithchat.data.database.entity.ChatRoomV2
 @Dao
 interface ChatRoomV2Dao {
 
+    @Query("SELECT * FROM chats_v2 WHERE (:query = '' OR instr(lower(title), lower(:query)) > 0) AND (:start IS NULL OR updated_at >= :start) AND (:end IS NULL OR updated_at < :end) ORDER BY updated_at DESC, chat_id DESC LIMIT :limit OFFSET :offset")
+    suspend fun searchHistory(query: String, start: Long?, end: Long?, limit: Int, offset: Int): List<ChatRoomV2>
+
+    @Query("SELECT * FROM chats_v2 WHERE chat_id IN (:ids)")
+    suspend fun getHistoryByIds(ids: List<Int>): List<ChatRoomV2>
+
     @Query("SELECT * FROM chats_v2 ORDER BY updated_at DESC")
     suspend fun getChatRooms(): List<ChatRoomV2>
 

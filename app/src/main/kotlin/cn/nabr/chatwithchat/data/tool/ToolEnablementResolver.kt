@@ -33,19 +33,21 @@ class ToolEnablementResolver @Inject constructor() {
     fun resolve(
         catalog: List<ToolCatalogEntry>,
         overrides: ToolEnablementOverrides,
-        automaticStickerRepliesEnabled: Boolean = true
+        automaticStickerRepliesEnabled: Boolean = true,
+        memoryEnabled: Boolean = false
     ): List<ResolvedToolCatalogEntry> = catalog.map { entry ->
         ResolvedToolCatalogEntry(
             catalogEntry = entry,
-            isEnabled = isEnabled(entry, overrides, automaticStickerRepliesEnabled)
+            isEnabled = isEnabled(entry, overrides, automaticStickerRepliesEnabled, memoryEnabled)
         )
     }
 
     fun enabledToolNames(
         catalog: List<ToolCatalogEntry>,
         overrides: ToolEnablementOverrides,
-        automaticStickerRepliesEnabled: Boolean = true
-    ): Set<String> = resolve(catalog, overrides, automaticStickerRepliesEnabled)
+        automaticStickerRepliesEnabled: Boolean = true,
+        memoryEnabled: Boolean = false
+    ): Set<String> = resolve(catalog, overrides, automaticStickerRepliesEnabled, memoryEnabled)
         .filter { entry -> entry.isEnabled }
         .map { entry -> entry.catalogEntry.definition.name }
         .toSet()
@@ -53,10 +55,12 @@ class ToolEnablementResolver @Inject constructor() {
     fun isEnabled(
         entry: ToolCatalogEntry,
         overrides: ToolEnablementOverrides,
-        automaticStickerRepliesEnabled: Boolean = true
+        automaticStickerRepliesEnabled: Boolean = true,
+        memoryEnabled: Boolean = false
     ): Boolean {
         val toolName = entry.definition.name
         return when {
+            entry.settings.enablementGroup == ToolEnablementGroup.Memory -> memoryEnabled
             entry.settings.enablementGroup == ToolEnablementGroup.AutomaticStickerReplies &&
                 !automaticStickerRepliesEnabled -> false
             !entry.settings.userOverrideAllowed ->

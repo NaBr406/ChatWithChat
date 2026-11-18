@@ -1,5 +1,7 @@
 package cn.nabr.chatwithchat.data.tool
 
+import cn.nabr.chatwithchat.data.database.dao.ChatRoomV2Dao
+import cn.nabr.chatwithchat.data.database.dao.MessageV2Dao
 import cn.nabr.chatwithchat.data.sticker.StickerRepository
 import cn.nabr.chatwithchat.data.memory.InMemoryMemoryProposalStore
 import cn.nabr.chatwithchat.data.memory.MemoryProposalStore
@@ -16,7 +18,9 @@ class BuiltInTools(
     private val stickerRepository: StickerRepository? = null,
     private val memoryProposalStore: MemoryProposalStore = InMemoryMemoryProposalStore(),
     private val visualAssetRepository: VisualAssetRepository? = null,
-    private val askUserQuestionBroker: AskUserQuestionBroker = AskUserQuestionBroker()
+    private val askUserQuestionBroker: AskUserQuestionBroker = AskUserQuestionBroker(),
+    private val chatRoomDao: ChatRoomV2Dao? = null,
+    private val messageDao: MessageV2Dao? = null
 ) {
     fun providers(): List<ToolProvider> = buildList {
         add(WebSearchToolProvider(webSearchRepository))
@@ -27,6 +31,10 @@ class BuiltInTools(
         add(SetAlarmToolProvider(alarmLauncher))
         add(ProposeMemoryChangeToolProvider(memoryProposalStore))
         add(AskUserQuestionToolProvider(askUserQuestionBroker))
+        if (chatRoomDao != null && messageDao != null) {
+            add(SearchConversationsToolProvider(chatRoomDao))
+            add(ReadConversationsToolProvider(chatRoomDao, messageDao))
+        }
         stickerRepository?.let { repository ->
             add(SearchStickersToolProvider(repository))
             add(SendStickerToolProvider(repository))
