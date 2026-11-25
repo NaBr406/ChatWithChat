@@ -107,6 +107,7 @@ fun SettingScreen(
     onNavigateToMemory: () -> Unit,
     onNavigateToStickerLibrary: () -> Unit,
     onNavigateToSkills: () -> Unit,
+    onNavigateToScheduledTasks: () -> Unit,
     onNavigateToMcpServers: () -> Unit,
     onNavigateToAboutPage: () -> Unit
 ) {
@@ -194,6 +195,11 @@ fun SettingScreen(
                     title = stringResource(R.string.sticker_library),
                     leadingIcon = Icons.Outlined.EmojiEmotions,
                     onClick = onNavigateToStickerLibrary
+                )
+                SettingsRow(
+                    title = stringResource(R.string.scheduled_tasks),
+                    leadingIcon = Icons.Outlined.Schedule,
+                    onClick = onNavigateToScheduledTasks
                 )
                 SettingsRow(
                     title = stringResource(R.string.skills),

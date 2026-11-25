@@ -1,5 +1,6 @@
 package cn.nabr.chatwithchat.data.database
 
+import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
@@ -63,10 +64,13 @@ import cn.nabr.chatwithchat.data.database.entity.TokenUsageRecordConverter
 import cn.nabr.chatwithchat.data.database.entity.VisualAssetCatalogEntity
 import cn.nabr.chatwithchat.data.database.entity.VisualAssetEntity
 import cn.nabr.chatwithchat.data.database.entity.VisualAssetProviderRefEntity
+import cn.nabr.chatwithchat.data.schedule.ChatScheduledTask
+import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskDao
 
 @Database(
     entities = [
         ChatRoomV2::class,
+        ChatScheduledTask::class,
         MessageV2::class,
         PlatformV2::class,
         PlatformModelV2::class,
@@ -104,7 +108,8 @@ import cn.nabr.chatwithchat.data.database.entity.VisualAssetProviderRefEntity
         MessageVisualRefEntity::class,
         VisualAssetProviderRefEntity::class
     ],
-    version = 30,
+    version = 31,
+    autoMigrations = [AutoMigration(from = 30, to = 31)],
     exportSchema = true
 )
 @TypeConverters(
@@ -117,6 +122,7 @@ import cn.nabr.chatwithchat.data.database.entity.VisualAssetProviderRefEntity
 )
 abstract class ChatDatabaseV2 : RoomDatabase() {
 
+    abstract fun scheduledTaskDao(): ChatScheduledTaskDao
     abstract fun platformDao(): PlatformV2Dao
     abstract fun chatRoomDao(): ChatRoomV2Dao
     abstract fun messageDao(): MessageV2Dao

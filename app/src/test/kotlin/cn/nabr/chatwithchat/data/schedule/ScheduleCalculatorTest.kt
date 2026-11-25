@@ -109,6 +109,20 @@ class ScheduleCalculatorTest {
         assertNull(ScheduleCalculator.initialNextRunAt(task, nowEpochSeconds = 100L, zoneId = zoneId))
     }
 
+    @Test
+    fun nextLocalRunReturnsToRequestedTimeAfterDstGap() {
+        val zone = ZoneId.of("America/New_York")
+        fun local(value: String) = LocalDateTime.parse(value).atZone(zone).toEpochSecond()
+        val now = local("2026-03-08T04:00")
+        assertEquals(local("2026-03-09T02:30"), nextChatTaskRun("daily 02:30", zone, now))
+        assertEquals(local("2026-03-15T02:30"), nextChatTaskRun("weekly SUNDAY 02:30", zone, now))
+    }
+
+    @Test
+    fun intervalSkipsMissedRunsAndKeepsOriginalAnchor() {
+        assertEquals(460L, nextChatTaskRun("interval 2", zoneId, now = 410, anchor = 100))
+    }
+
     private fun epoch(localDateTime: String): Long =
         LocalDateTime.parse(localDateTime).atZone(zoneId).toEpochSecond()
 }

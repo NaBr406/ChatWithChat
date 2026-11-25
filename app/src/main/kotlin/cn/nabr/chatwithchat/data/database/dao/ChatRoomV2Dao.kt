@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import cn.nabr.chatwithchat.data.database.entity.ChatRoomV2
 
@@ -38,6 +39,17 @@ interface ChatRoomV2Dao {
     @Query("UPDATE chats_v2 SET title = :title WHERE chat_id = :chatId")
     suspend fun updateChatRoomTitle(chatId: Int, title: String)
 
+    @Transaction
+    suspend fun deleteChatRooms(vararg chatRooms: ChatRoomV2) {
+        if (chatRooms.isEmpty()) return
+        // The foreign key detaches tasks on deletion. Keep the instructions in the global task list.
+        chatRooms.forEach { pauseTasksForDeletedChat(it.id) }
+        deleteRoomRows(*chatRooms)
+    }
+
+    @Query("UPDATE chat_scheduled_tasks SET enabled = 0, nextRunAt = NULL, lastStatus = NULL WHERE chatId = :id")
+    suspend fun pauseTasksForDeletedChat(id: Int)
+
     @Delete
-    suspend fun deleteChatRooms(vararg chatRooms: ChatRoomV2)
+    suspend fun deleteRoomRows(vararg chatRooms: ChatRoomV2)
 }

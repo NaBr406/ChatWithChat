@@ -931,4 +931,16 @@ Referer: https://example.com</string>
     <string name="chat_generation_active_count">正在处理 %1$d 个会话，点按返回应用</string>
     <string name="chat_generation_stop">停止生成</string>
     <string name="chat_generation_background_unavailable">无法启用后台运行保护，请保持应用在前台直到回答完成。</string>
+    <string name="scheduled_tasks">定时任务</string>
+    <string name="scheduled_tasks_empty">在聊天里告诉 AI 要定时执行什么。创建的任务会显示在这里。</string>
+    <string name="task_next_run">下次执行 %1$s（%2$s）</string>
+    <string name="task_inactive">暂无下次执行</string>
+    <string name="task_pause">暂停</string>
+    <string name="task_enable">启用</string>
+    <string name="task_open_chat">打开所属会话</string>
+    <string name="task_prompt">执行指令</string>
+    <string name="task_schedule">时间规则</string>
+    <string name="task_schedule_examples">例如 daily 08:00、weekly MONDAY 08:00、interval 60 或 once 2027-05-01T09:00</string>
+    <string name="task_delete">删除任务“%1$s”？</string>
+    <string name="task_chat_deleted">所属会话已删除，任务已暂停</string>
 </resources>

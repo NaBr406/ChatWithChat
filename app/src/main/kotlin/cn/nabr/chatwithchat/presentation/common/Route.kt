@@ -26,6 +26,7 @@ object Route {
     const val MEMORY_EXPORT = "memory_export"
     const val STICKER_LIBRARY = "sticker_library"
     const val SKILLS = "skills"
+    const val SCHEDULED_TASKS = "scheduled_tasks"
     const val MCP_SERVERS = "mcp_servers"
     const val DEVELOPER_DEBUG = "developer_debug"
     const val PROMPT_TRACE_DEBUG = "prompt_trace_debug"

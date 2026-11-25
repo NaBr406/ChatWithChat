@@ -133,6 +133,7 @@ import cn.nabr.chatwithchat.data.textskill.TextSkillInvocationSnapshot
 import cn.nabr.chatwithchat.data.token.TokenCacheStatus
 import cn.nabr.chatwithchat.data.token.TokenUsageEstimator
 import cn.nabr.chatwithchat.data.token.TokenUsageRecord
+import cn.nabr.chatwithchat.data.tool.ChatTaskAction
 import cn.nabr.chatwithchat.data.tool.JsonFinalAnswerStreamDecoder
 import cn.nabr.chatwithchat.data.tool.JsonToolModelOutput
 import cn.nabr.chatwithchat.data.tool.ToolAdvertisementSizer
@@ -151,6 +152,7 @@ import cn.nabr.chatwithchat.data.tool.ToolResultVisualAttachment
 import cn.nabr.chatwithchat.data.tool.ToolRoundReasoningPolicy
 import cn.nabr.chatwithchat.data.tool.ToolRoundStateMachine
 import cn.nabr.chatwithchat.data.tool.appendToolProtocolFragment
+import cn.nabr.chatwithchat.data.tool.chatTaskIntentTags
 import cn.nabr.chatwithchat.data.tool.hasSuccessfulToolDiscovery
 import cn.nabr.chatwithchat.data.tool.maxToolProtocolResponseChars
 import cn.nabr.chatwithchat.data.tool.provider.AnthropicNativeToolAdapter
@@ -361,7 +363,8 @@ class ChatRepositoryImpl @Inject constructor(
                     toolCallingMode,
                     webSearchMode,
                     overrides,
-                    automaticStickerRepliesEnabled
+                    automaticStickerRepliesEnabled,
+                    requestContext.scheduledExecution
                 )
             }
             .orEmpty()
@@ -418,10 +421,12 @@ class ChatRepositoryImpl @Inject constructor(
         toolCallingMode: ToolCallingMode,
         webSearchMode: WebSearchMode,
         toolEnablementOverrides: ToolEnablementOverrides,
-        automaticStickerRepliesEnabled: Boolean
+        automaticStickerRepliesEnabled: Boolean,
+        scheduledExecution: Boolean
     ): List<ToolDefinition> {
+        val catalog = toolLoopOrchestrator.toolCatalog
         val enabledToolNames = toolEnablementResolver.enabledToolNames(
-            catalog = toolLoopOrchestrator.toolCatalog,
+            catalog = if (scheduledExecution) catalog.filter { it.availableForScheduledRead } else catalog,
             overrides = toolEnablementOverrides,
             automaticStickerRepliesEnabled = automaticStickerRepliesEnabled,
             memoryEnabled = runCatching { settingRepository.fetchMemoryEnabled() }.getOrDefault(false)
@@ -804,6 +809,14 @@ class ChatRepositoryImpl @Inject constructor(
         // A tool that can answer better than a search engine has to be given the chance to. This shortcut
         // ends the turn on its own, so running it first is the same as deciding no other tool may be used.
         if (toolLoopOrchestrator.toolCatalog.supersedesWebSearchShortcut(activeToolDefinitions)) {
+            return null
+        }
+
+        // A request to schedule a news brief still needs the scheduling tool this turn.
+        val latest = userMessages.lastOrNull()?.content.orEmpty()
+        if (activeToolDefinitions.any { tool -> ChatTaskAction.entries.any { it.toolName == tool.name } } &&
+            chatTaskIntentTags.any { latest.contains(it, ignoreCase = true) }
+        ) {
             return null
         }
 

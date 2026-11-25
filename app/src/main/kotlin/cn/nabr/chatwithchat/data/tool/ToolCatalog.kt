@@ -42,8 +42,14 @@ data class ToolCatalogEntry(
     val settings: ToolSettingsMetadata,
     val permissionRequirements: List<ToolPermissionRequirement>,
     val securityPolicy: ToolSecurityPolicy,
-    val discovery: ToolDiscoveryMetadata = ToolDiscoveryMetadata()
-)
+    val discovery: ToolDiscoveryMetadata = ToolDiscoveryMetadata(),
+    val interactionMode: ToolInteractionMode = ToolInteractionMode.HeadlessAllowed
+) {
+    val availableForScheduledRead: Boolean
+        get() = interactionMode == ToolInteractionMode.HeadlessAllowed &&
+            securityPolicy.approvalPolicy == ToolApprovalPolicy.NOT_REQUIRED &&
+            (securityPolicy.effect == ToolEffect.READ_ONLY_PUBLIC || securityPolicy.effect == ToolEffect.READ_ONLY_PRIVATE)
+}
 
 /**
  * Whether any enabled tool outranks the pre-flight web-search shortcut.

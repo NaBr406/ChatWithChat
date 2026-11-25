@@ -1333,23 +1333,11 @@ class ChatViewModel @Inject constructor(
             turn.recalledMemoryRefs = memoryContext.snapshot.recalledMemoryRefs
             turn.recalledMemoryAliases = memoryContext.snapshot.recalledMemoryAliases
 
-            val latestGroupedMessages = turn.messages.value
-            chatRepository.completeChat(
-                latestGroupedMessages.userMessages,
-                latestGroupedMessages.assistantMessages,
+            chatTurnCoordinator.generateReply(
+                turn,
                 platformSelection.platform,
-                requestContext.copy(memoryPrompt = memoryContext.prompt),
-                reasoningMode = platformSelection.reasoningMode
-            ).handleStates(
-                messageFlow = turn.messagesFlow,
-                turnIndex = turnIndex,
-                platformIdx = currentPlatformIndex,
-                onLoadingComplete = { turn.markPlatformIdle(currentPlatformIndex) },
-                onToolProgress = { progress -> turn.appendToolProgress(turnIndex, currentPlatformIndex, progress) },
-                resolveErrorMessage = chatTurnCoordinator::resolveToolErrorMessage,
-                wasStoppedByUser = { turn.stopRequested },
-                onTerminalOutcome = { outcome -> turn.terminalOutcome = outcome },
-                onThinkingChanged = { isThinking -> turn.setThinking(turnIndex, currentPlatformIndex, isThinking) }
+                platformSelection.reasoningMode,
+                requestContext.copy(memoryPrompt = memoryContext.prompt)
             )
         }
         // Handed off: the coordinator now owns the memory activity stamp for this turn.

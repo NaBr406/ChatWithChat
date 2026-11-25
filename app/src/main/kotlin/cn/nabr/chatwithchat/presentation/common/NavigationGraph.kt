@@ -188,7 +188,7 @@ fun NavGraphBuilder.homeScreenNavigation(navController: NavHostController) {
     }
 }
 
-private fun NavHostController.navigateToChatRoom(
+internal fun NavHostController.navigateToChatRoom(
     chatRoomId: Int,
     enabledPlatforms: List<String>,
     initialQuestion: String? = null,
@@ -321,6 +321,7 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
                 onNavigateToMemory = { navController.navigate(Route.MEMORY) },
                 onNavigateToStickerLibrary = { navController.navigate(Route.STICKER_LIBRARY) },
                 onNavigateToSkills = { navController.navigate(Route.SKILLS) },
+                onNavigateToScheduledTasks = { navController.navigate(Route.SCHEDULED_TASKS) },
                 onNavigateToMcpServers = { navController.navigate(Route.MCP_SERVERS) },
                 onNavigateToAboutPage = { navController.navigate(Route.ABOUT_PAGE) }
             )
@@ -450,6 +451,12 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
         }
         composable(Route.STICKER_LIBRARY) {
             StickerLibraryScreen(onNavigationClick = { navController.navigateUp() })
+        }
+        composable(Route.SCHEDULED_TASKS) {
+            cn.nabr.chatwithchat.presentation.ui.chat.ScheduledTasksScreen(
+                onBack = { navController.navigateUp() },
+                openChat = { navController.navigateToChatRoom(it, emptyList()) }
+            )
         }
         composable(Route.SKILLS) {
             SkillsScreen(onNavigationClick = { navController.navigateUp() })

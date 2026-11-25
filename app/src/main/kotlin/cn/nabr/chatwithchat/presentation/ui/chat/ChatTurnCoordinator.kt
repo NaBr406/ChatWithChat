@@ -12,9 +12,11 @@ import cn.nabr.chatwithchat.data.generation.ChatGenerationState
 import cn.nabr.chatwithchat.data.memory.MemoryAliasBinding
 import cn.nabr.chatwithchat.data.memory.MemoryCompletedTurnInput
 import cn.nabr.chatwithchat.data.model.ChatPlatformConfig
+import cn.nabr.chatwithchat.data.model.ReasoningMode
 import cn.nabr.chatwithchat.data.repository.ChatRepository
 import cn.nabr.chatwithchat.data.repository.MemoryRepository
 import cn.nabr.chatwithchat.data.repository.TOOL_CALL_CHANNEL_LOST
+import cn.nabr.chatwithchat.data.textskill.ChatRequestContext
 import cn.nabr.chatwithchat.data.title.ChatTitleGenerationService
 import cn.nabr.chatwithchat.data.title.ChatTitleTurn
 import cn.nabr.chatwithchat.data.tool.TOOL_ARGUMENTS_TOO_LARGE
@@ -23,6 +25,7 @@ import cn.nabr.chatwithchat.data.tool.TOOL_PROTOCOL_RESPONSE_TOO_LARGE
 import cn.nabr.chatwithchat.data.tool.TOOL_RESULT_BUDGET_EXHAUSTED
 import cn.nabr.chatwithchat.di.ApplicationScope
 import cn.nabr.chatwithchat.util.StreamTerminalOutcome
+import cn.nabr.chatwithchat.util.handleStates
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
 import javax.inject.Inject
@@ -174,7 +177,8 @@ class ChatTurnCoordinator @Inject constructor(
         val platformIndex: Int,
         /** Non-null only for a fresh user message; a retry is not new activity. */
         val memoryActivityAt: Long? = null,
-        val preferredMemoryPlatform: PlatformV2? = null
+        val preferredMemoryPlatform: PlatformV2? = null,
+        val saveScheduledTurn: (suspend (ChatViewModel.GroupedMessages, StreamTerminalOutcome) -> ChatRoomV2?)? = null
     )
 
     /** Emitted after a turn is persisted, so a live screen can adopt the ids the database assigned. */
@@ -290,7 +294,7 @@ class ChatTurnCoordinator @Inject constructor(
             turn.persistingFlow.value = false
             turns.update { current -> if (current[key] === turn) current - key else current }
         }
-        generationKeepAlive.start()
+        if (request.saveScheduledTurn == null) generationKeepAlive.start()
         if (turn.stopRequested) job.cancel() else job.start()
         return turn
     }
@@ -344,6 +348,29 @@ class ChatTurnCoordinator @Inject constructor(
         else -> message
     }
 
+    internal suspend fun generateReply(
+        turn: LiveTurn,
+        platform: PlatformV2,
+        reasoning: ReasoningMode,
+        context: ChatRequestContext
+    ) {
+        val messages = turn.messages.value
+        val index = turn.request.turnIndex
+        val slot = turn.request.platformIndex
+        chatRepository.completeChat(messages.userMessages, messages.assistantMessages, platform, context, reasoning)
+            .handleStates(
+                messageFlow = turn.messagesFlow,
+                turnIndex = index,
+                platformIdx = slot,
+                onLoadingComplete = { turn.markPlatformIdle(slot) },
+                onToolProgress = { turn.appendToolProgress(index, slot, it) },
+                resolveErrorMessage = ::resolveToolErrorMessage,
+                wasStoppedByUser = { turn.stopRequested },
+                onTerminalOutcome = { turn.terminalOutcome = it },
+                onThinkingChanged = { turn.setThinking(index, slot, it) }
+            )
+    }
+
     private suspend fun persistTurn(turn: LiveTurn) {
         val chatRoom = turn.request.chatRoom.value
         val messages = turn.messagesFlow.value
@@ -357,13 +384,18 @@ class ChatTurnCoordinator @Inject constructor(
             if (chatRoom.id > 0 && chatRepository.fetchChatListV2().none { it.id == chatRoom.id }) return
 
             val (savedChatRoom, persistedMessages) = withContext(Dispatchers.IO) {
-                val saved = chatRepository.saveChat(
-                    chatRoom = chatRoom,
-                    messages = persistableMessages(messages),
-                    chatPlatformModels = turn.request.chatPlatformModels.value
-                )
+                val saveScheduled = turn.request.saveScheduledTurn
+                val saved = if (saveScheduled != null) {
+                    saveScheduled(messages, turn.terminalOutcome) ?: return@withContext null
+                } else {
+                    chatRepository.saveChat(
+                        chatRoom = chatRoom,
+                        messages = persistableMessages(messages),
+                        chatPlatformModels = turn.request.chatPlatformModels.value
+                    )
+                }
                 saved to chatRepository.groupedMessagesFor(saved.id)
-            }
+            } ?: return
             saved = true
             turn.resolvedChatId = savedChatRoom.id
             turn.messagesFlow.value = persistedMessages

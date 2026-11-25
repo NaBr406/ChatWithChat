@@ -209,6 +209,7 @@ fun ChatScreen(
     ChatGlassScope(captureLiveContent = captureLiveGlass, liveCompactSurfaces = isIdle) {
         ChatContent(
             title = chatRoom.title,
+            taskCards = { if (chatRoom.id > 0) ConversationTaskCards(chatRoom.id) },
             currentModelLabel = currentModelLabel,
             currentModelOptions = currentModelOptions,
             currentReasoningMode = currentReasoningMode,
@@ -375,6 +376,7 @@ fun ChatScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun ChatContent(
     title: String,
+    taskCards: @Composable () -> Unit = {},
     currentModelLabel: String,
     currentModelOptions: List<ModelSelectionOption>,
     currentReasoningMode: ReasoningMode,
@@ -841,7 +843,10 @@ internal fun ChatContent(
                     }
 
                     item(key = CHAT_BOTTOM_KEY) {
-                        Spacer(modifier = Modifier.height(1.dp))
+                        Column {
+                            taskCards()
+                            Spacer(modifier = Modifier.height(1.dp))
+                        }
                     }
                 }
 

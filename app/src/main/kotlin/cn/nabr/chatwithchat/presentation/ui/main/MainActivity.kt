@@ -30,6 +30,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
+import cn.nabr.chatwithchat.data.database.dao.ChatRoomV2Dao
 import cn.nabr.chatwithchat.data.tool.ToolRegistry
 import cn.nabr.chatwithchat.presentation.common.LocalDynamicTheme
 import cn.nabr.chatwithchat.presentation.common.LocalNotificationPermissionRequester
@@ -40,6 +41,7 @@ import cn.nabr.chatwithchat.presentation.common.Route
 import cn.nabr.chatwithchat.presentation.common.SetupNavGraph
 import cn.nabr.chatwithchat.presentation.common.ThemeSettingProvider
 import cn.nabr.chatwithchat.presentation.common.ToolPermissionRequester
+import cn.nabr.chatwithchat.presentation.common.navigateToChatRoom
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.theme.ChatWithChatTheme
 import cn.nabr.chatwithchat.presentation.ui.chat.ChatTurnCoordinator
@@ -57,6 +59,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var chatTurnCoordinator: ChatTurnCoordinator
+
+    @Inject
+    lateinit var chatRooms: ChatRoomV2Dao
 
     private val mainViewModel: MainViewModel by viewModels()
     private lateinit var toolPermissionLauncher: ActivityResultLauncher<Array<String>>
@@ -237,7 +242,12 @@ class MainActivity : ComponentActivity() {
         navigationRequests.trySend(route).getOrThrow()
     }
 
-    private fun NavHostController.navigateToStartRoute(route: String) {
+    private suspend fun NavHostController.navigateToStartRoute(route: String) {
+        val chatId = notificationChatId(route)
+        if (chatId != null) {
+            chatRooms.getHistoryByIds(listOf(chatId)).singleOrNull()?.let { navigateToChatRoom(it.id, it.enabledPlatform) }
+            return
+        }
         if (route != Route.MEMORY) return
         navigate(Route.MEMORY) {
             launchSingleTop = true
@@ -245,7 +255,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun Intent?.startRoute(): String? =
-        this?.getStringExtra(EXTRA_START_ROUTE)?.takeIf { route -> route == Route.MEMORY }
+        this?.getStringExtra(EXTRA_START_ROUTE)?.takeIf { route -> route == Route.MEMORY || notificationChatId(route) != null }
+
+    private fun notificationChatId(route: String): Int? =
+        route.takeIf { it.startsWith("chat_room/") }?.substringAfter('/')?.toIntOrNull()?.takeIf { it > 0 }
 
     companion object {
         const val EXTRA_START_ROUTE = "cn.nabr.chatwithchat.extra.START_ROUTE"

@@ -97,7 +97,8 @@ class AppNotificationManager @Inject constructor(
     fun showScheduledReminder(
         notificationId: Int,
         title: String,
-        text: String
+        text: String,
+        chatId: Int? = null
     ) {
         if (!canPostNotifications()) return
 
@@ -106,7 +107,7 @@ class AppNotificationManager @Inject constructor(
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(openAppPendingIntent())
+            .setContentIntent(openAppPendingIntent(chatId?.let { "chat_room/$it" }))
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()

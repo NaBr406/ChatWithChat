@@ -72,20 +72,18 @@ class ToolEnablementResolver @Inject constructor() {
     }
 }
 
-private fun ToolCatalogEntry.isSafeForDefaultEnablement(): Boolean =
-    !settings.isSensitive &&
-        permissionRequirements.isEmpty() &&
-        securityPolicy.approvalPolicy == ToolApprovalPolicy.NOT_REQUIRED &&
-        when (securityPolicy.effect) {
-            ToolEffect.READ_ONLY_PUBLIC -> true
-            ToolEffect.READ_ONLY_PRIVATE ->
-                settings.defaultEnabled &&
-                    (
-                        settings.enablementGroup == ToolEnablementGroup.AutomaticStickerReplies ||
-                            settings.allowDefaultReadOnlyPrivate
-                        )
-            ToolEffect.INTERNAL_STATE -> true
-            ToolEffect.LOCAL_WRITE,
-            ToolEffect.EXTERNAL_WRITE,
-            ToolEffect.IRREVERSIBLE -> false
-        }
+private fun ToolCatalogEntry.isSafeForDefaultEnablement(): Boolean {
+    if (settings.isSensitive || permissionRequirements.isNotEmpty()) return false
+    if (securityPolicy.approvalPolicy == ToolApprovalPolicy.REQUIRE_EACH_CALL) {
+        return securityPolicy.effect == ToolEffect.LOCAL_WRITE &&
+            (definition.name == ChatTaskAction.CREATE.toolName || definition.name == ChatTaskAction.UPDATE.toolName)
+    }
+    if (securityPolicy.approvalPolicy != ToolApprovalPolicy.NOT_REQUIRED) return false
+    return when (securityPolicy.effect) {
+        ToolEffect.READ_ONLY_PUBLIC, ToolEffect.INTERNAL_STATE -> true
+        ToolEffect.READ_ONLY_PRIVATE ->
+            settings.defaultEnabled &&
+                (settings.enablementGroup == ToolEnablementGroup.AutomaticStickerReplies || settings.allowDefaultReadOnlyPrivate)
+        else -> false
+    }
+}

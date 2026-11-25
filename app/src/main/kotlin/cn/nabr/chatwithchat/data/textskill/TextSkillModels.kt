@@ -132,7 +132,8 @@ data class TextSkillInvocationSnapshot(
 
 data class ChatRequestContext(
     val memoryPrompt: String? = null,
-    val textSkillInvocation: TextSkillInvocationSnapshot? = null
+    val textSkillInvocation: TextSkillInvocationSnapshot? = null,
+    val scheduledExecution: Boolean = false
 )
 
 @Serializable

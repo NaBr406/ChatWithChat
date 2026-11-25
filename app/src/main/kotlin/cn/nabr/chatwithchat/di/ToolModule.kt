@@ -9,6 +9,7 @@ import cn.nabr.chatwithchat.data.memory.MemoryCorpusSnapshotter
 import cn.nabr.chatwithchat.data.memory.MemoryProposalStore
 import cn.nabr.chatwithchat.data.memory.RoomMemoryProposalStore
 import cn.nabr.chatwithchat.data.repository.SettingRepository
+import cn.nabr.chatwithchat.data.schedule.ChatTaskStore
 import cn.nabr.chatwithchat.data.sticker.StickerRepository
 import cn.nabr.chatwithchat.data.tool.AndroidAlarmLauncher
 import cn.nabr.chatwithchat.data.tool.AndroidDeviceLocationReader
@@ -16,6 +17,8 @@ import cn.nabr.chatwithchat.data.tool.AndroidScheduleEventLauncher
 import cn.nabr.chatwithchat.data.tool.AndroidToolPermissionChecker
 import cn.nabr.chatwithchat.data.tool.AskUserQuestionBroker
 import cn.nabr.chatwithchat.data.tool.BuiltInTools
+import cn.nabr.chatwithchat.data.tool.ChatTaskAction
+import cn.nabr.chatwithchat.data.tool.ChatTaskToolProvider
 import cn.nabr.chatwithchat.data.tool.JsonToolCallParser
 import cn.nabr.chatwithchat.data.tool.NoOpToolAuditSink
 import cn.nabr.chatwithchat.data.tool.SearchMemoryToolProvider
@@ -59,6 +62,7 @@ object ToolModule {
         memoryCorpusSnapshotter: MemoryCorpusSnapshotter,
         markdownLexicalRetriever: MarkdownLexicalRetriever,
         settingRepository: SettingRepository,
+        chatTaskStore: ChatTaskStore,
         @ApplicationContext context: Context
     ): List<ToolProvider> = BuiltInTools(
         webSearchRepository,
@@ -73,7 +77,8 @@ object ToolModule {
         chatRoomDao,
         messageDao
     ).providers() +
-        SearchMemoryToolProvider(memoryCorpusSnapshotter, markdownLexicalRetriever, settingRepository::fetchMemoryEnabled)
+        SearchMemoryToolProvider(memoryCorpusSnapshotter, markdownLexicalRetriever, settingRepository::fetchMemoryEnabled) +
+        ChatTaskAction.entries.map { ChatTaskToolProvider(it, chatTaskStore) }
 
     @Provides
     @Singleton

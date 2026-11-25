@@ -1,0 +1,48 @@
+package cn.nabr.chatwithchat.presentation.ui.chat
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import cn.nabr.chatwithchat.data.schedule.ChatScheduledTask
+import cn.nabr.chatwithchat.data.schedule.ChatTaskStore
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+@HiltViewModel
+class ChatTasksViewModel @Inject constructor(private val store: ChatTaskStore) : ViewModel() {
+    fun observe(chatId: Int?) = store.observe(chatId)
+    private val _error = MutableStateFlow<String?>(null)
+    val error = _error.asStateFlow()
+    fun clearError() {
+        _error.value = null
+    }
+
+    fun edit(task: ChatScheduledTask, prompt: String, schedule: String, onSaved: () -> Unit) = launchEdit {
+        store.update(
+            requireNotNull(task.chatId),
+            task.taskId,
+            prompt = prompt.takeIf { it != task.prompt },
+            schedule = schedule.takeIf { it != task.schedule }
+        )
+        onSaved()
+    }
+
+    fun toggle(task: ChatScheduledTask) = launchEdit {
+        store.update(requireNotNull(task.chatId), task.taskId, enabled = !task.enabled)
+    }
+
+    fun delete(task: ChatScheduledTask) = launchEdit { store.delete(task.chatId, task.taskId) }
+
+    private fun launchEdit(action: suspend () -> Unit) = viewModelScope.launch {
+        try {
+            action()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            _error.value = error.localizedMessage ?: "任务更新失败"
+        }
+    }
+}

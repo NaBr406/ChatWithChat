@@ -157,7 +157,8 @@ class ToolRegistry private constructor(
                             ?: ToolSettingsMetadata(userVisible = false),
                         permissionRequirements = registration.provider?.permissionRequirements.orEmpty(),
                         securityPolicy = registration.securityPolicy,
-                        discovery = registration.provider?.discoveryMetadata ?: ToolDiscoveryMetadata()
+                        discovery = registration.provider?.discoveryMetadata ?: ToolDiscoveryMetadata(),
+                        interactionMode = registration.provider?.interactionMode ?: ToolInteractionMode.HeadlessAllowed
                     )
                 }
                 Snapshot(

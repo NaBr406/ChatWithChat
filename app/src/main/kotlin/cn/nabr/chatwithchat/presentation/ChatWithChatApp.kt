@@ -7,6 +7,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import cn.nabr.chatwithchat.data.mcp.McpToolRegistrar
 import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceStartupCoordinator
 import cn.nabr.chatwithchat.data.notification.AppNotificationManager
+import cn.nabr.chatwithchat.data.schedule.ChatTaskStore
 import cn.nabr.chatwithchat.di.ApplicationScope
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,9 @@ class ChatWithChatApp : Application() {
     lateinit var appNotificationManager: AppNotificationManager
 
     @Inject
+    lateinit var chatTaskStore: ChatTaskStore
+
+    @Inject
     lateinit var mcpToolRegistrar: McpToolRegistrar
 
     @Inject
@@ -35,6 +39,15 @@ class ChatWithChatApp : Application() {
     override fun onCreate() {
         super.onCreate()
         appNotificationManager.ensureChannels()
+        applicationScope.launch {
+            try {
+                chatTaskStore.restorePendingWork()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("ChatWithChatApp", "Could not restore scheduled tasks", error)
+            }
+        }
         applicationScope.launch {
             memoryMaintenanceStartupCoordinator.run()
         }

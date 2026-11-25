@@ -48,7 +48,7 @@ class ScheduleCalculator(
         return if (todayRun.toEpochSecond() > nowEpochSeconds) {
             todayRun.toEpochSecond()
         } else {
-            todayRun.plusDays(1).toEpochSecond()
+            now.toLocalDate().plusDays(1).atTime(time).atZone(zoneId).toEpochSecond()
         }
     }
 
@@ -64,7 +64,7 @@ class ScheduleCalculator(
         return if (targetRun.toEpochSecond() > nowEpochSeconds) {
             targetRun.toEpochSecond()
         } else {
-            targetRun.plusWeeks(1).toEpochSecond()
+            targetDate.plusWeeks(1).atTime(time).atZone(zoneId).toEpochSecond()
         }
     }
 
