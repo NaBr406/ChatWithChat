@@ -9,7 +9,9 @@ import java.io.InputStream
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.SAXParserFactory
 import org.xml.sax.Attributes
+import org.xml.sax.InputSource
 import org.xml.sax.SAXException
+import org.xml.sax.ext.LexicalHandler
 import org.xml.sax.helpers.DefaultHandler
 
 /**
@@ -22,7 +24,7 @@ import org.xml.sax.helpers.DefaultHandler
 internal object DocxTextExtractor {
     private const val PRIMARY_DOCUMENT_ENTRY = "word/document.xml"
     private const val FALLBACK_ENTRY_PREFIX = "word/document"
-    private const val DISALLOW_DOCTYPE_FEATURE = "http://apache.org/xml/features/disallow-doctype-decl"
+    private const val LEXICAL_HANDLER_PROPERTY = "http://xml.org/sax/properties/lexical-handler"
 
     fun extract(file: File, maxChars: Int): DocumentText? {
         val documentXml = try {
@@ -37,19 +39,23 @@ internal object DocxTextExtractor {
     }
 
     internal fun parse(documentXml: ByteArray, maxChars: Int): DocumentText? {
-        val parser = try {
-            SAXParserFactory.newInstance().apply {
+        val reader = try {
+            val parser = SAXParserFactory.newInstance().apply {
                 // 关掉命名空间后 qName 直接是 "w:t"，省掉一层 URI 匹配
                 isNamespaceAware = false
-                setFeature(DISALLOW_DOCTYPE_FEATURE, true)
             }.newSAXParser()
+            parser.xmlReader.apply {
+                entityResolver = { _, _ -> throw SAXException("External entities are disabled") }
+                setProperty(LEXICAL_HANDLER_PROPERTY, DoctypeRejectingLexicalHandler)
+            }
         } catch (e: Exception) {
             return null
         }
 
         val handler = DocxTextHandler(maxChars)
         try {
-            parser.parse(ByteArrayInputStream(documentXml), handler)
+            reader.contentHandler = handler
+            reader.parse(InputSource(ByteArrayInputStream(documentXml)))
         } catch (e: DocxTextLimitReached) {
             // 到达字符上限时主动中止解析，属于预期路径
         } catch (e: SAXException) {
@@ -102,6 +108,22 @@ internal object DocxTextExtractor {
         }
         return output.toByteArray()
     }
+}
+
+private object DoctypeRejectingLexicalHandler : LexicalHandler {
+    override fun startDTD(name: String?, publicId: String?, systemId: String?): Unit = throw SAXException("DOCTYPE declarations are not allowed")
+
+    override fun endDTD() = Unit
+
+    override fun startEntity(name: String?) = Unit
+
+    override fun endEntity(name: String?) = Unit
+
+    override fun startCDATA() = Unit
+
+    override fun endCDATA() = Unit
+
+    override fun comment(ch: CharArray?, start: Int, length: Int) = Unit
 }
 
 private class DocxTextLimitReached : SAXException()
