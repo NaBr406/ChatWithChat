@@ -116,6 +116,14 @@ class MemoryLongTermConsolidationScheduler(
                 MemoryLongTermPlanResult(scheduled = false, reason = REASON_MEMORY_DISABLED)
             )
         }
+        memoryFileStore.ensureMemorySummary(force = true).onFailure {
+            activityLogger.recordStandalonePlanningResult(
+                jobType = MemoryMaintenanceJobType.CONSOLIDATE_LONG_TERM_MEMORY,
+                triggerReason = MemoryLongTermTriggerReason.MANUAL_FORCE,
+                status = MemoryActivityStatus.FAILED,
+                outcomeCode = "memory_summary_refresh_failed"
+            )
+        }
         activeCheckpoint()?.let { checkpoint ->
             val job = maintenanceScheduler.resetExpiredRunningJob(checkpoint.jobId)
             if (!retireFailedPendingCheckpoint(checkpoint, job)) {

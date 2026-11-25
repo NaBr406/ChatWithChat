@@ -226,7 +226,8 @@ class MemoryLongTermConsolidationSchedulerTest {
 
     @Test
     fun `force request creates a new cycle after a completed pass below periodic threshold`() = runBlocking {
-        val fixture = fixture(entries = listOf(entry(1)))
+        val core = entry(1).copy(canonicalKey = "profile.preference", recallState = MemoryRecallState.CORE)
+        val fixture = fixture(entries = listOf(core))
         val first = fixture.scheduler.ensureScheduled()
         fixture.completeActiveCheckpoint(
             completedGeneration = 0,
@@ -234,9 +235,12 @@ class MemoryLongTermConsolidationSchedulerTest {
             continuationRequired = false
         )
         fixture.checkpointDao.materialMutationCount = 0
+        val paths = MemoryFilePaths(fixture.fileStore.ensureStore().getOrThrow().rootDirectory)
+        paths.memorySummaryFile.writeText("- Outdated summary.\n")
 
         val forced = fixture.scheduler.scheduleForceNow(enqueueWork = false)
 
+        assertEquals("- ${core.text}\n", fixture.fileStore.readMemorySummary().getOrThrow())
         assertTrue(forced.scheduled)
         assertEquals(MemoryLongTermTriggerReason.MANUAL_FORCE, forced.reason)
         assertNotEquals(first.checkpointId, forced.checkpointId)

@@ -9,7 +9,16 @@ class MemoryCorpusSnapshotter(
 
     override suspend fun snapshots(corpus: MemoryCorpus): Result<List<MemoryCorpusSnapshot>> = runCatching {
         val read = memoryFileStore.readCorpusFiles(corpus).getOrThrow()
-        read.files.map { file ->
+        read.toSnapshots(corpus)
+    }
+
+    internal fun existingLongTermSnapshots(): Result<List<MemoryCorpusSnapshot>> =
+        memoryFileStore.readExistingLongTermCorpus().mapCatching { read ->
+            read.toSnapshots(MemoryCorpus.CHAT_RECALL_LONG_TERM)
+        }
+
+    private fun MemoryFileCorpusRead.toSnapshots(corpus: MemoryCorpus): List<MemoryCorpusSnapshot> =
+        files.map { file ->
             val markdown = String(file.bytes, StandardCharsets.UTF_8)
             val chunking = memoryChunker.chunksFor(
                 sourcePath = file.sourcePath,
@@ -21,12 +30,11 @@ class MemoryCorpusSnapshotter(
                 sourcePath = file.sourcePath,
                 canonicalSourceHash = file.bytes.sha256Hex(),
                 recallProjectionHash = chunking.projectionHash,
-                generation = read.revision,
+                generation = revision,
                 chunks = chunking.chunks,
                 diagnostics = chunking.diagnostics
             )
         }
-    }
 
     override suspend fun isCurrent(snapshots: List<MemoryCorpusSnapshot>): Result<Boolean> = runCatching {
         if (snapshots.isEmpty()) return@runCatching false

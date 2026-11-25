@@ -4,8 +4,11 @@ import android.content.Context
 import cn.nabr.chatwithchat.data.database.dao.ChatRoomV2Dao
 import cn.nabr.chatwithchat.data.database.dao.MemoryProposalDao
 import cn.nabr.chatwithchat.data.database.dao.MessageV2Dao
+import cn.nabr.chatwithchat.data.memory.MarkdownLexicalRetriever
+import cn.nabr.chatwithchat.data.memory.MemoryCorpusSnapshotter
 import cn.nabr.chatwithchat.data.memory.MemoryProposalStore
 import cn.nabr.chatwithchat.data.memory.RoomMemoryProposalStore
+import cn.nabr.chatwithchat.data.repository.SettingRepository
 import cn.nabr.chatwithchat.data.sticker.StickerRepository
 import cn.nabr.chatwithchat.data.tool.AndroidAlarmLauncher
 import cn.nabr.chatwithchat.data.tool.AndroidDeviceLocationReader
@@ -15,6 +18,7 @@ import cn.nabr.chatwithchat.data.tool.AskUserQuestionBroker
 import cn.nabr.chatwithchat.data.tool.BuiltInTools
 import cn.nabr.chatwithchat.data.tool.JsonToolCallParser
 import cn.nabr.chatwithchat.data.tool.NoOpToolAuditSink
+import cn.nabr.chatwithchat.data.tool.SearchMemoryToolProvider
 import cn.nabr.chatwithchat.data.tool.ToolApprovalAuthority
 import cn.nabr.chatwithchat.data.tool.ToolApprovalBroker
 import cn.nabr.chatwithchat.data.tool.ToolApprovalCoordinator
@@ -52,6 +56,9 @@ object ToolModule {
         askUserQuestionBroker: AskUserQuestionBroker,
         chatRoomDao: ChatRoomV2Dao,
         messageDao: MessageV2Dao,
+        memoryCorpusSnapshotter: MemoryCorpusSnapshotter,
+        markdownLexicalRetriever: MarkdownLexicalRetriever,
+        settingRepository: SettingRepository,
         @ApplicationContext context: Context
     ): List<ToolProvider> = BuiltInTools(
         webSearchRepository,
@@ -65,7 +72,8 @@ object ToolModule {
         askUserQuestionBroker,
         chatRoomDao,
         messageDao
-    ).providers()
+    ).providers() +
+        SearchMemoryToolProvider(memoryCorpusSnapshotter, markdownLexicalRetriever, settingRepository::fetchMemoryEnabled)
 
     @Provides
     @Singleton

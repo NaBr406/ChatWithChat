@@ -109,6 +109,28 @@ class MemoryLongTermConsolidationServiceTest {
     }
 
     @Test
+    fun `automatic consolidation refreshes the summary even without a canonical write`() = runBlocking {
+        val core = entry(
+            id = "canonical_core",
+            text = "Prefers concise replies.",
+            canonicalKey = "communication.concise_reply"
+        ).copy(recallState = MemoryRecallState.CORE)
+        val intelligence = RecordingLongTermMemoryIntelligence { error("A single canonical entry needs no review") }
+        val fixture = fixture(entries = listOf(core), intelligence = intelligence)
+        val originalMarkdown = fixture.fileStore.readLongTermMemory().getOrThrow()
+        val paths = MemoryFilePaths(fixture.fileStore.ensureStore().getOrThrow().rootDirectory)
+        paths.memorySummaryFile.writeText("- Outdated summary.\n")
+
+        val result = fixture.service().process(fixture.claimedJob)
+
+        assertEquals(MemoryLongTermProcessResult.STATUS_SUCCEEDED, result.status)
+        assertEquals("clean_no_op", result.reason)
+        assertTrue(intelligence.requests.isEmpty())
+        assertEquals(originalMarkdown, fixture.fileStore.readLongTermMemory().getOrThrow())
+        assertEquals("- ${core.text}\n", fixture.fileStore.readMemorySummary().getOrThrow())
+    }
+
+    @Test
     fun `persisted partition proposal replays after process restart without a second llm call`() = runBlocking {
         val canonicalKey = "communication.response_style"
         val intelligence = RecordingLongTermMemoryIntelligence { request ->

@@ -1,9 +1,12 @@
 package cn.nabr.chatwithchat.data.memory
 
 import cn.nabr.chatwithchat.data.memory.embedding.ProductionMemoryEmbeddingProvisioner
+import cn.nabr.chatwithchat.data.repository.SettingRepository
 import cn.nabr.chatwithchat.data.visual.VisualAssetGarbageCollector
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MemoryMaintenanceStartupCoordinator @Inject constructor(
     private val embeddingProvisioner: ProductionMemoryEmbeddingProvisioner,
@@ -12,6 +15,8 @@ class MemoryMaintenanceStartupCoordinator @Inject constructor(
     private val memoryMaintenanceRepairer: MemoryMaintenanceRepairer,
     private val workEnqueuer: MemoryMaintenanceWorkEnqueuer,
     private val activityLogger: MemoryActivityLogger,
+    private val memoryFileStore: MemoryFileStore,
+    private val settingRepository: SettingRepository,
     private val visualAssetGarbageCollector: VisualAssetGarbageCollector? = null
 ) {
     suspend fun run() {
@@ -24,6 +29,11 @@ class MemoryMaintenanceStartupCoordinator @Inject constructor(
             },
             provision = { embeddingProvisioner.provision() },
             recoverReceipts = { memoryMutationRecoveryService.recoverIncomplete() },
+            refreshSummary = {
+                if (settingRepository.fetchMemoryEnabled()) {
+                    withContext(Dispatchers.IO) { memoryFileStore.ensureMemorySummary().getOrThrow() }
+                }
+            },
             bootstrap = { vectorIndexBootstrapService.bootstrap() },
             repair = { memoryMaintenanceRepairer.repairAndEnqueue(reopenWaitingRepair = true) },
             collectVisualAssets = { visualAssetGarbageCollector?.collect() },
@@ -49,6 +59,7 @@ internal suspend fun runMemoryStartupTasks(
     recoverReceipts: suspend () -> MemoryMutationRecoveryResult,
     bootstrap: suspend () -> Unit,
     repair: suspend () -> Unit,
+    refreshSummary: suspend () -> Unit = {},
     collectVisualAssets: suspend () -> Unit = {},
     recordFailure: suspend (errorCode: String, status: String) -> Unit = { _, _ -> }
 ) {
@@ -69,6 +80,7 @@ internal suspend fun runMemoryStartupTasks(
         false
     }
     if (receiptsRecovered) {
+        runOptionalStartupStep("startup_memory_summary_failed", recordFailure, refreshSummary)
         runOptionalStartupStep("startup_vector_bootstrap_failed", recordFailure, bootstrap)
     }
     runOptionalStartupStep("startup_visual_asset_gc_failed", recordFailure, collectVisualAssets)

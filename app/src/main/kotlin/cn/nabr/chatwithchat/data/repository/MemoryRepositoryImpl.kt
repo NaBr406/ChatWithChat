@@ -40,10 +40,12 @@ import cn.nabr.chatwithchat.data.memory.normalizeExactMemoryText
 import cn.nabr.chatwithchat.data.memory.recordStandalonePlanningResult
 import cn.nabr.chatwithchat.data.memory.toModelVisibleMemoryFactOrNull
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 class MemoryRepositoryImpl(
     private val memoryPromptBuilder: MemoryPromptBuilder,
@@ -62,6 +64,9 @@ class MemoryRepositoryImpl(
 
     override suspend fun onMemoryEnabledChanged(enabled: Boolean) {
         if (enabled) {
+            runMemoryTransitionStep("memory_summary_refresh_failed") {
+                withContext(Dispatchers.IO) { memoryFileStore?.ensureMemorySummary()?.getOrThrow() }
+            }
             runMemoryTransitionStep("history_toggle_reconcile_failed") {
                 chatHistoryIndexCoordinator?.onMemoryEnabledChanged(true)
             }
@@ -130,6 +135,12 @@ class MemoryRepositoryImpl(
         assistantMessages: List<List<MessageV2>>,
         memoryPlatform: PlatformV2?
     ): PreparedMemoryContext {
+        val summary = withContext(Dispatchers.IO) {
+            memoryFileStore?.readMemorySummary()?.getOrElse { throwable ->
+                logWarning("Failed to read memory summary", throwable)
+                ""
+            }.orEmpty()
+        }
         val recallKey = memoryRecallKey(chatRoom.id, userMessages)
         val query = buildLocalRecallQuery(userMessages.lastOrNull())
         val recentContext = buildLocalRecentContext(chatRoom, userMessages, assistantMessages)
@@ -143,13 +154,16 @@ class MemoryRepositoryImpl(
                 coordinator.ensureReconciliationScheduled()
             }
         }
-        val retriever = memoryRetriever ?: run {
+        val retriever = memoryRetriever
+        if (retriever == null || query.isBlank()) {
+            val rendered = memoryPromptBuilder.build(emptyList(), emptyList(), summary)
             recordMemoryRecall(
                 recallKey,
                 MemoryRecallTrace(
                     MemoryRetrievalMode.NONE,
                     0,
                     emptyList(),
+                    promptEstimatedTokens = rendered.estimatedTokens,
                     historyMode = historySnapshot.mode.name,
                     historyHitCount = historySnapshot.snippets.size,
                     historyProjectionGeneration = historySnapshot.projectionGeneration,
@@ -159,25 +173,10 @@ class MemoryRepositoryImpl(
                     historyDiagnosticCodes = historySnapshot.diagnostics
                 )
             )
-            return PreparedMemoryContext(historySnapshot = historySnapshot)
-        }
-        if (query.isBlank()) {
-            recordMemoryRecall(
-                recallKey,
-                MemoryRecallTrace(
-                    MemoryRetrievalMode.NONE,
-                    0,
-                    emptyList(),
-                    historyMode = historySnapshot.mode.name,
-                    historyHitCount = historySnapshot.snippets.size,
-                    historyProjectionGeneration = historySnapshot.projectionGeneration,
-                    historyVectorGeneration = historySnapshot.vectorGeneration,
-                    historyProjectionHash = historySnapshot.projectionHash,
-                    historyVectorHash = historySnapshot.vectorHash,
-                    historyDiagnosticCodes = historySnapshot.diagnostics
-                )
+            return PreparedMemoryContext(
+                snapshot = TurnRecallSnapshot(prompt = rendered.prompt, estimatedTokens = rendered.estimatedTokens),
+                historySnapshot = historySnapshot
             )
-            return PreparedMemoryContext(historySnapshot = historySnapshot)
         }
         val retrievalRequest = MemoryRetrievalRequest(
             corpus = MemoryCorpus.CHAT_RECALL_LONG_TERM,
@@ -210,7 +209,8 @@ class MemoryRepositoryImpl(
         val aliasedQueryFacts = queryResults.withAliases(startOrdinal = aliasedCoreFacts.count { it.alias != null })
         val renderedPrompt = memoryPromptBuilder.build(
             coreFacts = aliasedCoreFacts,
-            queryFacts = aliasedQueryFacts
+            queryFacts = aliasedQueryFacts,
+            summary = summary
         )
         val selectedCoreResults = coreResults.selectedBy(renderedPrompt.coreFacts)
         val selectedQueryResults = queryResults.selectedBy(renderedPrompt.queryFacts)

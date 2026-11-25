@@ -47,6 +47,51 @@ class MemoryFileStore(
         }
     }
 
+    internal fun readMemorySummary(): Result<String> = runCatching {
+        synchronized(revisionGate) {
+            val file = paths.memorySummaryFile
+            if (!file.exists()) return@synchronized ""
+            val source = paths.memoryFile(MemoryFilePaths.LONG_TERM_MEMORY_FILE_NAME)
+            if (file.lastModified() < source.lastModified()) return@synchronized ""
+            Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8).use { reader ->
+                val buffer = CharArray(MAX_MEMORY_SUMMARY_CHARS)
+                var count = 0
+                while (count < buffer.size) {
+                    val read = reader.read(buffer, count, buffer.size - count)
+                    if (read < 0) break
+                    count += read
+                }
+                String(buffer, 0, count).dropLastWhile(Char::isHighSurrogate)
+            }
+        }
+    }
+
+    internal fun readExistingLongTermCorpus(): Result<MemoryFileCorpusRead> = runCatching {
+        synchronized(revisionGate) {
+            val sourcePath = MemoryFilePaths.LONG_TERM_MEMORY_FILE_NAME
+            val file = paths.memoryFile(sourcePath)
+            require(file == File(paths.rootDirectory.canonicalFile, sourcePath)) {
+                "Long-term memory search requires the canonical file path"
+            }
+            val content = try {
+                listOf(MemoryFileContent(sourcePath, Files.readAllBytes(file.toPath())))
+            } catch (_: NoSuchFileException) {
+                emptyList()
+            }
+            MemoryFileCorpusRead(revisionFor(MemoryCorpus.CHAT_RECALL_LONG_TERM), content)
+        }
+    }
+
+    internal fun ensureMemorySummary(force: Boolean = false): Result<Unit> = runCatching {
+        synchronized(revisionGate) {
+            val source = paths.memoryFile(MemoryFilePaths.LONG_TERM_MEMORY_FILE_NAME)
+            val summary = paths.memorySummaryFile
+            if (source.isFile && (force || !summary.isFile || summary.lastModified() < source.lastModified())) {
+                refreshMemorySummary(source)
+            }
+        }
+    }
+
     fun readDailyMemory(date: LocalDate = LocalDate.now(clock)): Result<String> = runCatching {
         synchronized(revisionGate) {
             ensureDirectories()
@@ -384,11 +429,31 @@ class MemoryFileStore(
             canonicalPath == paths.longTermMemoryFile.canonicalFile.toPath() -> {
                 _longTermRevision.value += 1
                 maintenanceRevision += 1
+                // A derived summary must not turn a successful canonical commit into a failed one.
+                runCatching { refreshMemorySummary(file) }
             }
             canonicalPath.startsWith(paths.dailyMemoryDirectory.canonicalFile.toPath()) -> {
                 maintenanceRevision += 1
             }
         }
+    }
+
+    private fun refreshMemorySummary(source: File) {
+        val sourcePath = MemoryFilePaths.LONG_TERM_MEMORY_FILE_NAME
+        val projection = MemoryChunker().chunksFor(
+            sourcePath = sourcePath,
+            markdown = source.readText(StandardCharsets.UTF_8),
+            projectionPolicy = MemoryProjectionPolicy.CHAT_ACTIVE_ONLY
+        )
+        val facts = projection.chunks.selectCoreChunks(includePrivate = false)
+        val summary = buildString {
+            for (fact in facts) {
+                val bullet = "- " + fact.text.replace("\n", "\n  ") + "\n"
+                if (length + bullet.length <= MAX_MEMORY_SUMMARY_CHARS) append(bullet)
+            }
+        }
+        val summaryFile = paths.memorySummaryFile
+        if (summary.isNotEmpty() || summaryFile.exists()) writeAtomically(summaryFile, summary)
     }
 
     private fun backupMemoryFile(file: File): File {
@@ -479,6 +544,7 @@ class MemoryFileStore(
 
     companion object {
         const val LONG_TERM_MEMORY_HEADER = "# ChatWithChat Memory\n\n"
+        private const val MAX_MEMORY_SUMMARY_CHARS = 4_000
         private val BACKUP_TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
         private val SHA_256_REGEX = Regex("[0-9a-fA-F]{64}")
     }

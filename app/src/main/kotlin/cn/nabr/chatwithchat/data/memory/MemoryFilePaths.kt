@@ -2,6 +2,7 @@ package cn.nabr.chatwithchat.data.memory
 
 import android.content.Context
 import java.io.File
+import java.nio.file.Files
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -10,6 +11,13 @@ data class MemoryFilePaths(
 ) {
     val longTermMemoryFile: File
         get() = File(rootDirectory, LONG_TERM_MEMORY_FILE_NAME)
+
+    val memorySummaryFile: File
+        get() {
+            val file = File(rootDirectory.canonicalFile, MEMORY_SUMMARY_FILE_NAME)
+            require(!Files.isSymbolicLink(file.toPath())) { "Memory summary must be a regular file path" }
+            return file
+        }
 
     val dailyMemoryDirectory: File
         get() = File(rootDirectory, DAILY_MEMORY_DIRECTORY_NAME)
@@ -106,6 +114,7 @@ data class MemoryFilePaths(
 
     companion object {
         const val LONG_TERM_MEMORY_FILE_NAME = "MEMORY.md"
+        const val MEMORY_SUMMARY_FILE_NAME = "memory_summary.md"
         const val DAILY_MEMORY_DIRECTORY_NAME = "memory"
         const val BACKUP_DIRECTORY_NAME = ".backups"
         const val STAGING_DIRECTORY_NAME = ".staging"

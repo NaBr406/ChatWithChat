@@ -19,6 +19,53 @@ import org.junit.Test
 class MemoryFileStoreTest {
 
     @Test
+    fun `summary backfills from existing core memories and refreshes after a canonical commit`() {
+        val root = createTempRoot()
+        val paths = MemoryFilePaths(root)
+        val store = createStore(root)
+        val codec = MarkdownMemoryCodec()
+        val entry = MarkdownMemoryEntry(
+            id = "mem_profile",
+            text = "用户喜欢简洁中文。",
+            type = "stable_profile",
+            sensitivity = MemorySensitivity.NORMAL,
+            source = MemorySource.USER_CONFIRMED,
+            canonicalKey = "profile.language",
+            recallState = MemoryRecallState.CORE
+        )
+        paths.longTermMemoryFile.writeText(
+            codec.renderLongTerm(
+                listOf(
+                    entry,
+                    entry.copy(
+                        id = "mem_private",
+                        text = "私密背景",
+                        canonicalKey = "profile.private",
+                        sensitivity = MemorySensitivity.PRIVATE
+                    ),
+                    entry.copy(id = "mem_query", text = "按需细节", canonicalKey = null, recallState = MemoryRecallState.QUERY)
+                )
+            )
+        )
+
+        assertEquals("", store.readMemorySummary().getOrThrow())
+        assertFalse(paths.memorySummaryFile.exists())
+        store.ensureMemorySummary().getOrThrow()
+        assertEquals("- 用户喜欢简洁中文。\n", store.readMemorySummary().getOrThrow())
+
+        val staged = store.stageMemoryFile(
+            sourcePath = MemoryFilePaths.LONG_TERM_MEMORY_FILE_NAME,
+            content = codec.renderLongTerm(listOf(entry.copy(text = "用户喜欢具体的技术解释。"))),
+            stagingId = "summary-refresh"
+        ).getOrThrow()
+        store.commitStagedMemoryFile(staged).getOrThrow()
+
+        assertEquals("- 用户喜欢具体的技术解释。\n", store.readMemorySummary().getOrThrow())
+        store.replaceLongTermMemory(codec.renderLongTerm(emptyList())).getOrThrow()
+        assertEquals("", store.readMemorySummary().getOrThrow())
+    }
+
+    @Test
     fun `ensure store creates long term and daily memory files`() {
         val root = createTempRoot()
         val store = createStore(root)

@@ -64,9 +64,11 @@ data class TurnRecallSnapshot(
     val recalledMemoryAliases: List<MemoryAliasBinding> = emptyList()
 )
 
-internal fun MemoryCorpusSnapshot.selectCoreResults(includePrivate: Boolean): List<MemoryRetrievalResult> {
-    return chunks
-        .asSequence()
+internal fun MemoryCorpusSnapshot.selectCoreResults(includePrivate: Boolean): List<MemoryRetrievalResult> =
+    chunks.selectCoreChunks(includePrivate).map(MemoryCorpusChunk::toCoreRetrievalResult).toList()
+
+internal fun List<MemoryCorpusChunk>.selectCoreChunks(includePrivate: Boolean): Sequence<MemoryCorpusChunk> =
+    asSequence()
         .filter { chunk -> chunk.sourcePath == MemoryFilePaths.LONG_TERM_MEMORY_FILE_NAME }
         .filter { chunk -> chunk.validity == MemoryValidity.CURRENT }
         .filter { chunk -> chunk.recallState == MemoryRecallState.CORE }
@@ -75,9 +77,6 @@ internal fun MemoryCorpusSnapshot.selectCoreResults(includePrivate: Boolean): Li
         .filter { chunk -> chunk.text.toModelVisibleMemoryFactOrNull() != null }
         .sortedWith(coreChunkComparator())
         .distinctBy { chunk -> normalizeExactMemoryText(chunk.text) }
-        .map(MemoryCorpusChunk::toCoreRetrievalResult)
-        .toList()
-}
 
 private fun MemoryCorpusChunk.allowsCoreFreshness(): Boolean = MemoryFreshnessPolicy.allowsCore(toFreshnessEntry())
 

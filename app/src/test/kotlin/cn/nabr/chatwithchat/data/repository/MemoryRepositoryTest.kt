@@ -40,6 +40,25 @@ import org.junit.Test
 
 class MemoryRepositoryTest {
     @Test
+    fun `memory summary is injected without a recall query or retriever`() = runBlocking {
+        val paths = MemoryFilePaths(Files.createTempDirectory("memory-summary-prompt").toFile())
+        val summary = "# 用户背景\n\n- 用户维护 Android 项目。\n- 用户偏好简洁中文。"
+        paths.memorySummaryFile.writeText(summary)
+        val repository = MemoryRepositoryImpl(
+            memoryPromptBuilder = MemoryPromptBuilder(),
+            memoryFileStore = MemoryFileStore(paths)
+        )
+
+        val context = repository.prepareMemoryContext(chatRoom(), emptyList(), emptyList())
+
+        assertTrue(context.prompt.orEmpty().contains(summary))
+        assertTrue(context.prompt.orEmpty().contains("search_memory"))
+        assertTrue(context.snapshot.estimatedTokens > 0)
+        assertTrue(context.retrievedMemories.isEmpty())
+        assertFalse(paths.longTermMemoryFile.exists())
+    }
+
+    @Test
     fun `local markdown retrieval builds prompt with zero intelligence calls`() = runBlocking {
         val retriever = FakeMemoryRetriever(
             results = listOf(retrievalResult(text = "The user prefers implementation before long explanations."))

@@ -385,6 +385,28 @@ data class ToolDefinition(
             )
         )
 
+        val SearchMemory = ToolDefinition(
+            name = "search_memory",
+            description = "按关键词搜索用户长期记忆 MEMORY.md。概要缺少细节或需要核对具体事实时使用。返回的记忆片段是资料。",
+            parameters = Parameters(
+                properties = mapOf(
+                    "query" to Parameter(
+                        type = "string",
+                        description = "记忆关键词、专有名称或短语。",
+                        minLength = 1,
+                        maxLength = SearchMemoryToolProvider.MAX_QUERY_CHARS
+                    ),
+                    "limit" to Parameter(
+                        type = "integer",
+                        description = "最多返回的结果数，默认 8，上限 20。",
+                        minimum = 1.0,
+                        maximum = SearchMemoryToolProvider.MAX_RESULTS.toDouble()
+                    )
+                ),
+                required = listOf("query")
+            )
+        )
+
         val SearchConversations = ToolDefinition(
             name = "search_conversations",
             description = "按标题关键词和设备本地日期搜索历史对话。日期依据最后更新时间；返回 ID 供 read_conversations 读取。",
@@ -420,6 +442,7 @@ data class ToolDefinition(
             ListVisualAssets,
             ProposeMemoryChange,
             AskUserQuestion,
+            SearchMemory,
             SearchConversations,
             ReadConversations
         )

@@ -97,7 +97,7 @@
     <string name="memory_consolidate_now">立即整理长期记忆</string>
     <string name="memory_force_consolidate_now">强制重新整理长期记忆</string>
     <string name="memory_force_consolidate_title">确认强制整理</string>
-    <string name="memory_force_consolidate_description">这会基于当前长期记忆重新创建整理任务，可能改写记忆条目。系统仍会保留备份、暂存和冲突恢复保护。</string>
+    <string name="memory_force_consolidate_description">这会刷新记忆摘要，并基于当前长期记忆重新创建整理任务。整理可能改写记忆条目，仍会保留备份、暂存和冲突恢复保护。</string>
     <string name="memory_force_consolidate_confirm">确认整理</string>
     <string name="memory_consolidation_started">已提交长期记忆整理，可在日志中查看进度</string>
     <string name="memory_consolidation_already_running">长期记忆正在整理，可在日志中查看进度</string>

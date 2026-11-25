@@ -2267,7 +2267,7 @@ class ChatRepositoryImplTest {
         assertTrue(systemText.contains("""{"type":"final_answer","content":"answer text"}"""))
         assertTrue(systemText.contains("Enabled tool signatures:"))
         assertTrue(systemText.contains(ToolDefinition.ProposeMemoryChange.name))
-        assertFalse(systemText.contains(ToolDefinition.DiscoverTools.name))
+        assertFalse(systemText.contains("${ToolDefinition.DiscoverTools.name}("))
         ToolDefinition.BuiltIns
             .filterNot { definition -> definition.name == ToolDefinition.ProposeMemoryChange.name }
             .forEach { definition ->
@@ -5520,13 +5520,13 @@ class ChatRepositoryImplTest {
         val EXPECTED_STICKER_BASELINE_ROWS = listOf(
             // Raw serialized requests include the core prompt and the rich catalog in every round that
             // can answer the user, with content-scoped JSON instructions in the fallback protocol.
-            "sticker-request-baseline|custom_json|3|2|42698,42758,42011|14667,14578,14253|41169,41217,40503|67,67,67|54,54,54|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|ollama_json|3|2|42694,42754,42007|14670,14581,14256|41169,41217,40503|67,67,67|54,54,54|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|groq_json|3|2|42749,42809,42062|14684,14595,14270|41169,41217,40503|67,67,67|54,54,54|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|openai_responses|3|2|42446,42593,42464|13558,13560,13552|40209,40269,40360|42,42,42|54,54,54|803,361,330|0,479,334|2,1,2|2|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|openrouter_native|3|2|42589,42729,42661|14843,14821,14845|40209,40268,40359|67,67,67|54,54,54|829,374,356|0,509,366|2,1,2|2|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|anthropic_native|3|2|42442,42597,42486|14816,14796,14812|40209,40269,40360|67,67,67|54,54,54|742,331,270|0,502,359|2,1,2|2|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|google_native|3|2|42414,42566,42441|14805,14783,14798|40209,40268,40359|51,51,51|54,54,54|707,327,235|0,460,334|2,1,2|2|30/3/33|60/6/66|3|1"
+            "sticker-request-baseline|custom_json|3|2|42867,42927,42180|14788,14699,14374|41336,41384,40670|67,67,67|54,54,54|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|ollama_json|3|2|42863,42923,42176|14791,14702,14377|41336,41384,40670|67,67,67|54,54,54|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|groq_json|3|2|42918,42978,42231|14805,14716,14391|41336,41384,40670|67,67,67|54,54,54|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|openai_responses|3|2|42615,42762,42633|13652,13654,13646|40376,40436,40527|42,42,42|54,54,54|803,361,330|0,479,334|2,1,2|2|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|openrouter_native|3|2|42758,42898,42830|14964,14942,14966|40376,40435,40526|67,67,67|54,54,54|829,374,356|0,509,366|2,1,2|2|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|anthropic_native|3|2|42611,42766,42655|14937,14917,14933|40376,40436,40527|67,67,67|54,54,54|742,331,270|0,502,359|2,1,2|2|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|google_native|3|2|42583,42735,42610|14926,14904,14919|40376,40435,40526|51,51,51|54,54,54|707,327,235|0,460,334|2,1,2|2|30/3/33|60/6/66|3|1"
         )
 
         /**
@@ -5537,16 +5537,16 @@ class ChatRepositoryImplTest {
          * over the measured totals so unrelated prompt growth still fails.
          */
         val JSON_STICKER_TOKEN_CEILINGS = mapOf(
-            "custom_json" to 43_547,
-            "ollama_json" to 43_557,
-            "groq_json" to 43_597
+            "custom_json" to 43_910,
+            "ollama_json" to 43_920,
+            "groq_json" to 43_960
         )
 
         val NATIVE_STICKER_TOKEN_CEILINGS = mapOf(
-            "openai_responses" to 40_722,
-            "openrouter_native" to 44_559,
-            "anthropic_native" to 44_479,
-            "google_native" to 44_439
+            "openai_responses" to 41_004,
+            "openrouter_native" to 44_922,
+            "anthropic_native" to 44_842,
+            "google_native" to 44_802
         )
     }
 

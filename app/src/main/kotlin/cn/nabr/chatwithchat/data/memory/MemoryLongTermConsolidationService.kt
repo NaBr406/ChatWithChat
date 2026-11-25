@@ -862,16 +862,22 @@ class MemoryLongTermConsolidationService(
         resultSourceHash: String,
         completedGeneration: Long,
         mutationGroupId: String?
-    ): MemoryLongTermConsolidationCheckpoint = transitionCheckpoint(
-        checkpoint = checkpoint,
-        newStatus = MemoryLongTermCheckpointStatus.COMPLETED,
-        newActiveKey = null,
-        newResultSourceHash = resultSourceHash,
-        newCompletedGeneration = completedGeneration,
-        newMutationGroupId = mutationGroupId,
-        lastError = null,
-        completedAt = now()
-    )
+    ): MemoryLongTermConsolidationCheckpoint {
+        // Canonical writes already refresh the summary. A pass with no write must rebuild it here.
+        memoryFileStore.ensureMemorySummary(force = mutationGroupId == null).getOrElse { cause ->
+            throw IllegalStateException("memory_summary_refresh_failed", cause)
+        }
+        return transitionCheckpoint(
+            checkpoint = checkpoint,
+            newStatus = MemoryLongTermCheckpointStatus.COMPLETED,
+            newActiveKey = null,
+            newResultSourceHash = resultSourceHash,
+            newCompletedGeneration = completedGeneration,
+            newMutationGroupId = mutationGroupId,
+            lastError = null,
+            completedAt = now()
+        )
+    }
 
     private suspend fun transitionCheckpoint(
         checkpoint: MemoryLongTermConsolidationCheckpoint,

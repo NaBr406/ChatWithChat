@@ -1524,23 +1524,21 @@ class ChatViewModel @Inject constructor(
         groupedMessages: GroupedMessages,
         memoryPlatform: PlatformV2?
     ): PreparedMemoryContext = withContext(Dispatchers.IO) {
-        prepareMemoryContextWhenEnabled(refreshMemoryEnabled()) {
-            memoryRepository.prepareMemoryContext(
-                chatRoom = _chatRoom.value,
-                userMessages = groupedMessages.userMessages,
-                assistantMessages = groupedMessages.assistantMessages,
-                memoryPlatform = memoryPlatform
-            )
-        }
+        memoryRepository.prepareMemoryContext(
+            chatRoom = _chatRoom.value,
+            userMessages = groupedMessages.userMessages,
+            assistantMessages = groupedMessages.assistantMessages,
+            memoryPlatform = memoryPlatform
+        )
     }
 
     private suspend fun prepareMemoryContextForTurn(
         groupedMessages: GroupedMessages,
         memoryPlatform: PlatformV2?
-    ): PreparedMemoryContext = memoryContextCache.getOrPrepare(
-        key = groupedMessages.memoryTurnSnapshotKey(chatRoomId)
-    ) {
-        prepareMemoryContext(groupedMessages, memoryPlatform)
+    ): PreparedMemoryContext = prepareMemoryContextWhenEnabled(refreshMemoryEnabled()) {
+        memoryContextCache.getOrPrepare(groupedMessages.memoryTurnSnapshotKey(chatRoomId)) {
+            prepareMemoryContext(groupedMessages, memoryPlatform)
+        }
     }
 
     private fun recordUserActivityIfEnabled(chatId: Int, activityAt: Long) {
