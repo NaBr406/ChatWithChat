@@ -87,7 +87,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
+import cn.nabr.chatwithchat.data.database.dao.MemoryActivityLogEntry
 import cn.nabr.chatwithchat.data.database.entity.MemoryActivityLog
+import cn.nabr.chatwithchat.data.memory.MEMORY_JOB_LEASE_EXPIRED
+import cn.nabr.chatwithchat.data.memory.MEMORY_JOB_RETRY_SCHEDULED
+import cn.nabr.chatwithchat.data.memory.MEMORY_MODEL_CALL_FAILED
+import cn.nabr.chatwithchat.data.memory.MEMORY_MODEL_CALL_TIMEOUT
 import cn.nabr.chatwithchat.data.memory.MemoryActivityCategory
 import cn.nabr.chatwithchat.data.memory.MemoryActivityPhase
 import cn.nabr.chatwithchat.data.memory.MemoryActivityPhaseHistory
@@ -106,6 +111,7 @@ import cn.nabr.chatwithchat.presentation.common.settingsDropdownMenuItemColors
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextFieldColors
 import cn.nabr.chatwithchat.util.formatEpochSecondsAsDate
+import cn.nabr.chatwithchat.util.formatEpochSecondsAsDateTime
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.Dispatchers
@@ -1248,7 +1254,7 @@ private fun memoryModelErrorLabel(error: MemoryModelUiError): String = stringRes
 )
 
 @Composable
-private fun MemoryActivityLogList(logs: List<MemoryActivityLog>) {
+private fun MemoryActivityLogList(logs: List<MemoryActivityLogEntry>) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -1266,14 +1272,14 @@ private fun MemoryActivityLogList(logs: List<MemoryActivityLog>) {
                 }
             }
         }
-        items(logs, key = MemoryActivityLog::logId) { log ->
-            SettingsMaterialGroup { MemoryActivityLogItem(log) }
+        items(logs, key = { it.log.logId }) { entry ->
+            SettingsMaterialGroup { MemoryActivityLogItem(entry.log, entry.nextRetryAt) }
         }
     }
 }
 
 @Composable
-internal fun MemoryActivityLogItem(log: MemoryActivityLog) {
+internal fun MemoryActivityLogItem(log: MemoryActivityLog, nextRetryAt: Long? = null) {
     val materialColors = settingsMaterialColors()
     val category = when (log.category) {
         MemoryActivityCategory.MAINTENANCE_PLANNING -> stringResource(R.string.memory_log_category_maintenance_planning)
@@ -1285,13 +1291,16 @@ internal fun MemoryActivityLogItem(log: MemoryActivityLog) {
         MemoryActivityCategory.MEMORY_ORGANIZATION -> stringResource(R.string.memory_log_category_organization)
         else -> log.jobType ?: log.category
     }
-    val status = memoryActivityStatusLabel(log.status)
-    val statusColor = when (log.status) {
-        MemoryActivityStatus.SCHEDULED,
-        MemoryActivityStatus.RUNNING,
-        MemoryActivityStatus.SUCCEEDED -> materialColors.primaryLabel
-        MemoryActivityStatus.FAILED,
-        MemoryActivityStatus.BLOCKED -> MaterialTheme.colorScheme.error
+    val status = when {
+        nextRetryAt != null -> stringResource(R.string.memory_log_status_waiting_retry)
+        log.errorCode == MEMORY_JOB_RETRY_SCHEDULED -> stringResource(R.string.memory_log_status_retry_scheduled)
+        else -> memoryActivityStatusLabel(log.status)
+    }
+    val statusColor = when {
+        nextRetryAt != null || log.errorCode == MEMORY_JOB_RETRY_SCHEDULED -> materialColors.secondaryLabel
+        log.status in setOf(MemoryActivityStatus.SCHEDULED, MemoryActivityStatus.RUNNING, MemoryActivityStatus.SUCCEEDED) ->
+            materialColors.primaryLabel
+        log.status in setOf(MemoryActivityStatus.FAILED, MemoryActivityStatus.BLOCKED) -> MaterialTheme.colorScheme.error
         else -> materialColors.secondaryLabel
     }
     val model = listOfNotNull(
@@ -1313,7 +1322,14 @@ internal fun MemoryActivityLogItem(log: MemoryActivityLog) {
         log.attempt?.let { add(stringResource(R.string.memory_log_attempt, it)) }
         if (log.retryCycle > 0) add(stringResource(R.string.memory_log_retry_cycle, log.retryCycle))
         log.triggerReason?.takeIf(String::isNotBlank)?.let(::add)
-        add(memoryActivityDurationLabel(log.startedAt, log.completedAt ?: log.updatedAt))
+        if (!wasRecoveredAfterInterruption(log.errorCode)) {
+            log.completedAt?.let { completedAt ->
+                val executionStart = phaseHistory?.phases
+                    ?.firstOrNull { it.phase != MemoryActivityPhase.SCHEDULED }
+                    ?.startedAt ?: log.startedAt
+                add(memoryActivityDurationLabel(executionStart, completedAt))
+            }
+        }
     }.joinToString(" · ")
 
     ListItem(
@@ -1329,12 +1345,14 @@ internal fun MemoryActivityLogItem(log: MemoryActivityLog) {
                 }
                 log.errorCode?.takeIf(String::isNotBlank)?.let { errorCode ->
                     Text(
-                        text = stringResource(R.string.memory_log_error_code, errorCode),
-                        color = if (log.status in setOf(MemoryActivityStatus.FAILED, MemoryActivityStatus.BLOCKED)) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            materialColors.secondaryLabel
-                        }
+                        text = memoryActivityErrorLabel(errorCode),
+                        color = statusColor
+                    )
+                }
+                nextRetryAt?.let { retryAt ->
+                    Text(
+                        text = stringResource(R.string.memory_log_earliest_retry, formatEpochSecondsAsDateTime(retryAt)),
+                        color = materialColors.secondaryLabel
                     )
                 }
                 log.detail?.takeIf(String::isNotBlank)?.let { detail ->
@@ -1400,8 +1418,10 @@ private fun MemoryActivityPhaseLine(phase: MemoryActivityPhaseSummary) {
     val metadata = buildList {
         add(memoryActivityPhaseLabel(phase.phase))
         add(memoryActivityStatusLabel(phase.status))
-        phase.completedAt?.let { completedAt ->
-            add(memoryActivityDurationLabel(phase.startedAt, completedAt))
+        if (!wasRecoveredAfterInterruption(phase.errorCode)) {
+            phase.completedAt?.let { completedAt ->
+                add(memoryActivityDurationLabel(phase.startedAt, completedAt))
+            }
         }
         phase.inputCount?.let { inputCount -> add(stringResource(R.string.memory_log_input_count, inputCount)) }
         phase.operationCount?.let { count -> add(stringResource(R.string.memory_log_operation_count, count)) }
@@ -1415,6 +1435,18 @@ private fun MemoryActivityPhaseLine(phase: MemoryActivityPhaseSummary) {
             .testTag(MEMORY_ACTIVITY_PHASE_TEST_TAG)
             .padding(top = 2.dp)
     )
+}
+
+private fun wasRecoveredAfterInterruption(errorCode: String?): Boolean =
+    errorCode == MEMORY_JOB_LEASE_EXPIRED || errorCode == MEMORY_JOB_RETRY_SCHEDULED
+
+@Composable
+private fun memoryActivityErrorLabel(errorCode: String): String = when (errorCode) {
+    MEMORY_JOB_LEASE_EXPIRED -> stringResource(R.string.memory_log_error_interrupted)
+    MEMORY_JOB_RETRY_SCHEDULED -> stringResource(R.string.memory_log_error_recovered_retry)
+    MEMORY_MODEL_CALL_FAILED -> stringResource(R.string.memory_log_error_model_call)
+    MEMORY_MODEL_CALL_TIMEOUT -> stringResource(R.string.memory_log_error_model_timeout)
+    else -> stringResource(R.string.memory_log_error_code, errorCode)
 }
 
 @Composable

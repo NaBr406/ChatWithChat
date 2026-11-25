@@ -195,6 +195,16 @@ interface MemoryMaintenanceJobDao {
         leaseExpiresAt: Long
     ): Int
 
+    @Query(
+        """
+        UPDATE memory_maintenance_job
+        SET lease_expires_at = :expiresAt
+        WHERE job_id = :jobId AND status = 'running' AND lease_owner = :leaseOwner
+          AND lease_expires_at > :expiresAt
+        """
+    )
+    suspend fun shortenClaimedLease(jobId: String, leaseOwner: String, expiresAt: Long): Int
+
     @Transaction
     suspend fun renewLatestClaimedLease(
         jobId: String,

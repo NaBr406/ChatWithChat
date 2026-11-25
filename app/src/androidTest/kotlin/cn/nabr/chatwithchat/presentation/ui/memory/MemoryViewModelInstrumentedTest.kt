@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.nabr.chatwithchat.data.database.ChatDatabaseV2
 import cn.nabr.chatwithchat.data.database.dao.MemoryActivityLogDao
+import cn.nabr.chatwithchat.data.database.dao.MemoryActivityLogEntry
 import cn.nabr.chatwithchat.data.database.entity.ChatRoomV2
 import cn.nabr.chatwithchat.data.database.entity.MemoryActivityLog
 import cn.nabr.chatwithchat.data.database.entity.MessageV2
@@ -448,6 +449,8 @@ class MemoryViewModelInstrumentedTest {
 
     private data object EmptyMemoryActivityLogDao : MemoryActivityLogDao {
         override fun observeLatest(limit: Int): Flow<List<MemoryActivityLog>> = flowOf(emptyList())
+
+        override fun observeLatestWithRetry(limit: Int): Flow<List<MemoryActivityLogEntry>> = flowOf(emptyList())
 
         override suspend fun upsert(log: MemoryActivityLog) = Unit
 

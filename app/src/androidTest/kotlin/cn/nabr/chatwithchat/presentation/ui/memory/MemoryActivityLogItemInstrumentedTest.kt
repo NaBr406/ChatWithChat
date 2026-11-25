@@ -7,7 +7,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.database.entity.MemoryActivityLog
+import cn.nabr.chatwithchat.data.memory.MEMORY_JOB_RETRY_SCHEDULED
 import cn.nabr.chatwithchat.data.memory.MemoryActivityCategory
 import cn.nabr.chatwithchat.data.memory.MemoryActivityPhase
 import cn.nabr.chatwithchat.data.memory.MemoryActivityPhaseHistory
@@ -83,6 +86,26 @@ class MemoryActivityLogItemInstrumentedTest {
 
         composeRule.onAllNodesWithText("5 轮", substring = true, useUnmergedTree = true).assertCountEquals(1)
         composeRule.onAllNodesWithText("输入 5", substring = true, useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun recoveredRetry_hidesUnmeasuredDurationAndShowsRetryStatus() {
+        val log = activityLog(phase = MemoryActivityPhase.MODEL_CALL, phaseSummaryJson = null).copy(
+            status = MemoryActivityStatus.FAILED,
+            errorCode = MEMORY_JOB_RETRY_SCHEDULED,
+            completedAt = 7_210,
+            updatedAt = 7_210
+        )
+        val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+
+        composeRule.setContent {
+            ChatWithChatTheme { MemoryActivityLogItem(log, nextRetryAt = 7_240) }
+        }
+
+        val waitingLabel = resources.getString(R.string.memory_log_status_waiting_retry)
+        val oldDuration = resources.getString(R.string.memory_log_duration_minutes_seconds, 120, 0)
+        composeRule.onAllNodesWithText(waitingLabel, useUnmergedTree = true).assertCountEquals(1)
+        composeRule.onAllNodesWithText(oldDuration, substring = true, useUnmergedTree = true).assertCountEquals(0)
     }
 
     private fun activityLog(

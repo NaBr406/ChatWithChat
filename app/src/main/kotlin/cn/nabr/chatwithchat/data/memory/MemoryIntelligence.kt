@@ -74,6 +74,8 @@ interface MemoryIntelligence {
  * says nothing about whether the model can format JSON, and retrying is futile rather than merely unlucky.
  */
 internal const val MEMORY_RESPONSE_TRUNCATED_REASON = "response_truncated"
+internal const val MEMORY_MODEL_CALL_FAILED = "model_call_failed"
+internal const val MEMORY_MODEL_CALL_TIMEOUT = "model_call_timeout"
 
 /** Keeps the exact model payload available to the maintenance service if its later safety checks fail. */
 data class MemoryModelProposalResponse<T>(
@@ -84,7 +86,8 @@ data class MemoryModelProposalResponse<T>(
      * pointless: memory calls run at temperature 0 and reproduce the same cut, so the caller should fail
      * the job terminally instead of spending its automatic attempts.
      */
-    val truncated: Boolean = false
+    val truncated: Boolean = false,
+    val errorCode: String? = null
 )
 
 internal sealed interface ClaimedMemoryModelBinding {

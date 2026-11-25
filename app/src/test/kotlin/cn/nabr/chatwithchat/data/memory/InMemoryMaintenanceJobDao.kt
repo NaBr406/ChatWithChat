@@ -152,6 +152,18 @@ internal class InMemoryMaintenanceJobDao(
         return 1
     }
 
+    override suspend fun shortenClaimedLease(jobId: String, leaseOwner: String, expiresAt: Long): Int {
+        val index = jobs.indexOfFirst { job ->
+            job.jobId == jobId &&
+                job.status == MemoryMaintenanceJobStatus.RUNNING &&
+                job.leaseOwner == leaseOwner &&
+                (job.leaseExpiresAt ?: Long.MIN_VALUE) > expiresAt
+        }
+        if (index == -1) return 0
+        jobs[index] = jobs[index].copy(leaseExpiresAt = expiresAt)
+        return 1
+    }
+
     override suspend fun bindResolvedModelCas(
         jobId: String,
         leaseOwner: String,

@@ -276,7 +276,7 @@ class MemoryBatchConsolidationService(
                 val reason = if (response.truncated) {
                     MEMORY_RESPONSE_TRUNCATED_REASON
                 } else {
-                    "consolidation_unavailable_or_invalid"
+                    response.errorCode ?: "consolidation_unavailable_or_invalid"
                 }
                 activityLogger.finishRunSafely(
                     activityRunId,

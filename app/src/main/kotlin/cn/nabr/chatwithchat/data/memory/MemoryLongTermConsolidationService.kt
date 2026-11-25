@@ -219,7 +219,7 @@ class MemoryLongTermConsolidationService(
 
         while (
             checkpoint.partitionCursor < checkpoint.entryCount &&
-            persistedProposal.decisions.size < EARLY_COMMIT_DECISION_COUNT
+            persistedProposal.decisions.size < MemoryLongTermConsolidationPolicy.MAX_PERSISTED_DECISIONS
         ) {
             if (processedPartitions >= maxPartitionsPerInvocation) {
                 return deferForInvocationBudget(currentJob, checkpoint)
@@ -231,7 +231,9 @@ class MemoryLongTermConsolidationService(
                 orderedEntries = snapshot.entries,
                 cursor = checkpoint.partitionCursor,
                 alreadyAssignedIds = assignedIds,
-                forceReview = checkpoint.triggerReason == MemoryLongTermTriggerReason.MANUAL_FORCE
+                forceReview = checkpoint.triggerReason == MemoryLongTermTriggerReason.MANUAL_FORCE,
+                remainingDecisionCapacity = MemoryLongTermConsolidationPolicy.MAX_PERSISTED_DECISIONS -
+                    persistedProposal.decisions.size
             )
             val partition = boundedRequest.partition
             val request = boundedRequest.request
@@ -277,7 +279,7 @@ class MemoryLongTermConsolidationService(
                             val reason = if (response.truncated) {
                                 MEMORY_RESPONSE_TRUNCATED_REASON
                             } else {
-                                "long_term_consolidation_unavailable_or_invalid"
+                                response.errorCode ?: "long_term_consolidation_unavailable_or_invalid"
                             }
                             activityLogger.finishRunSafely(
                                 activityRunId,
@@ -285,7 +287,7 @@ class MemoryLongTermConsolidationService(
                                 binding.platform.toMemoryActivityData(
                                     inputCount = checkpoint.entryCount,
                                     cursor = checkpoint.partitionCursor,
-                                    errorCode = if (response.truncated) {
+                                    errorCode = if (response.truncated || response.errorCode != null) {
                                         reason
                                     } else {
                                         "long_term_model_output_invalid"
@@ -1172,9 +1174,6 @@ class MemoryLongTermConsolidationService(
     private companion object {
         const val DEFAULT_MAX_PARTITIONS_PER_INVOCATION = 4
         const val DEFAULT_MAX_LLM_CALLS_PER_INVOCATION = 2
-        const val EARLY_COMMIT_DECISION_COUNT =
-            MemoryLongTermConsolidationPolicy.MAX_PERSISTED_DECISIONS -
-                MemoryLongTermConsolidationPolicy.MAX_DECISIONS_PER_PARTITION
         const val MAX_ERROR_LENGTH = 500
         const val MAX_DIAGNOSTIC_ENTRIES = 8
         const val REASON_MEMORY_DISABLED = "memory_disabled"

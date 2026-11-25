@@ -115,6 +115,11 @@ class MemoryMaintenanceScheduler(
         ) ?: throw MemoryMaintenanceLeaseLostException(current.jobId)
     }
 
+    internal suspend fun scheduleInterruptedClaimRecovery(job: MemoryMaintenanceJob) {
+        val leaseOwner = job.leaseOwner ?: return
+        jobDao.shortenClaimedLease(job.jobId, leaseOwner, now() + INTERRUPTED_LEASE_GRACE_SECONDS)
+    }
+
     suspend fun getLatestClaimedJob(
         jobId: String,
         leaseOwner: String
@@ -592,12 +597,12 @@ class MemoryMaintenanceScheduler(
             val policy = retryPolicy(job.family)
             val exhausted = job.attempts >= policy.maxAutomaticAttempts
             if (exhausted && job.isSemanticTurnBatch()) {
-                requeueExpiredSemanticBatch(job, "job_lease_expired", now)
+                requeueExpiredSemanticBatch(job, MEMORY_JOB_LEASE_EXPIRED, now)
                 resetCount += 1
                 return@forEach
             }
             val status = if (exhausted) policy.exhaustedStatus else MemoryMaintenanceJobStatus.FAILED_RETRYABLE
-            val reason = "job_lease_expired"
+            val reason = MEMORY_JOB_LEASE_EXPIRED
             val changed = jobDao.reclaimExpiredLease(
                 jobId = job.jobId,
                 expectedLeaseOwner = job.leaseOwner,
@@ -629,7 +634,7 @@ class MemoryMaintenanceScheduler(
         }
         val policy = retryPolicy(job.family)
         val exhausted = job.attempts >= policy.maxAutomaticAttempts
-        val reason = "job_lease_expired"
+        val reason = MEMORY_JOB_LEASE_EXPIRED
         if (exhausted && job.isSemanticTurnBatch()) {
             requeueExpiredSemanticBatch(job, reason, now)
             return jobDao.getById(job.jobId)
@@ -858,6 +863,7 @@ class MemoryMaintenanceScheduler(
         private const val DEFAULT_EXPIRED_LEASE_LIMIT = 100
         private const val DEFAULT_VISIBLE_LIMIT = 200
         private const val SEMANTIC_LEASE_SECONDS = 30 * 60L
+        private const val INTERRUPTED_LEASE_GRACE_SECONDS = 15L
         private const val SEMANTIC_REQUEUE_DELAY_SECONDS = 120L
         private const val MAX_SEMANTIC_REQUEUE_CYCLES = 2
         private const val LOCAL_LEASE_SECONDS = 15 * 60L

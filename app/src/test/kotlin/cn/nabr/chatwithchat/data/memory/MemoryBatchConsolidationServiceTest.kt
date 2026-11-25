@@ -3,6 +3,7 @@ package cn.nabr.chatwithchat.data.memory
 import cn.nabr.chatwithchat.data.database.InMemoryMemoryRecoveryDao
 import cn.nabr.chatwithchat.data.database.InMemoryMemoryTurnBatchDao
 import cn.nabr.chatwithchat.data.database.dao.MemoryActivityLogDao
+import cn.nabr.chatwithchat.data.database.dao.MemoryActivityLogEntry
 import cn.nabr.chatwithchat.data.database.entity.ChatRoomV2
 import cn.nabr.chatwithchat.data.database.entity.MemoryActivityLog
 import cn.nabr.chatwithchat.data.database.entity.MemoryMaintenanceJob
@@ -91,7 +92,8 @@ class MemoryBatchConsolidationServiceTest {
                     val recording = checkNotNull(manifest["rows"]).jsonArray
                         .map { it.jsonObject }
                         .single { it.getValue("case").jsonPrimitive.content == caseId }
-                    assertEquals(recording.getValue("requestHash").jsonPrimitive.content, output.readText().sha256Utf8().uppercase())
+                    // The saved provider response predates the current request shape.
+                    assertEquals(recording.getValue("replayRequestHash").jsonPrimitive.content, output.readText().sha256Utf8().uppercase())
                 }
                 if (!exportOnly) {
                     assertEquals("$caseId: ${result.reason}", MemoryBatchProcessResult.STATUS_SUCCEEDED, result.status)
@@ -2570,6 +2572,9 @@ private class BaselineMemoryActivityLogDao : MemoryActivityLogDao {
                 .thenByDescending { row -> row.logId }
         ).take(limit)
     )
+
+    override fun observeLatestWithRetry(limit: Int): Flow<List<MemoryActivityLogEntry>> =
+        flowOf(rows.sortedByDescending { it.startedAt }.take(limit).map { MemoryActivityLogEntry(it) })
 
     override suspend fun upsert(log: MemoryActivityLog) {
         val index = rows.indexOfFirst { row -> row.logId == log.logId }

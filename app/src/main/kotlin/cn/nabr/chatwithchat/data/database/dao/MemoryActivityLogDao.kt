@@ -1,6 +1,7 @@
 package cn.nabr.chatwithchat.data.database.dao
 
 import androidx.room.Dao
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -8,11 +9,38 @@ import androidx.room.Upsert
 import cn.nabr.chatwithchat.data.database.entity.MemoryActivityLog
 import kotlinx.coroutines.flow.Flow
 
+data class MemoryActivityLogEntry(
+    @Embedded val log: MemoryActivityLog,
+    val nextRetryAt: Long? = null
+)
+
 @Dao
 interface MemoryActivityLogDao {
 
     @Query("SELECT * FROM memory_activity_log ORDER BY started_at DESC, log_id DESC LIMIT :limit")
     fun observeLatest(limit: Int = 200): Flow<List<MemoryActivityLog>>
+
+    @Query(
+        """
+        SELECT log.*, COALESCE(
+            CASE WHEN job.status = 'failed_retryable' THEN job.next_run_at END,
+            successor.next_run_at
+        ) AS nextRetryAt
+        FROM memory_activity_log AS log
+        LEFT JOIN memory_maintenance_job AS job
+            ON job.job_id = log.job_id
+            AND job.retry_cycle = log.retry_cycle
+            AND job.attempts = log.attempt
+        LEFT JOIN memory_maintenance_job AS successor
+            ON job.recovery_disposition = 'requeue_scheduled'
+            AND successor.idempotency_key = job.requeue_idempotency_key
+            AND successor.status = 'pending'
+            AND successor.attempts = 0
+        ORDER BY log.started_at DESC, log.log_id DESC
+        LIMIT :limit
+        """
+    )
+    fun observeLatestWithRetry(limit: Int = 200): Flow<List<MemoryActivityLogEntry>>
 
     @Upsert
     suspend fun upsert(log: MemoryActivityLog)

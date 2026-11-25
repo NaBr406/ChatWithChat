@@ -324,6 +324,9 @@ object MemoryActivityCategory {
     val ALL = NEW_RUN_CATEGORIES + LEGACY_CATEGORIES
 }
 
+internal const val MEMORY_JOB_LEASE_EXPIRED = "job_lease_expired"
+internal const val MEMORY_JOB_RETRY_SCHEDULED = "job_retry_scheduled"
+
 object MemoryActivityStatus {
     const val SCHEDULED = "scheduled"
     const val RUNNING = "running"

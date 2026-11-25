@@ -3,7 +3,7 @@ package cn.nabr.chatwithchat.presentation.ui.memory
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import cn.nabr.chatwithchat.data.database.dao.MemoryActivityLogDao
-import cn.nabr.chatwithchat.data.database.entity.MemoryActivityLog
+import cn.nabr.chatwithchat.data.database.dao.MemoryActivityLogEntry
 import cn.nabr.chatwithchat.data.memory.MarkdownMemoryCodec
 import cn.nabr.chatwithchat.data.memory.MemoryFilePaths
 import cn.nabr.chatwithchat.data.memory.MemoryImportException
@@ -73,7 +73,7 @@ class MemoryViewModel @Inject constructor(
         val isForceLongTermConsolidationConfirmationOpen: Boolean = false,
         val isMemoryImportSourcePickerOpen: Boolean = false,
         val isMemoryImporting: Boolean = false,
-        val activityLogs: List<MemoryActivityLog> = emptyList()
+        val activityLogs: List<MemoryActivityLogEntry> = emptyList()
     )
 
     sealed interface Event {
@@ -128,7 +128,7 @@ class MemoryViewModel @Inject constructor(
         refreshMemoryEnabled()
         refreshMemoryModels()
         viewModelScope.launch {
-            memoryActivityLogDao.observeLatest().collect { logs ->
+            memoryActivityLogDao.observeLatestWithRetry().collect { logs ->
                 _uiState.update { it.copy(activityLogs = logs) }
             }
         }
@@ -501,10 +501,8 @@ internal fun MemoryLongTermConsolidationRunResult.toUiResult(): LongTermConsolid
         MemoryMaintenanceJobStatus.WAITING_REPAIR,
         MemoryMaintenanceJobStatus.DISMISSED
     ) -> LongTermConsolidationUiResult.FAILED
-    plan.reason in setOf(
-        MemoryLongTermConsolidationScheduler.REASON_ACTIVE_CHECKPOINT,
-        MemoryLongTermConsolidationScheduler.REASON_COMPLETED_JOB_ACTIVE
-    ) && process == null -> LongTermConsolidationUiResult.ALREADY_RUNNING
+    finalJobStatus == MemoryMaintenanceJobStatus.RUNNING && process == null ->
+        LongTermConsolidationUiResult.ALREADY_RUNNING
     finalJobStatus in setOf(
         MemoryMaintenanceJobStatus.PENDING,
         MemoryMaintenanceJobStatus.FAILED_RETRYABLE,

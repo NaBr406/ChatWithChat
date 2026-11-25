@@ -439,7 +439,11 @@ class RoomMemoryActivityLogger(
             MemoryMaintenanceJobStatus.FAILED_RETRYABLE -> if (isNextAttempt) {
                 null
             } else {
-                ReconciliationDisposition(MemoryActivityStatus.FAILED, ERROR_RETRY_SCHEDULED)
+                ReconciliationDisposition(
+                    MemoryActivityStatus.FAILED,
+                    job.lastError?.takeIf { isCurrentAttempt && it == MEMORY_JOB_LEASE_EXPIRED }
+                        ?: MEMORY_JOB_RETRY_SCHEDULED
+                )
             }
             MemoryMaintenanceJobStatus.SUCCEEDED ->
                 ReconciliationDisposition(MemoryActivityStatus.SUCCEEDED, null)
@@ -449,7 +453,10 @@ class RoomMemoryActivityLogger(
                 ReconciliationDisposition(MemoryActivityStatus.BLOCKED, ERROR_JOB_BLOCKED)
             MemoryMaintenanceJobStatus.FAILED_TERMINAL,
             MemoryMaintenanceJobStatus.WAITING_REPAIR ->
-                ReconciliationDisposition(MemoryActivityStatus.FAILED, ERROR_JOB_TERMINAL)
+                ReconciliationDisposition(
+                    MemoryActivityStatus.FAILED,
+                    job.lastError?.takeIf { isCurrentAttempt && it == MEMORY_JOB_LEASE_EXPIRED } ?: ERROR_JOB_TERMINAL
+                )
             else -> ReconciliationDisposition(MemoryActivityStatus.FAILED, ERROR_JOB_STATE_UNKNOWN)
         }
     }
@@ -467,7 +474,6 @@ class RoomMemoryActivityLogger(
         private const val ERROR_JOB_MISSING = "job_missing"
         private const val ERROR_JOB_STATE_UNKNOWN = "job_state_unknown"
         private const val ERROR_JOB_TERMINAL = "job_terminal"
-        private const val ERROR_RETRY_SCHEDULED = "job_retry_scheduled"
         private val ERROR_STATUSES = setOf(MemoryActivityStatus.BLOCKED, MemoryActivityStatus.FAILED)
     }
 }

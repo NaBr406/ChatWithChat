@@ -195,6 +195,53 @@ class MemoryLongTermConsolidationServiceTest {
     }
 
     @Test
+    fun `large proposals fit checkpoint capacity and finish across continuations`() = runBlocking {
+        val entries = List(36) { index ->
+            entry(id = "diagnostic_$index", text = "Temporary diagnostic sample $index.")
+        }
+        val intelligence = RecordingLongTermMemoryIntelligence { request ->
+            val retirements = request.candidateGroups.flatMap { group ->
+                group.anchorMemoryIds.map { id ->
+                    MemoryLongTermCanonicalDecision(
+                        action = MemoryLongTermDecisionAction.RETIRE,
+                        memoryIds = listOf(id),
+                        reason = "Diagnostic state is transient"
+                    )
+                }
+            }
+            val ignores = List(18) { MemoryLongTermCanonicalDecision(action = MemoryLongTermDecisionAction.IGNORE) }
+            MemoryLongTermConsolidationProposal(decisions = retirements + ignores)
+        }
+        val fixture = fixture(entries = entries, intelligence = intelligence)
+
+        val first = fixture.service().process(fixture.claimedJob)
+
+        assertEquals(MemoryLongTermProcessResult.STATUS_SUCCEEDED, first.status)
+        assertEquals(32, first.operationCount)
+        val checkpoint = checkNotNull(fixture.checkpointDao.getByJobId(fixture.claimedJob.jobId))
+        assertEquals(32, checkpoint.partitionCursor)
+        assertTrue(checkpoint.continuationRequired)
+
+        val continuation = checkNotNull(
+            fixture.maintenanceScheduler.claimNextRunnable(
+                family = MemoryMaintenanceJobFamily.SEMANTIC,
+                leaseOwner = "large-proposal-continuation"
+            )
+        )
+        val second = fixture.service().process(continuation)
+
+        assertEquals(MemoryLongTermProcessResult.STATUS_SUCCEEDED, second.status)
+        assertEquals(4, second.operationCount)
+        assertEquals(
+            listOf(24, 8, 4),
+            intelligence.requests.map { request -> request.candidateGroups.sumOf { it.anchorMemoryIds.size } }
+        )
+        val finalEntries = fixture.codec.parse(fixture.fileStore.readLongTermMemory().getOrThrow()).entries
+        assertEquals(entries.map { it.id }.toSet(), finalEntries.map { it.id }.toSet())
+        assertTrue(finalEntries.all { it.validity == MemoryValidity.OBSOLETE })
+    }
+
+    @Test
     fun `multiple partitions scan every frozen entry before completing`() = runBlocking {
         val entries = (0 until MemoryLongTermConsolidationPolicy.MAX_PARTITION_ENTRIES + 7).map { index ->
             entry(id = "entry_$index", text = "lexeme${index}x")

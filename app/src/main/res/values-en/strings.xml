@@ -40,4 +40,11 @@
     <string name="chat_generation_active_count">Working on %1$d chats. Tap to return to the app.</string>
     <string name="chat_generation_stop">Stop generation</string>
     <string name="chat_generation_background_unavailable">Background execution protection is unavailable. Keep the app open until the answer finishes.</string>
+    <string name="memory_log_status_waiting_retry">Waiting to retry</string>
+    <string name="memory_log_status_retry_scheduled">Retry scheduled</string>
+    <string name="memory_log_earliest_retry">Earliest retry at %1$s</string>
+    <string name="memory_log_error_interrupted">The task was interrupted before it could finish.</string>
+    <string name="memory_log_error_recovered_retry">The app scheduled another attempt after recovering the task.</string>
+    <string name="memory_log_error_model_call">The model request failed.</string>
+    <string name="memory_log_error_model_timeout">The model request timed out.</string>
 </resources>

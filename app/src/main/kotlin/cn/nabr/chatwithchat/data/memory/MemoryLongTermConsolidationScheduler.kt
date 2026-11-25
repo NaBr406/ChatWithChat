@@ -85,6 +85,7 @@ class MemoryLongTermConsolidationScheduler(
         activeCheckpoint()?.let { checkpoint ->
             // A failed semantic job leaves its checkpoint active so that recovery can inspect the
             // frozen snapshot. A new explicit manual request is the user-controlled retry point.
+            maintenanceScheduler.resetExpiredRunningJob(checkpoint.jobId)
             maintenanceScheduler.retryManually(checkpoint.jobId)
             return recordPlanningResult(ensureSemanticJob(checkpoint, REASON_ACTIVE_CHECKPOINT, enqueueWork))
         }

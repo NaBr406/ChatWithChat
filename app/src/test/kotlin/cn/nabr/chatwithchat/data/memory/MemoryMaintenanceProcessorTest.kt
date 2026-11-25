@@ -21,6 +21,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,6 +29,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MemoryMaintenanceProcessorTest {
+
+    @Test
+    fun `interrupted semantic attempt schedules early lease recovery`() = runBlocking {
+        val jobDao = InMemoryMaintenanceJobDao(listOf(job(MemoryMaintenanceJobType.DISTILL_DAILY_NOTES)))
+        val scheduler = MemoryMaintenanceScheduler(jobDao, FIXED_CLOCK)
+        var watchdogCalls = 0
+        val processor = MemoryMaintenanceProcessor(
+            maintenanceScheduler = scheduler,
+            settingRepository = FakeMaintenanceSettingRepository(memoryEnabled = true),
+            leaseWatchdog = object : MemoryMaintenanceLeaseWatchdog {
+                override suspend fun scheduleLeaseWatchdog() {
+                    watchdogCalls += 1
+                    if (watchdogCalls == 1) throw CancellationException("worker stopped")
+                }
+            }
+        )
+
+        val failure = runCatching {
+            processor.processRunnableJobs(MemoryMaintenanceJobFamily.SEMANTIC)
+        }.exceptionOrNull()
+
+        assertTrue(failure is CancellationException)
+        assertEquals(2, watchdogCalls)
+        assertEquals(1_015L, jobDao.jobs.single().leaseExpiresAt)
+        assertEquals(1, scheduler.resetExpiredRunningJobs(now = 1_015L))
+        assertEquals(MEMORY_JOB_LEASE_EXPIRED, jobDao.jobs.single().lastError)
+    }
 
     @Test
     fun `processor dismisses retired room index jobs without index access`() = runBlocking {

@@ -50,8 +50,10 @@ internal class MemoryLongTermConsolidationPolicy {
         orderedEntries: List<MarkdownMemoryEntry>,
         cursor: Int,
         alreadyAssignedIds: Set<String>,
-        forceReview: Boolean = false
+        forceReview: Boolean = false,
+        remainingDecisionCapacity: Int = MAX_PERSISTED_DECISIONS
     ): MemoryLongTermBoundedPartitionRequest {
+        require(remainingDecisionCapacity > 0)
         var partition = nextPartition(orderedEntries, cursor)
         while (true) {
             val groups = candidateGroups(
@@ -62,7 +64,9 @@ internal class MemoryLongTermConsolidationPolicy {
             )
             val request = partition.toRequest(checkpointId, groups)
             val serialized = requestJson.encodeToString(request)
-            if (serialized.length <= MAX_SERIALIZED_REQUEST_CHARS) {
+            // Every accepted change must claim a distinct anchor in this partition.
+            val anchorCount = groups.sumOf { it.anchorMemoryIds.size }
+            if (anchorCount <= remainingDecisionCapacity && serialized.length <= MAX_SERIALIZED_REQUEST_CHARS) {
                 return MemoryLongTermBoundedPartitionRequest(partition, request, serialized)
             }
             if (partition.entries.size > 1) {
@@ -188,9 +192,6 @@ internal class MemoryLongTermConsolidationPolicy {
         partitionRequest: MemoryLongTermConsolidationPartitionRequest,
         proposal: MemoryLongTermConsolidationProposal
     ): MemoryLongTermPersistedProposal {
-        require(proposal.decisions.size <= MAX_DECISIONS_PER_PARTITION) {
-            "too many long-term consolidation decisions"
-        }
         val groupsById = partitionRequest.candidateGroups.associateBy(MemoryLongTermCandidateGroup::groupId)
         require(groupsById.size == partitionRequest.candidateGroups.size) { "duplicate candidate group id" }
         val groupByMemoryId = mutableMapOf<String, MemoryLongTermCandidateGroup>()
@@ -209,7 +210,7 @@ internal class MemoryLongTermConsolidationPolicy {
             .filter { decision -> decision.action in ASSIGNING_ACTIONS }
             .flatMap(MemoryLongTermCanonicalDecision::memoryIds)
             .toMutableSet()
-        val normalized = proposal.decisions.map { decision ->
+        val normalized = proposal.decisions.mapNotNull { decision ->
             require(decision.action in VALID_ACTIONS) { "invalid long-term consolidation action" }
             if (decision.action == MemoryLongTermDecisionAction.IGNORE) {
                 require(decision.memoryIds.isEmpty()) { "ignore decision must not reference memories" }
@@ -217,7 +218,7 @@ internal class MemoryLongTermConsolidationPolicy {
                     "ignore decision must not carry canonical metadata"
                 }
                 require(decision.memoryClass == null) { "ignore decision must not carry memory class" }
-                return@map decision.copy(reason = decision.reason.take(MAX_REASON_CHARS))
+                return@mapNotNull null
             }
             val memoryIds = decision.memoryIds.distinct().sorted()
             require(memoryIds.isNotEmpty() && memoryIds.size <= MAX_GROUP_ENTRIES) {
@@ -279,7 +280,7 @@ internal class MemoryLongTermConsolidationPolicy {
                     longTermWrite = false
                 )
                 previouslyAssigned += memoryIds
-                return@map decision.copy(
+                return@mapNotNull decision.copy(
                     memoryIds = memoryIds,
                     canonicalKey = canonicalKey,
                     scope = scope,
@@ -725,7 +726,6 @@ internal class MemoryLongTermConsolidationPolicy {
         const val MAX_GROUPS_PER_PARTITION = MAX_PARTITION_ENTRIES
         const val MAX_GROUP_ENTRIES = 8
         const val MAX_GROUP_CHARS = 6_000
-        const val MAX_DECISIONS_PER_PARTITION = 16
         const val MAX_PERSISTED_DECISIONS = 32
         private const val ENTRY_OVERHEAD_CHARS = 160
         private const val MAX_REASON_CHARS = 240

@@ -1,12 +1,15 @@
 package cn.nabr.chatwithchat.data.memory
 
 import javax.inject.Inject
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /** Runs a manually requested consolidation before handing any remaining work back to WorkManager. */
 class MemoryLongTermConsolidationRunner @Inject constructor(
     private val scheduler: MemoryLongTermConsolidationScheduler,
     private val maintenanceScheduler: MemoryMaintenanceScheduler,
-    private val processor: MemoryMaintenanceProcessor
+    private val processor: MemoryMaintenanceProcessor,
+    private val workEnqueuer: MemoryMaintenanceWorkEnqueuer
 ) {
     suspend fun runNow(): MemoryLongTermConsolidationRunResult {
         return runPlanned(scheduler.scheduleNow(enqueueWork = false))
@@ -29,21 +32,36 @@ class MemoryLongTermConsolidationRunner @Inject constructor(
         }
 
         var lastProcess: MemoryMaintenanceProcessResult? = null
-        repeat(MAX_DIRECT_INVOCATIONS) {
-            val process = processor.processRunnableJobs(
-                family = MemoryMaintenanceJobFamily.SEMANTIC,
-                limit = 1,
-                preferredJobId = plan.jobId
-            )
-            lastProcess = process
-            val job = maintenanceScheduler.getJob(plan.jobId) ?: return@repeat
-            if (job.status !in RUNNABLE_JOB_STATUSES || process.processedCount == 0) return@repeat
+        val family = MemoryMaintenanceJobFamily.SEMANTIC
+        try {
+            for (invocation in 0 until MAX_DIRECT_INVOCATIONS) {
+                val job = maintenanceScheduler.getJob(plan.jobId) ?: break
+                if (job.status != MemoryMaintenanceJobStatus.PENDING ||
+                    job.nextRunAt?.let {
+                        it > maintenanceScheduler.currentEpochSecond()
+                    } == true
+                ) {
+                    break
+                }
+                val process = processor.processRunnableJobs(family, limit = 1, preferredJobId = plan.jobId)
+                if (process.processedCount == 0) break
+                lastProcess = process
+            }
+        } finally {
+            // Register follow-up work even if the screen that launched the direct run has closed.
+            withContext(NonCancellable) {
+                if (maintenanceScheduler.hasRunnableJob(family)) {
+                    workEnqueuer.enqueueWork(family)
+                }
+                maintenanceScheduler.nextScheduledDelaySeconds(family)?.let { delaySeconds ->
+                    workEnqueuer.enqueueWork(family, delaySeconds)
+                }
+                maintenanceScheduler.nextRepairDelaySeconds()?.let { delaySeconds ->
+                    workEnqueuer.enqueueWork(MemoryMaintenanceJobFamily.REPAIR, delaySeconds)
+                }
+            }
         }
         val finalJob = maintenanceScheduler.getJob(plan.jobId)
-        if (finalJob?.status in RUNNABLE_JOB_STATUSES) {
-            // A large corpus may need more invocations; background work continues from the same checkpoint.
-            scheduler.ensureScheduled()
-        }
         return MemoryLongTermConsolidationRunResult(
             plan = plan,
             process = lastProcess,
@@ -54,11 +72,6 @@ class MemoryLongTermConsolidationRunner @Inject constructor(
 
     private companion object {
         const val MAX_DIRECT_INVOCATIONS = 8
-        val RUNNABLE_JOB_STATUSES = setOf(
-            MemoryMaintenanceJobStatus.PENDING,
-            MemoryMaintenanceJobStatus.FAILED_RETRYABLE,
-            MemoryMaintenanceJobStatus.RUNNING
-        )
     }
 }
 

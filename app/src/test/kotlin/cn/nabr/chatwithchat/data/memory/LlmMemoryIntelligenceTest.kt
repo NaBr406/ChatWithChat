@@ -26,11 +26,14 @@ import cn.nabr.chatwithchat.data.network.GoogleAPI
 import cn.nabr.chatwithchat.data.network.OpenAIAPI
 import cn.nabr.chatwithchat.data.network.ProviderEndpoint
 import cn.nabr.chatwithchat.data.network.UploadedProviderFile
+import java.net.SocketTimeoutException
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -62,7 +65,7 @@ class LlmMemoryIntelligenceTest {
         assertEquals(MemoryImportAction.CREATE, result?.operations?.single()?.action)
         assertEquals("communication.response_style", result?.operations?.single()?.canonicalKey)
         assertTrue(checkNotNull(openAIAPI.lastSystemPrompt).contains("外部记忆资料"))
-        assertEquals(2600, openAIAPI.lastChatRequest?.maxTokens)
+        assertNull(checkNotNull(openAIAPI.lastChatRequest).maxTokens)
     }
 
     @Test
@@ -96,7 +99,9 @@ class LlmMemoryIntelligenceTest {
 
         intelligence.consolidateLongTermMemory(longTermRequest(), platform)
         val longTermPrompt = checkNotNull(openAIAPI.lastSystemPrompt)
-        assertTrue(longTermPrompt.contains("canonicalize|retire|ignore"))
+        assertTrue(longTermPrompt.contains("\"action\":\"canonicalize|retire\""))
+        assertTrue(longTermPrompt.contains("Include only decisions that change memory"))
+        assertTrue(longTermPrompt.contains("{\"decisions\":[]} when no entry should change"))
         assertTrue(longTermPrompt.contains("recoverable corpus-quality action"))
         assertTrue(longTermPrompt.contains("singleton decision"))
         assertTrue(longTermPrompt.contains("do not invent a supersession target"))
@@ -218,7 +223,7 @@ class LlmMemoryIntelligenceTest {
         assertNull(openAIAPI.lastResponsesRequest?.temperature)
         assertNull(openAIAPI.lastResponsesRequest?.topP)
         assertEquals("low", openAIAPI.lastResponsesRequest?.reasoning?.effort)
-        assertEquals(2400, openAIAPI.lastResponsesRequest?.maxOutputTokens)
+        assertNull(openAIAPI.lastResponsesRequest?.maxOutputTokens)
         assertEquals(120, openAIAPI.lastResponsesTimeoutSeconds)
     }
 
@@ -235,7 +240,7 @@ class LlmMemoryIntelligenceTest {
         assertEquals(1, openAIAPI.streamChatCompletionCalls)
         assertEquals(0f, openAIAPI.lastChatRequest?.temperature)
         assertEquals(1f, openAIAPI.lastChatRequest?.topP)
-        assertEquals(2400, openAIAPI.lastChatRequest?.maxTokens)
+        assertNull(openAIAPI.lastChatRequest?.maxTokens)
         assertEquals(120, openAIAPI.lastChatTimeoutSeconds)
     }
 
@@ -251,7 +256,7 @@ class LlmMemoryIntelligenceTest {
 
         assertEquals(0f, openAIAPI.lastChatRequest?.temperature)
         assertEquals(1f, openAIAPI.lastChatRequest?.topP)
-        assertEquals(2400, openAIAPI.lastChatRequest?.maxTokens)
+        assertNull(openAIAPI.lastChatRequest?.maxTokens)
         assertNull(openAIAPI.lastChatRequest?.maxCompletionTokens)
         assertNull(openAIAPI.lastChatRequest?.reasoningEffort)
     }
@@ -271,7 +276,7 @@ class LlmMemoryIntelligenceTest {
         assertEquals("disabled", openAIAPI.lastChatRequest?.thinking?.type)
         assertNull(openAIAPI.lastChatRequest?.temperature)
         assertNull(openAIAPI.lastChatRequest?.topP)
-        assertEquals(2400, openAIAPI.lastChatRequest?.maxTokens)
+        assertNull(openAIAPI.lastChatRequest?.maxTokens)
     }
 
     @Test
@@ -297,7 +302,7 @@ class LlmMemoryIntelligenceTest {
             assertEquals("none", openAIAPI.lastChatRequest?.reasoningEffort)
             assertNull(openAIAPI.lastChatRequest?.thinking)
             assertNull(openAIAPI.lastChatRequest?.maxCompletionTokens)
-            assertEquals(2000, openAIAPI.lastChatRequest?.maxTokens)
+            assertNull(checkNotNull(openAIAPI.lastChatRequest).maxTokens)
         }
         assertEquals(endpoints.size, openAIAPI.streamChatCompletionCalls)
     }
@@ -362,7 +367,7 @@ class LlmMemoryIntelligenceTest {
         assertTrue(detail?.contains("finish_reason=length") == true)
         assertTrue(detail?.contains("reasoning_chars=9084") == true)
         assertTrue(detail?.contains("completion_tokens=2000") == true)
-        assertTrue(detail?.contains("2000 output token cap") == true)
+        assertTrue(detail?.contains("provider output token cap") == true)
         assertTrue(detail!!.length <= 500)
         assertFalse(detail.contains("x".repeat(20)))
     }
@@ -479,7 +484,7 @@ class LlmMemoryIntelligenceTest {
         assertEquals(0, result?.operations?.size)
         assertEquals(1, anthropicAPI.streamCalls)
         assertEquals("claude-current", anthropicAPI.lastRequest?.model)
-        assertEquals(2400, anthropicAPI.lastRequest?.maxTokens)
+        assertEquals(4096, anthropicAPI.lastRequest?.maxTokens)
         assertEquals(120, anthropicAPI.lastTimeoutSeconds)
     }
 
@@ -502,7 +507,7 @@ class LlmMemoryIntelligenceTest {
         assertEquals(0, result?.operations?.size)
         assertEquals(1, googleAPI.streamCalls)
         assertEquals("gemini-current", googleAPI.lastModel)
-        assertEquals(2400, googleAPI.lastRequest?.generationConfig?.maxOutputTokens)
+        assertNull(googleAPI.lastRequest?.generationConfig?.maxOutputTokens)
         assertEquals(120, googleAPI.lastTimeoutSeconds)
     }
 
@@ -526,6 +531,44 @@ class LlmMemoryIntelligenceTest {
         intelligence.consolidateMemoryBatch(batchRequest(), resolvedPlatform)
 
         assertEquals(180, openAIAPI.lastChatTimeoutSeconds)
+    }
+
+    @Test
+    fun `socket timeout is recorded as a retryable model timeout`() = runBlocking {
+        val openAIAPI = RecordingOpenAIAPI(chatChunks = flow { throw SocketTimeoutException() })
+        val activityLogger = RecordingMemoryActivityLogger()
+        val intelligence = intelligence(openAIAPI = openAIAPI, activityLogger = activityLogger)
+        val activityRunId = activityLogger.startSemanticAttempt()
+
+        val response = intelligence.consolidateMemoryBatchWithRawResponse(
+            batchRequest(),
+            platform(ClientType.CUSTOM, "model"),
+            activityRunId
+        )
+
+        assertNull(response.proposal)
+        assertEquals(MEMORY_MODEL_CALL_TIMEOUT, response.errorCode)
+        assertEquals(MEMORY_MODEL_CALL_TIMEOUT, activityLogger.run(activityRunId).data.errorCode)
+        assertEquals(1, openAIAPI.streamChatCompletionCalls)
+    }
+
+    @Test
+    fun `cancelling a memory request propagates without logging a provider failure`() = runBlocking {
+        val activityLogger = RecordingMemoryActivityLogger()
+        val openAIAPI = RecordingOpenAIAPI(chatChunks = flow { throw CancellationException("stopped") })
+        val intelligence = intelligence(openAIAPI = openAIAPI, activityLogger = activityLogger)
+        val activityRunId = activityLogger.startSemanticAttempt()
+
+        val outcome = runCatching {
+            intelligence.consolidateMemoryBatchWithRawResponse(
+                batchRequest(),
+                platform(ClientType.CUSTOM, "model"),
+                activityRunId
+            )
+        }
+
+        assertTrue(outcome.exceptionOrNull() is CancellationException)
+        assertEquals(MemoryActivityStatus.RUNNING, activityLogger.run(activityRunId).status)
     }
 
     @Test
@@ -604,7 +647,7 @@ class LlmMemoryIntelligenceTest {
         )
         assertEquals(MemoryActivityStatus.FAILED, activityRun.status)
         assertEquals("response_truncated", activityRun.data.errorCode)
-        assertTrue(activityRun.data.errorDetail?.contains("2400") == true)
+        assertTrue(activityRun.data.errorDetail?.contains("provider output token cap") == true)
     }
 
     @Test
@@ -675,7 +718,7 @@ class LlmMemoryIntelligenceTest {
         assertEquals(2L, result?.operations?.single()?.evidenceAt)
         assertEquals(1, openAIAPI.streamChatCompletionCalls)
         assertEquals(120, openAIAPI.lastChatTimeoutSeconds)
-        assertEquals(2400, openAIAPI.lastChatRequest?.maxTokens)
+        assertNull(openAIAPI.lastChatRequest?.maxTokens)
     }
 
     @Test
@@ -705,7 +748,8 @@ class LlmMemoryIntelligenceTest {
         assertEquals(0, result?.decisions?.size)
         assertEquals(1, openAIAPI.streamChatCompletionCalls)
         assertEquals("frozen-model", openAIAPI.lastChatRequest?.model)
-        assertEquals(2000, openAIAPI.lastChatRequest?.maxTokens)
+        assertNull(checkNotNull(openAIAPI.lastChatRequest).maxTokens)
+        assertNull(openAIAPI.lastChatRequest?.maxCompletionTokens)
     }
 
     @Test

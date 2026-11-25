@@ -7,10 +7,12 @@ import cn.nabr.chatwithchat.data.repository.SettingRepository
 import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MemoryMaintenanceProcessor @Inject constructor(
     private val maintenanceScheduler: MemoryMaintenanceScheduler,
@@ -60,9 +62,9 @@ class MemoryMaintenanceProcessor @Inject constructor(
                     leaseOwner = leaseOwner
                 )
             } ?: break
-            leaseWatchdog.scheduleLeaseWatchdog()
             processedCount += 1
             val outcome = try {
+                leaseWatchdog.scheduleLeaseWatchdog()
                 runWithMemoryMaintenanceLeaseHeartbeat(
                     job = job,
                     maintenanceScheduler = maintenanceScheduler,
@@ -73,6 +75,15 @@ class MemoryMaintenanceProcessor @Inject constructor(
             } catch (_: MemoryMaintenanceLeaseLostException) {
                 MemoryMaintenanceOutcome.SKIPPED
             } catch (cancellation: CancellationException) {
+                if (job.family == MemoryMaintenanceJobFamily.SEMANTIC &&
+                    job.type != MemoryMaintenanceJobType.FOLD_CONTEXT_CHECKPOINT
+                ) {
+                    withContext(NonCancellable) {
+                        // Repair can resume any partially committed mutation before releasing the job.
+                        runCatching { maintenanceScheduler.scheduleInterruptedClaimRecovery(job) }
+                        runCatching { leaseWatchdog.scheduleLeaseWatchdog() }
+                    }
+                }
                 throw cancellation
             } catch (throwable: Throwable) {
                 persistUnexpectedFailure(job, throwable)

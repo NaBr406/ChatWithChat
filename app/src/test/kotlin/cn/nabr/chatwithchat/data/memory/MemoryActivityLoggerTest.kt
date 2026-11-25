@@ -1,6 +1,7 @@
 package cn.nabr.chatwithchat.data.memory
 
 import cn.nabr.chatwithchat.data.database.dao.MemoryActivityLogDao
+import cn.nabr.chatwithchat.data.database.dao.MemoryActivityLogEntry
 import cn.nabr.chatwithchat.data.database.entity.MemoryActivityLog
 import cn.nabr.chatwithchat.data.database.entity.MemoryMaintenanceJob
 import java.time.Clock
@@ -315,7 +316,7 @@ class MemoryActivityLoggerTest {
                 maintenanceJob(
                     status = MemoryMaintenanceJobStatus.FAILED_RETRYABLE,
                     attempts = 1
-                )
+                ).copy(lastError = MEMORY_JOB_LEASE_EXPIRED)
             )
         )
         val logger = RoomMemoryActivityLogger(activityDao, MutableActivityClock(100), jobDao)
@@ -332,7 +333,7 @@ class MemoryActivityLoggerTest {
         val expired = checkNotNull(activityDao.getRun("semantic-job", retryCycle = 0, attempt = 1))
         val retry = checkNotNull(activityDao.getRun("semantic-job", retryCycle = 0, attempt = 2))
         assertEquals(MemoryActivityStatus.FAILED, expired.status)
-        assertEquals("job_retry_scheduled", expired.errorCode)
+        assertEquals(MEMORY_JOB_LEASE_EXPIRED, expired.errorCode)
         assertEquals(MemoryActivityStatus.SCHEDULED, retry.status)
         assertNull(retry.completedAt)
     }
@@ -427,6 +428,9 @@ internal class InMemoryActivityLogDao : MemoryActivityLogDao {
                 .thenByDescending { row -> row.logId }
         ).take(limit)
     )
+
+    override fun observeLatestWithRetry(limit: Int): Flow<List<MemoryActivityLogEntry>> =
+        flowOf(rows.sortedByDescending { it.startedAt }.take(limit).map { MemoryActivityLogEntry(it) })
 
     override suspend fun upsert(log: MemoryActivityLog) {
         val index = rows.indexOfFirst { row -> row.logId == log.logId }

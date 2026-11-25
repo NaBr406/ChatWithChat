@@ -185,7 +185,7 @@ class MemoryDailyDistillationService(
                     val reason = if (response.truncated) {
                         MEMORY_RESPONSE_TRUNCATED_REASON
                     } else {
-                        "daily_distillation_unavailable_or_invalid"
+                        response.errorCode ?: "daily_distillation_unavailable_or_invalid"
                     }
                     activityLogger.finishRunSafely(
                         activityRunId,

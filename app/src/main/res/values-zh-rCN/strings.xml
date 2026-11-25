@@ -159,6 +159,13 @@
     <string name="memory_log_status_skipped">已跳过</string>
     <string name="memory_log_status_blocked">等待依赖</string>
     <string name="memory_log_status_failed">失败</string>
+    <string name="memory_log_status_waiting_retry">等待重试</string>
+    <string name="memory_log_status_retry_scheduled">已安排重试</string>
+    <string name="memory_log_earliest_retry">最早于 %1$s 重试</string>
+    <string name="memory_log_error_interrupted">任务执行中断</string>
+    <string name="memory_log_error_recovered_retry">后台恢复任务时安排了重试</string>
+    <string name="memory_log_error_model_call">模型请求失败</string>
+    <string name="memory_log_error_model_timeout">模型请求超时</string>
     <string name="memory_log_turn_count">%1$d 轮</string>
     <string name="memory_log_input_count">输入 %1$d</string>
     <string name="memory_log_operation_count">%1$d 项</string>

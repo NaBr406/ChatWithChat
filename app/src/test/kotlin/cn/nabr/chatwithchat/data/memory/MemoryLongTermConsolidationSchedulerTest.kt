@@ -448,6 +448,33 @@ class MemoryLongTermConsolidationSchedulerTest {
         assertEquals(MemoryLongTermConsolidationScheduler.REASON_MEMORY_DISABLED, fixture.activityDao.rows.single().errorCode)
     }
 
+    @Test
+    fun `manual run schedules background work at the retry time`() = runBlocking {
+        val fixture = fixture(entries = listOf(entry(1)))
+        val clock = Clock.fixed(Instant.ofEpochSecond(NOW_EPOCH_SECONDS), ZoneOffset.UTC)
+        val maintenanceScheduler = MemoryMaintenanceScheduler(fixture.jobDao, clock)
+        val processor = MemoryMaintenanceProcessor(
+            maintenanceScheduler = maintenanceScheduler,
+            settingRepository = fixture.settings,
+            leaseWatchdog = object : MemoryMaintenanceLeaseWatchdog {
+                override suspend fun scheduleLeaseWatchdog() = Unit
+            }
+        )
+        val runner = MemoryLongTermConsolidationRunner(
+            fixture.scheduler,
+            maintenanceScheduler,
+            processor,
+            fixture.workEnqueuer
+        )
+
+        val result = runner.runNow()
+
+        assertEquals(MemoryMaintenanceJobStatus.FAILED_RETRYABLE, result.finalJobStatus)
+        assertEquals(1, result.process?.processedCount)
+        assertEquals(1, fixture.jobDao.jobs.single().attempts)
+        assertEquals(listOf(EnqueuedMemoryWork(MemoryMaintenanceJobFamily.SEMANTIC, 30)), fixture.workEnqueuer.works)
+    }
+
     private suspend fun fixture(
         memoryEnabled: Boolean = true,
         entries: List<MarkdownMemoryEntry>

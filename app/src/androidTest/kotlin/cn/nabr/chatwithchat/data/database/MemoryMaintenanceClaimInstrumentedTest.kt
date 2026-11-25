@@ -5,10 +5,21 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.nabr.chatwithchat.data.database.dao.MemoryMaintenanceJobDao
 import cn.nabr.chatwithchat.data.database.entity.MemoryMaintenanceJob
+import cn.nabr.chatwithchat.data.memory.MEMORY_MODEL_CALL_TIMEOUT
+import cn.nabr.chatwithchat.data.memory.MemoryActivityCategory
+import cn.nabr.chatwithchat.data.memory.MemoryActivityPhase
+import cn.nabr.chatwithchat.data.memory.MemoryActivityRunKey
+import cn.nabr.chatwithchat.data.memory.MemoryActivityRunStart
+import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceScheduler
+import cn.nabr.chatwithchat.data.memory.RoomMemoryActivityLogger
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -37,6 +48,31 @@ class MemoryMaintenanceClaimInstrumentedTest {
     @After
     fun closeDatabase() {
         database.close()
+    }
+
+    @Test
+    fun activityLogShowsRetryTimeOnlyForTheCurrentAttempt() = runBlocking {
+        insertJob(jobId = "semantic-1", family = FAMILY_SEMANTIC, createdAt = 1)
+        val clock = Clock.fixed(Instant.ofEpochSecond(100), ZoneOffset.UTC)
+        val scheduler = MemoryMaintenanceScheduler(dao, clock)
+        val activityDao = database.memoryActivityLogDao()
+        val logger = RoomMemoryActivityLogger(activityDao, clock)
+        val first = checkNotNull(scheduler.claimNextRunnable(FAMILY_SEMANTIC, "owner"))
+        logger.startRun(
+            MemoryActivityRunStart(
+                key = MemoryActivityRunKey(first.jobId, first.retryCycle, first.attempts),
+                category = MemoryActivityCategory.TURN_BATCH_CONSOLIDATION,
+                jobType = first.type,
+                initialPhase = MemoryActivityPhase.MODEL_RESOLUTION
+            )
+        )
+
+        val failed = scheduler.markFailedRetryable(first, MEMORY_MODEL_CALL_TIMEOUT)
+        assertEquals(130L, failed.nextRunAt)
+        assertEquals(failed.nextRunAt, activityDao.observeLatestWithRetry().first().single().nextRetryAt)
+
+        assertNotNull(scheduler.claimNextRunnable(FAMILY_SEMANTIC, "retry-owner", now = 130L))
+        assertNull(activityDao.observeLatestWithRetry().first().single().nextRetryAt)
     }
 
     @Test
