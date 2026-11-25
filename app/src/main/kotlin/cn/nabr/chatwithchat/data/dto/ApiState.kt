@@ -6,6 +6,7 @@ import cn.nabr.chatwithchat.data.token.TokenUsageRecord
 
 sealed class ApiState {
     data object Loading : ApiState()
+    data object ResponseStarted : ApiState()
     data class Thinking(val thinkingChunk: String) : ApiState()
     data class Success(val textChunk: String) : ApiState()
     data class StreamCheckpoint(val requestId: String) : ApiState()

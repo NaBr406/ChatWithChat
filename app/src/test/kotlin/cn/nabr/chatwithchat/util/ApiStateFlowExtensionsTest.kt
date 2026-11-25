@@ -182,6 +182,51 @@ class ApiStateFlowExtensionsTest {
     }
 
     @Test
+    fun `response start marks thinking until the first answer without creating thought text`() = runBlocking {
+        val messageFlow = singlePlatformMessageFlow()
+        val thinkingChanges = mutableListOf<Boolean>()
+
+        flow {
+            emit(ApiState.Loading)
+            assertTrue(thinkingChanges.isEmpty())
+            emit(ApiState.ResponseStarted)
+            assertEquals(listOf(true), thinkingChanges)
+            assertEquals("", messageFlow.value.assistantMessages[0][0].thoughts)
+            emit(ApiState.Success(" "))
+            assertEquals(listOf(true), thinkingChanges)
+            emit(ApiState.Success("Answer"))
+            assertEquals(listOf(true, false), thinkingChanges)
+            assertEquals(" Answer", messageFlow.value.assistantMessages[0][0].content)
+            emit(ApiState.ResponseStarted)
+            emit(ApiState.Done)
+        }.handleStates(
+            messageFlow = messageFlow,
+            turnIndex = 0,
+            platformIdx = 0,
+            onLoadingComplete = {},
+            onThinkingChanged = thinkingChanges::add
+        )
+
+        assertEquals(listOf(true, false), thinkingChanges)
+        assertEquals(" Answer", messageFlow.value.assistantMessages[0][0].content)
+        assertEquals("", messageFlow.value.assistantMessages[0][0].thoughts)
+    }
+
+    @Test
+    fun `response start clears thinking when the stream ends without text`() = runBlocking {
+        val thinkingChanges = mutableListOf<Boolean>()
+        flowOf(ApiState.Loading, ApiState.ResponseStarted, ApiState.Done).handleStates(
+            messageFlow = singlePlatformMessageFlow(),
+            turnIndex = 0,
+            platformIdx = 0,
+            onLoadingComplete = {},
+            onThinkingChanged = thinkingChanges::add
+        )
+
+        assertEquals(listOf(true, false), thinkingChanges)
+    }
+
+    @Test
     fun `handleStates publishes the first thinking chunk immediately and the second after the interval`() = runBlocking {
         val messageFlow = MutableStateFlow(
             ChatViewModel.GroupedMessages(

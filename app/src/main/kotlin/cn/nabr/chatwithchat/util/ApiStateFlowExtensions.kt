@@ -56,10 +56,10 @@ suspend fun Flow<ApiState>.handleStates(
     wasStoppedByUser: () -> Boolean = { false },
     onTerminalOutcome: (StreamTerminalOutcome) -> Unit = {},
     /**
-     * Reports whether the model is reasoning right now, from the provider's own events rather than from
-     * what happens to be on screen.
+     * Reports whether the provider has started responding and the answer is still pending,
+     * or has sent a reasoning chunk.
      *
-     * True from the first non-empty reasoning chunk. An agent run that reasons, calls tools and reasons
+     * True from the response start or first non-blank reasoning chunk. An agent run that reasons, calls tools and reasons
      * again is one thinking phase, so tool events keep it going (and resume it if the model wrote some
      * text before calling a tool). False on visible answer text or when the stream ends for any reason.
      * Only edges are reported, so callers never see the same value twice in a row.
@@ -96,6 +96,11 @@ suspend fun Flow<ApiState>.handleStates(
                     buffer.publishPending(messageFlow, turnIndex, platformIdx)
                 }
                 is ApiState.StreamCheckpointReleased -> buffer.releaseCheckpoint(chunk.requestId)
+                ApiState.ResponseStarted -> {
+                    if (!hasReasoned && !buffer.hasAnswerText() && terminalError == null && !isCompletedSuccessfully) {
+                        setThinking(true)
+                    }
+                }
                 is ApiState.Thinking -> {
                     when (buffer.appendThought(chunk.thinkingChunk)) {
                         AppendResult.FIRST -> buffer.publishPending(messageFlow, turnIndex, platformIdx)
@@ -109,13 +114,13 @@ suspend fun Flow<ApiState>.handleStates(
                 }
 
                 is ApiState.Success -> {
-                    // Whitespace between the reasoning and the answer is not the answer starting yet.
-                    if (chunk.textChunk.isNotBlank()) setThinking(false)
                     when (buffer.appendContent(chunk.textChunk)) {
                         AppendResult.FIRST -> buffer.publishPending(messageFlow, turnIndex, platformIdx)
                         AppendResult.PENDING -> publishSignals.trySend(Unit)
                         AppendResult.EMPTY -> {}
                     }
+                    // Whitespace between the reasoning and the answer is not the answer starting yet.
+                    if (chunk.textChunk.isNotBlank()) setThinking(false)
                 }
 
                 is ApiState.SourcesUpdated -> {
@@ -308,14 +313,16 @@ private class StreamingMessageBuffer {
     fun appendContent(chunk: String): AppendResult = synchronized(lock) {
         if (chunk.isEmpty()) return@synchronized AppendResult.EMPTY
 
-        val isFirstChunk = content.isEmpty()
+        val shouldPublishNow = content.isEmpty() || (chunk.isNotBlank() && content.isBlank())
         if (contentNeedsParagraphBreak) {
             content.append(paragraphBreak(content, chunk))
             contentNeedsParagraphBreak = false
         }
         content.append(chunk)
-        if (isFirstChunk) AppendResult.FIRST else AppendResult.PENDING
+        if (shouldPublishNow) AppendResult.FIRST else AppendResult.PENDING
     }
+
+    fun hasAnswerText(): Boolean = synchronized(lock) { content.isNotBlank() }
 
     fun publishPending(
         messageFlow: MutableStateFlow<ChatViewModel.GroupedMessages>,

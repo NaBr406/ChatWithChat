@@ -67,6 +67,8 @@ import cn.nabr.chatwithchat.data.dto.openai.response.ErrorDetail
 import cn.nabr.chatwithchat.data.dto.openai.response.FunctionCallArgumentsDoneEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.IncompleteDetails
 import cn.nabr.chatwithchat.data.dto.openai.response.OutputTextDeltaEvent
+import cn.nabr.chatwithchat.data.dto.openai.response.ReasoningSummaryTextDeltaEvent
+import cn.nabr.chatwithchat.data.dto.openai.response.ReasoningTextDeltaEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.ResponseCompletedEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.ResponseError
 import cn.nabr.chatwithchat.data.dto.openai.response.ResponseFailedEvent
@@ -224,6 +226,44 @@ class ChatRepositoryImplTest {
         assertTrue(search.queries.isEmpty())
         assertEquals(1, api.chatCompletionRequests.size)
         assertTrue(states.filterIsInstance<ApiState.Error>().any { it.message.contains("工具调用参数") })
+    }
+
+    @Test
+    fun `assistant role event reaches chat before the answer in plain and tool modes`() = runBlocking {
+        val modes = listOf(
+            ToolCallingMode.Off to ToolCallStrategy.NATIVE,
+            ToolCallingMode.Auto to ToolCallStrategy.NATIVE,
+            ToolCallingMode.Auto to ToolCallStrategy.JSON
+        )
+        for ((mode, strategy) in modes) {
+            val answer = if (strategy == ToolCallStrategy.JSON) {
+                """{"type":"final_answer","content":"Final"}"""
+            } else {
+                "Final"
+            }
+            val api = RecordingOpenAIAPI(
+                chatCompletionResponses = mutableListOf(
+                    flowOf(
+                        ChatCompletionChunk(choices = listOf(Choice(0, Delta(role = "assistant")))),
+                        ChatCompletionChunk(choices = listOf(Choice(0, Delta(role = "assistant", content = answer), "stop")))
+                    )
+                )
+            )
+            val states = createRepository(
+                openAIAPI = api,
+                settingRepository = settingRepository(WebSearchMode.Off, mode)
+            ).completeChat(
+                userMessages = listOf(MessageV2(content = "Hello", platformType = null)),
+                assistantMessages = emptyList(),
+                platform = customPlatform().copy(toolCallStrategy = strategy)
+            ).toList()
+
+            val responseStart = states.indexOf(ApiState.ResponseStarted)
+            assertTrue(responseStart in 0 until states.indexOfFirst { it is ApiState.Success })
+            assertEquals(1, states.count { it == ApiState.ResponseStarted })
+            assertEquals("Final", states.visibleBodyAfterStreamControls())
+            assertFalse(states.any { it is ApiState.Thinking })
+        }
     }
 
     @Test
@@ -3967,10 +4007,46 @@ class ChatRepositoryImplTest {
     }
 
     @Test
+    fun `responses streams reasoning text separately from the answer`() = runBlocking {
+        val reasoning = NetworkClient.openAIJson.decodeFromString<ResponsesStreamEvent>(
+            """{"type":"response.reasoning_text.delta","sequence_number":5,"item_id":"rs_1","output_index":0,"content_index":0,"delta":"Plan"}"""
+        )
+        val openAIAPI = RecordingOpenAIAPI(
+            responsesResponses = mutableListOf(
+                flowOf(
+                    reasoning,
+                    OutputTextDeltaEvent(itemId = "msg_1", outputIndex = 1, contentIndex = 0, delta = "Answer")
+                )
+            )
+        )
+        val repository = createRepository(openAIAPI = openAIAPI)
+
+        val states = repository.completeChat(
+            userMessages = listOf(MessageV2(content = "Hi", platformType = null)),
+            assistantMessages = emptyList(),
+            platform = openAIPlatform().copy(
+                apiUrl = "https://example.com",
+                model = "deepseek-v4.1-flash"
+            )
+        ).toList()
+
+        assertEquals(
+            listOf(ApiState.Loading, ApiState.Thinking("Plan"), ApiState.Success("Answer"), ApiState.Done),
+            states.withoutUsageUpdates()
+        )
+    }
+
+    @Test
     fun `auto web search uses openai responses native tools for openai platform`() = runBlocking {
         val openAIAPI = RecordingOpenAIAPI(
             responsesResponses = mutableListOf(
                 flowOf(
+                    ReasoningTextDeltaEvent(
+                        itemId = "rs_1",
+                        outputIndex = 0,
+                        contentIndex = 0,
+                        delta = "Need current sources."
+                    ),
                     FunctionCallArgumentsDoneEvent(
                         itemId = "fc_1",
                         outputIndex = 0,
@@ -3980,6 +4056,12 @@ class ChatRepositoryImplTest {
                     )
                 ),
                 flowOf(
+                    ReasoningSummaryTextDeltaEvent(
+                        itemId = "rs_2",
+                        outputIndex = 0,
+                        summaryIndex = 0,
+                        delta = "Checked sources."
+                    ),
                     OutputTextDeltaEvent(
                         itemId = "msg_1",
                         outputIndex = 0,
@@ -4010,6 +4092,7 @@ class ChatRepositoryImplTest {
         assertEquals(
             listOf(
                 ApiState.Loading,
+                ApiState.Thinking("Need current sources."),
                 ApiState.ToolStarted("web_search", "current Android target SDK"),
                 ApiState.ToolFinished("web_search", "current Android target SDK"),
                 ApiState.SourcesUpdated(
@@ -4022,6 +4105,7 @@ class ChatRepositoryImplTest {
                         )
                     )
                 ),
+                ApiState.Thinking("Checked sources."),
                 ApiState.Success("Final searched answer"),
                 ApiState.Done
             ),

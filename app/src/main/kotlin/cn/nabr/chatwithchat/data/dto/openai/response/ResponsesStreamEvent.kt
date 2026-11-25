@@ -26,6 +26,25 @@ import kotlinx.serialization.json.jsonPrimitive
 sealed class ResponsesStreamEvent
 
 /**
+ * Emitted when a delta is added to reasoning text.
+ */
+@Serializable
+@SerialName("response.reasoning_text.delta")
+data class ReasoningTextDeltaEvent(
+    @SerialName("item_id")
+    val itemId: String,
+
+    @SerialName("output_index")
+    val outputIndex: Int,
+
+    @SerialName("content_index")
+    val contentIndex: Int,
+
+    @SerialName("delta")
+    val delta: String
+) : ResponsesStreamEvent()
+
+/**
  * Emitted when a delta is added to reasoning summary text.
  */
 @Serializable

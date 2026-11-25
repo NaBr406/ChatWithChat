@@ -108,7 +108,7 @@ fun OpponentChatBubble(
     modifier: Modifier = Modifier,
     canRetry: Boolean,
     isLoading: Boolean,
-    /** The model is reasoning right now, per the stream's own events; see `ThinkingBlockContent`. */
+    /** The provider started responding or is returning reasoning, and the answer is still pending. */
     isThinking: Boolean = false,
     showPendingIndicator: Boolean = true,
     isError: Boolean = false,
@@ -216,8 +216,8 @@ fun OpponentChatBubble(
                 } else {
                     StreamingRevealContent(displayText, contentIdentity, isTextStreaming) {
                         when {
-                            isLoading && displayText.isBlank() && thoughts.isBlank() && stickerRefs.isEmpty() && showPendingIndicator -> {
-                                ResponseLoadingIndicator()
+                            isLoading && text.isBlank() && displayText.isBlank() && thoughts.isBlank() && stickerRefs.isEmpty() && showPendingIndicator -> {
+                                ResponseLoadingIndicator(isThinking)
                             }
                             displayText.isNotBlank() || !isLoading -> {
                                 if (renderRichContent) {
@@ -336,7 +336,7 @@ fun OpponentChatBubble(
 }
 
 @Composable
-private fun ResponseLoadingIndicator() {
+private fun ResponseLoadingIndicator(isThinking: Boolean) {
     val materialColors = settingsMaterialColors()
     Row(
         modifier = Modifier.padding(vertical = 10.dp),
@@ -356,7 +356,7 @@ private fun ResponseLoadingIndicator() {
             )
         }
         Text(
-            text = stringResource(R.string.response_preparing),
+            text = stringResource(if (isThinking) R.string.thinking_in_progress_compact else R.string.response_preparing),
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
             color = materialColors.secondaryLabel

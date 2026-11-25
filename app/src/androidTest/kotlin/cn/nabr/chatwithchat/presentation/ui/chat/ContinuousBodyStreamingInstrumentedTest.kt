@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.database.entity.MessageV2
 import cn.nabr.chatwithchat.data.dto.ApiState
 import cn.nabr.chatwithchat.presentation.theme.ChatWithChatTheme
@@ -66,6 +67,45 @@ class ContinuousBodyStreamingInstrumentedTest {
             )
         }
         composeRule.onNodeWithText("Stream card").assertIsDisplayed()
+    }
+
+    @Test
+    fun opponentBubble_responseStarted_switchesPendingLabelWithoutShowingAnEmptyThinkingBlock() {
+        composeRule.mainClock.autoAdvance = false
+        val thinking = mutableStateOf(false)
+        val body = mutableStateOf("")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val preparingLabel = context.getString(R.string.response_preparing)
+        val thinkingLabel = context.getString(R.string.thinking_in_progress_compact)
+
+        composeRule.setContent {
+            ChatWithChatTheme {
+                OpponentChatBubble(
+                    canRetry = false,
+                    canShowActions = false,
+                    isLoading = true,
+                    isThinking = thinking.value,
+                    text = body.value,
+                    contentIdentity = "pending-response"
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onNodeWithText(preparingLabel).assertIsDisplayed()
+
+        composeRule.runOnIdle { thinking.value = true }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onNodeWithText(thinkingLabel).assertIsDisplayed()
+        composeRule.onNodeWithText(preparingLabel).assertDoesNotExist()
+        composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG).assertDoesNotExist()
+
+        composeRule.runOnIdle {
+            body.value = "Answer"
+            thinking.value = false
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onNodeWithText(thinkingLabel).assertDoesNotExist()
+        composeRule.onNodeWithText(preparingLabel).assertDoesNotExist()
     }
 
     @Test

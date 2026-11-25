@@ -99,10 +99,12 @@ import cn.nabr.chatwithchat.data.dto.openai.response.OutputItemDoneEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.OutputTextDeltaEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.OutputTextDoneEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.ReasoningSummaryTextDeltaEvent
+import cn.nabr.chatwithchat.data.dto.openai.response.ReasoningTextDeltaEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.ResponseCompletedEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.ResponseErrorEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.ResponseFailedEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.ResponseIncompleteEvent
+import cn.nabr.chatwithchat.data.dto.openai.response.ResponseInProgressEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.ResponsesStreamEvent
 import cn.nabr.chatwithchat.data.history.ChatHistoryIndexCoordinator
 import cn.nabr.chatwithchat.data.memory.MemoryTurnBatchScheduler
@@ -969,6 +971,7 @@ class ChatRepositoryImpl @Inject constructor(
                         checkpoints.remove(state.requestId)
                         onStreamControl(state)
                     }
+                    ApiState.ResponseStarted -> onStreamControl(state)
                     is ApiState.Thinking -> onThinking(state.thinkingChunk)
                     is ApiState.Success -> {
                         text.appendToolProtocolFragment(state.textChunk, maxChars)
@@ -1427,7 +1430,9 @@ class ChatRepositoryImpl @Inject constructor(
                     else -> {}
                 }
                 when (event) {
+                    is ResponseInProgressEvent -> emit(ApiState.ResponseStarted)
                     is ReasoningSummaryTextDeltaEvent -> emit(ApiState.Thinking(event.delta))
+                    is ReasoningTextDeltaEvent -> emit(ApiState.Thinking(event.delta))
 
                     is OutputTextDeltaEvent -> {
                         emittedOutputTextDelta = true
@@ -1858,6 +1863,9 @@ class ChatRepositoryImpl @Inject constructor(
                     chunk.error != null -> errorMessage = chunk.error.message
 
                     else -> chunk.choices.orEmpty().forEach { choice ->
+                        if (choice.delta.role == "assistant" && choice.delta.content.isNullOrBlank()) {
+                            emit(ApiState.ResponseStarted)
+                        }
                         emitToolRoundStates(
                             states = reasoningParser.append(
                                 contentChunk = choice.delta.content,
@@ -2304,6 +2312,7 @@ class ChatRepositoryImpl @Inject constructor(
                     else -> {}
                 }
                 when (chunk) {
+                    is MessageStartResponseChunk -> emit(ApiState.ResponseStarted)
                     is ContentDeltaResponseChunk -> {
                         when (chunk.delta.type) {
                             ContentBlockType.THINKING_DELTA -> {
@@ -2837,7 +2846,9 @@ class ChatRepositoryImpl @Inject constructor(
                     openAIAPI.streamResponses(prepared.request, platform.timeout, platform.providerEndpoint(traceContext.chatId)).collect { event ->
                         events += event
                         when (event) {
+                            is ResponseInProgressEvent -> emit(ApiState.ResponseStarted)
                             is ReasoningSummaryTextDeltaEvent -> emit(ApiState.Thinking(event.delta))
+                            is ReasoningTextDeltaEvent -> emit(ApiState.Thinking(event.delta))
 
                             is OutputTextDeltaEvent -> {
                                 emittedOutputTextDelta = true
@@ -2965,9 +2976,13 @@ class ChatRepositoryImpl @Inject constructor(
 
                             else -> {
                                 val choice = chunk.choices?.firstOrNull()
+                                val content = choice?.delta?.content ?: choice?.message?.content
+                                if (choice?.delta?.role == "assistant" && content.isNullOrBlank()) {
+                                    emit(ApiState.ResponseStarted)
+                                }
                                 parser.append(
                                     reasoningChunk = choice?.delta?.reasoning ?: choice?.message?.reasoning,
-                                    contentChunk = choice?.delta?.content ?: choice?.message?.content
+                                    contentChunk = content
                                 ).forEach { state ->
                                     if (state is ApiState.Success) {
                                         outputText.append(state.textChunk)
@@ -3085,6 +3100,9 @@ class ChatRepositoryImpl @Inject constructor(
 
                             else -> {
                                 val delta = chunk.choices?.firstOrNull()?.delta
+                                if (delta?.role == "assistant" && delta.content.isNullOrBlank()) {
+                                    emit(ApiState.ResponseStarted)
+                                }
                                 reasoningParser.append(
                                     contentChunk = delta?.content,
                                     reasoningChunk = delta?.reasoningContent
@@ -3628,6 +3646,7 @@ class ChatRepositoryImpl @Inject constructor(
                     anthropicAPI.streamChatMessage(prepared.request, platform.timeout, platform.providerEndpoint(traceContext.chatId)).collect { chunk ->
                         chunks += chunk
                         when (chunk) {
+                            is MessageStartResponseChunk -> emit(ApiState.ResponseStarted)
                             is cn.nabr.chatwithchat.data.dto.anthropic.response.ContentDeltaResponseChunk -> {
                                 when (chunk.delta.type) {
                                     cn.nabr.chatwithchat.data.dto.anthropic.response.ContentBlockType.THINKING_DELTA -> {
