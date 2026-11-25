@@ -512,7 +512,7 @@ class ContextFoldServiceTest {
             platform: PlatformV2,
             systemPrompt: String,
             userPayload: String,
-            maxOutputTokens: Int,
+            maxOutputTokens: Int?,
             timeoutSeconds: Int
         ): Result<ContextCompactionModelResponse> {
             // Thrown before recording, so a cancelled run leaves no trace of having called out.

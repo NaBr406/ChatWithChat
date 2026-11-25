@@ -40,6 +40,7 @@ class ChatTitleGenerationServiceTest {
         // A chat running on a local model must not quietly bill a cloud key to name itself.
         assertEquals("qwen3:8b", client.calls.single().platform.model)
         assertEquals(PLATFORM_UID, client.calls.single().platform.uid)
+        assertEquals(512, client.calls.single().maxOutputTokens)
     }
 
     @Test
@@ -168,7 +169,7 @@ class ChatTitleGenerationServiceTest {
         val platform: PlatformV2,
         val systemPrompt: String,
         val userPayload: String,
-        val maxOutputTokens: Int,
+        val maxOutputTokens: Int?,
         val timeoutSeconds: Int
     )
 
@@ -185,7 +186,7 @@ class ChatTitleGenerationServiceTest {
             platform: PlatformV2,
             systemPrompt: String,
             userPayload: String,
-            maxOutputTokens: Int,
+            maxOutputTokens: Int?,
             timeoutSeconds: Int
         ): Result<ContextCompactionModelResponse> {
             calls += RecordedCall(platform, systemPrompt, userPayload, maxOutputTokens, timeoutSeconds)

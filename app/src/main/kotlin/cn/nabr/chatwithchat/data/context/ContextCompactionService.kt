@@ -114,8 +114,8 @@ class ContextCompactionService(
         }
 
         val systemPrompt = ContextCompactionPrompt.systemPrompt()
-        val maxOutputTokens = maxOutputTokensFor(budget)
-        val payloadBudget = payloadBudgetFor(budget, maxOutputTokens, systemPrompt, tokenCounter)
+        val outputReserve = outputReserveFor(budget)
+        val payloadBudget = payloadBudgetFor(budget, outputReserve, systemPrompt, tokenCounter)
         val userPayload = ContextCompactionPrompt.buildUserPayload(
             previousCheckpointBody = previousCheckpointBody,
             turns = turns,
@@ -130,7 +130,7 @@ class ContextCompactionService(
                     platform = platform,
                     systemPrompt = systemPrompt,
                     userPayload = userPayload,
-                    maxOutputTokens = maxOutputTokens,
+                    maxOutputTokens = null,
                     timeoutSeconds = timeoutSeconds
                 )
             }
@@ -192,9 +192,9 @@ class ContextCompactionService(
     private suspend fun <T> withTimeoutOrNoLimit(timeoutSeconds: Int, block: suspend () -> T): T =
         if (timeoutSeconds <= 0) block() else withTimeout(timeoutSeconds * 1_000L) { block() }
 
-    private fun maxOutputTokensFor(budget: ContextBudget): Int =
+    private fun outputReserveFor(budget: ContextBudget): Int =
         (budget.summaryTarget * OUTPUT_HEADROOM_RATIO).toInt()
-            .coerceIn(MIN_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS)
+            .coerceIn(MIN_OUTPUT_RESERVE, MAX_OUTPUT_RESERVE)
 
     /**
      * The compaction call is an ordinary request against the same model, so its payload has to fit
@@ -203,10 +203,10 @@ class ContextCompactionService(
      */
     private fun payloadBudgetFor(
         budget: ContextBudget,
-        maxOutputTokens: Int,
+        outputReserve: Int,
         systemPrompt: String,
         tokenCounter: ContextTokenCounter
-    ): Int = (budget.effectiveInputBudget - maxOutputTokens - tokenCounter.estimateText(systemPrompt))
+    ): Int = (budget.effectiveInputBudget - outputReserve - tokenCounter.estimateText(systemPrompt))
         .coerceAtLeast(MIN_PAYLOAD_TOKENS)
 
     /**
@@ -227,8 +227,8 @@ class ContextCompactionService(
         const val COMPACTION_USAGE_LABEL = "上下文压缩"
         const val FALLBACK_SUMMARY_MAX_TURNS = 8
         const val OUTPUT_HEADROOM_RATIO = 1.5
-        const val MIN_OUTPUT_TOKENS = 1_024
-        const val MAX_OUTPUT_TOKENS = 4_096
+        const val MIN_OUTPUT_RESERVE = 1_024
+        const val MAX_OUTPUT_RESERVE = 4_096
         const val MIN_PAYLOAD_TOKENS = 512
         const val MIN_TIMEOUT_SECONDS = 90
         const val MAX_DETAIL_LENGTH = 500

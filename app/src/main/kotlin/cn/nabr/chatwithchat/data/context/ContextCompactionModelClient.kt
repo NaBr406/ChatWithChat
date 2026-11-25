@@ -1,5 +1,6 @@
 package cn.nabr.chatwithchat.data.context
 
+import cn.nabr.chatwithchat.data.ModelConstants
 import cn.nabr.chatwithchat.data.database.entity.PlatformV2
 import cn.nabr.chatwithchat.data.dto.ProviderUsage
 import cn.nabr.chatwithchat.data.dto.anthropic.common.MessageRole as AnthropicRole
@@ -60,7 +61,7 @@ fun interface ContextCompactionModelClient {
         platform: PlatformV2,
         systemPrompt: String,
         userPayload: String,
-        maxOutputTokens: Int,
+        maxOutputTokens: Int?,
         timeoutSeconds: Int
     ): Result<ContextCompactionModelResponse>
 }
@@ -95,7 +96,7 @@ class ProviderContextCompactionModelClient(
         platform: PlatformV2,
         systemPrompt: String,
         userPayload: String,
-        maxOutputTokens: Int,
+        maxOutputTokens: Int?,
         timeoutSeconds: Int
     ): Result<ContextCompactionModelResponse> = try {
         Result.success(
@@ -113,7 +114,7 @@ class ProviderContextCompactionModelClient(
                     openAICompatible(platform, systemPrompt, userPayload, maxOutputTokens, timeoutSeconds)
 
                 ClientType.ANTHROPIC ->
-                    anthropic(platform, systemPrompt, userPayload, maxOutputTokens, timeoutSeconds)
+                    anthropic(platform, systemPrompt, userPayload, maxOutputTokens ?: ModelConstants.ANTHROPIC_MAXIMUM_TOKEN, timeoutSeconds)
 
                 ClientType.GOOGLE ->
                     google(platform, systemPrompt, userPayload, maxOutputTokens, timeoutSeconds)
@@ -137,7 +138,7 @@ class ProviderContextCompactionModelClient(
         platform: PlatformV2,
         systemPrompt: String,
         userPayload: String,
-        maxOutputTokens: Int,
+        maxOutputTokens: Int?,
         timeoutSeconds: Int
     ): ContextCompactionModelResponse {
         val output = StringBuilder()
@@ -174,7 +175,7 @@ class ProviderContextCompactionModelClient(
         platform: PlatformV2,
         systemPrompt: String,
         userPayload: String,
-        maxOutputTokens: Int,
+        maxOutputTokens: Int?,
         timeoutSeconds: Int
     ): ContextCompactionModelResponse {
         val output = StringBuilder()
@@ -209,7 +210,7 @@ class ProviderContextCompactionModelClient(
         platform: PlatformV2,
         systemPrompt: String,
         userPayload: String,
-        maxOutputTokens: Int,
+        maxOutputTokens: Int?,
         timeoutSeconds: Int
     ): ContextCompactionModelResponse {
         val output = StringBuilder()
@@ -293,7 +294,7 @@ class ProviderContextCompactionModelClient(
         platform: PlatformV2,
         systemPrompt: String,
         userPayload: String,
-        maxOutputTokens: Int,
+        maxOutputTokens: Int?,
         timeoutSeconds: Int
     ): ContextCompactionModelResponse {
         val output = StringBuilder()

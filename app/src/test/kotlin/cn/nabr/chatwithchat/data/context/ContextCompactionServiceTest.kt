@@ -137,7 +137,7 @@ class ContextCompactionServiceTest {
             assertTrue("turn $index missing from payload", call.userPayload.contains("[轮次 $index]"))
         }
         assertTrue(call.systemPrompt.contains(ContextCompactionPrompt.SYSTEM_PROMPT))
-        assertTrue(call.maxOutputTokens > 0)
+        assertNull(call.maxOutputTokens)
     }
 
     @Test
@@ -327,7 +327,7 @@ class ContextCompactionServiceTest {
         val platform: PlatformV2,
         val systemPrompt: String,
         val userPayload: String,
-        val maxOutputTokens: Int,
+        val maxOutputTokens: Int?,
         val timeoutSeconds: Int
     )
 
@@ -349,7 +349,7 @@ class ContextCompactionServiceTest {
             platform: PlatformV2,
             systemPrompt: String,
             userPayload: String,
-            maxOutputTokens: Int,
+            maxOutputTokens: Int?,
             timeoutSeconds: Int
         ): Result<ContextCompactionModelResponse> {
             calls += RecordedCall(platform, systemPrompt, userPayload, maxOutputTokens, timeoutSeconds)
