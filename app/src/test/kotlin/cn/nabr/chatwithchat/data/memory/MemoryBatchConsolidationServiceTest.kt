@@ -2133,7 +2133,9 @@ class MemoryBatchConsolidationServiceTest {
             openAIAPI = openAIAPI,
             anthropicAPI = testProxy<AnthropicAPI>(),
             googleAPI = testProxy<GoogleAPI>(),
-            activityLogger = activityLogger
+            activityLogger = activityLogger,
+            // The recorded request hash includes the local date and zone ID in the system prompt.
+            clock = Clock.fixed(Instant.parse("2026-11-25T00:00:00Z"), ZoneId.of("GMT+08:00"))
         )
         val maintenanceCorpusReader = object : MemoryMaintenanceCorpusReader {
             override suspend fun retrieveWorkingSet(request: MemoryRetrievalRequest): Result<List<MemoryRetrievalResult>> =
