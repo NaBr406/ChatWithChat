@@ -168,6 +168,7 @@ ksp {
 }
 
 dependencies {
+    implementation(libs.thinking.orbs)
     implementation(libs.androidx.webkit)
     implementation(libs.backdrop)
     // Android

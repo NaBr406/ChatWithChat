@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="tool_interrupted">Tool interrupted</string>
     <string name="openui_webview_unavailable">Interactive content requires an updated Android System WebView.</string>
     <string name="token_cache_hit">Cache hit %1$s</string>
     <string name="token_cache_miss">Cache miss %1$s</string>

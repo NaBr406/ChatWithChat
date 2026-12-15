@@ -13,10 +13,15 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import cn.nabr.chatwithchat.R
+import cn.nabr.chatwithchat.data.database.entity.ToolProgressState
+import cn.nabr.chatwithchat.data.database.entity.ToolProgressStatus
 import cn.nabr.chatwithchat.presentation.theme.ChatWithChatTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -30,7 +35,66 @@ class ThinkingBlockInstrumentedTest {
     val composeRule = createComposeRule()
 
     @Test
+    fun historicalTool_isBetweenReasoningRoundsWhenExpanded() {
+        val first = "Plan the query."
+        val second = "Read the results."
+        val searchLabel = label(R.string.tool_web_search_finished)
+        composeRule.setContent {
+            ChatWithChatTheme {
+                OpponentChatBubble(
+                    canRetry = false,
+                    isLoading = false,
+                    text = "Final answer",
+                    thoughts = "$first\n\n$second",
+                    toolProgress = listOf(ToolProgressState("web_search", "Android SDK", ToolProgressStatus.Finished, first.length)),
+                    canShowActions = false
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(searchLabel, substring = true).assertDoesNotExist()
+        composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG).performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText(first).fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(second).fetchSemanticsNodes().isNotEmpty()
+        }
+        val firstTop = composeRule.onNodeWithText(first).fetchSemanticsNode().boundsInRoot.top
+        val toolTop = composeRule.onNodeWithText(searchLabel, substring = true).fetchSemanticsNode().boundsInRoot.top
+        val secondTop = composeRule.onNodeWithText(second).fetchSemanticsNode().boundsInRoot.top
+        assertTrue(firstTop < toolTop && toolTop < secondTop)
+    }
+
+    @Test
+    fun toolOnlyReply_showsSearchThenCompletion() {
+        composeRule.mainClock.autoAdvance = false
+        lateinit var finishSearch: () -> Unit
+        composeRule.setContent {
+            var isRunning by remember { mutableStateOf(true) }
+            finishSearch = { isRunning = false }
+            ChatWithChatTheme {
+                val status = if (isRunning) ToolProgressStatus.Running else ToolProgressStatus.Finished
+                OpponentChatBubble(
+                    canRetry = false,
+                    isLoading = isRunning,
+                    text = if (isRunning) "" else "Final answer",
+                    contentIdentity = "tool-only",
+                    toolProgress = listOf(ToolProgressState("web_search", "Android SDK", status, 0)),
+                    canShowActions = false
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG).assertTextContains(label(R.string.tool_web_search_running))
+        composeRule.onNodeWithTag(THINKING_CONTENT_TEST_TAG).assertIsDisplayed()
+        composeRule.runOnIdle(finishSearch)
+        composeRule.mainClock.advanceTimeBy(250)
+        composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG).assertTextContains(label(R.string.thinking_complete))
+        composeRule.onNodeWithText(label(R.string.tool_web_search_finished), substring = true).assertIsDisplayed()
+    }
+
+    @Test
     fun streamingThinking_startsExpanded() {
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             ChatWithChatTheme {
                 ThinkingBlock(
@@ -42,7 +106,12 @@ class ThinkingBlockInstrumentedTest {
         }
 
         composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG)
-            .assertTextContains("思考中")
+            .assertTextContains(label(R.string.thinking_in_progress_compact))
+        composeRule.waitUntil(5_000) {
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.onAllNodesWithTag(THINKING_CONTENT_TEST_TAG)
+                .fetchSemanticsNodes().any { node -> !node.boundsInRoot.isEmpty }
+        }
         composeRule.onNodeWithTag(THINKING_CONTENT_TEST_TAG)
             .assertIsDisplayed()
     }
@@ -69,7 +138,7 @@ class ThinkingBlockInstrumentedTest {
     @Test
     fun thinkingBacklog_holdsTextUntilThoughtsFinishRevealing() {
         composeRule.mainClock.autoAdvance = false
-        val thoughts = "reasoning ".repeat(20)
+        val thoughts = "reasoning ".repeat(50)
         val text = "answer ".repeat(500)
         lateinit var publishBacklog: () -> Unit
         composeRule.setContent {
@@ -98,21 +167,18 @@ class ThinkingBlockInstrumentedTest {
         composeRule.mainClock.advanceTimeByFrame()
         assertEquals("", displayedStreamingText())
         composeRule.runOnIdle(publishBacklog)
-        composeRule.mainClock.advanceTimeBy(48)
-        assertTrue(displayedThinkingText().isNotEmpty())
-        assertEquals("", displayedStreamingText())
+        assertTextPausesDuringThoughts(thoughts, "")
 
         composeRule.mainClock.advanceTimeBy(2_000)
         assertEquals(thoughts, displayedThinkingText())
-        assertTrue(displayedStreamingText().isNotEmpty())
-        assertTrue(displayedStreamingText().length < text.length)
+        assertEquals(text, displayedStreamingText())
     }
 
     @Test
     fun resumedThinking_pausesTextUntilTheThoughtBacklogIsRevealed() {
         composeRule.mainClock.autoAdvance = false
         val text = "answer ".repeat(500)
-        val thoughts = "reasoning ".repeat(20)
+        val thoughts = "reasoning ".repeat(50)
         lateinit var publishText: () -> Unit
         lateinit var publishThoughts: () -> Unit
         composeRule.setContent {
@@ -138,18 +204,34 @@ class ThinkingBlockInstrumentedTest {
 
         composeRule.runOnIdle(publishText)
         composeRule.mainClock.advanceTimeBy(240)
-        val textLengthBeforeThinking = displayedStreamingText().length
-        assertTrue(textLengthBeforeThinking > 0)
+        val textBeforeThinking = displayedStreamingText()
+        assertTrue(textBeforeThinking.isNotEmpty() && textBeforeThinking.length < text.length)
 
         composeRule.runOnIdle(publishThoughts)
-        composeRule.mainClock.advanceTimeBy(48)
-        assertTrue(displayedThinkingText().isNotEmpty())
-        assertEquals(textLengthBeforeThinking, displayedStreamingText().length)
+        assertTextPausesDuringThoughts(thoughts, textBeforeThinking)
 
         composeRule.mainClock.advanceTimeBy(2_000)
         assertEquals(thoughts, displayedThinkingText())
-        assertTrue(displayedStreamingText().length > textLengthBeforeThinking)
-        assertTrue(displayedStreamingText().length < text.length)
+        assertEquals(text, displayedStreamingText())
+    }
+
+    private fun assertTextPausesDuringThoughts(thoughts: String, textBeforeThinking: String) {
+        var frozenText: String? = textBeforeThinking.takeIf { it.isEmpty() }
+        var partialThoughtFrames = 0
+        repeat(12) {
+            composeRule.mainClock.advanceTimeByFrame()
+            val shownThoughts = displayedThinkingText()
+            if (shownThoughts.isNotEmpty() && shownThoughts.length < thoughts.length) {
+                val shownText = displayedStreamingText()
+                if (frozenText == null) {
+                    assertTrue(shownText.startsWith(textBeforeThinking))
+                    frozenText = shownText
+                }
+                assertEquals(frozenText, shownText)
+                partialThoughtFrames++
+            }
+        }
+        assertTrue(partialThoughtFrames >= 2)
     }
 
     @Test
@@ -183,7 +265,7 @@ class ThinkingBlockInstrumentedTest {
 
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG)
-            .assertTextContains("已思考")
+            .assertTextContains(label(R.string.thinking_complete))
         composeRule.onAllNodesWithTag(THINKING_CONTENT_TEST_TAG).assertCountEquals(0)
     }
 
@@ -200,7 +282,7 @@ class ThinkingBlockInstrumentedTest {
         }
 
         composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG)
-            .assertTextContains("已思考")
+            .assertTextContains(label(R.string.thinking_complete))
         composeRule.onAllNodesWithTag(THINKING_CONTENT_TEST_TAG).assertCountEquals(0)
 
         composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG).performClick()
@@ -243,7 +325,7 @@ class ThinkingBlockInstrumentedTest {
         }
 
         composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG)
-            .assertTextContains("已思考")
+            .assertTextContains(label(R.string.thinking_complete))
         composeRule.onNodeWithTag(THINKING_CONTENT_TEST_TAG).assertIsDisplayed()
     }
 
@@ -264,7 +346,7 @@ class ThinkingBlockInstrumentedTest {
 
         composeRule.mainClock.advanceTimeBy(300)
         composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG)
-            .assertTextContains("已思考")
+            .assertTextContains(label(R.string.thinking_complete))
         composeRule.onNodeWithTag(THINKING_CONTENT_TEST_TAG)
             .assertIsDisplayed()
     }
@@ -357,13 +439,13 @@ class ThinkingBlockInstrumentedTest {
 
         composeRule.mainClock.advanceTimeBy(2_500)
         composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG)
-            .assertTextContains("已思考")
+            .assertTextContains(label(R.string.thinking_complete))
 
         // 分步执行的下一轮推理回来了，表头必须跟着回到"思考中"。
         composeRule.runOnIdle { resumeThinking() }
         composeRule.mainClock.advanceTimeBy(48)
         composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG)
-            .assertTextContains("思考中")
+            .assertTextContains(label(R.string.thinking_in_progress_compact))
     }
 
     @Test
@@ -468,6 +550,7 @@ class ThinkingBlockInstrumentedTest {
 
     @Test
     fun answerAlreadyVisible_startsCollapsedWithoutFlashing() {
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             ChatWithChatTheme {
                 ThinkingBlock(
@@ -517,6 +600,8 @@ class ThinkingBlockInstrumentedTest {
         .fetchSemanticsNode()
         .config[SemanticsProperties.Text]
         .joinToString(separator = "") { it.text }
+
+    private fun label(resourceId: Int): String = InstrumentationRegistry.getInstrumentation().targetContext.getString(resourceId)
 
     private fun displayedThinkingText(): String = composeRule
         .onNodeWithTag(THINKING_STREAM_TEST_TAG)

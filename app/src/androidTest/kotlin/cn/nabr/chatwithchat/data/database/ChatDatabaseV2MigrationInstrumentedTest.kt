@@ -6,6 +6,11 @@ import androidx.room.testing.MigrationTestHelper
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import cn.nabr.chatwithchat.data.database.entity.ToolProgressState
+import cn.nabr.chatwithchat.data.database.entity.ToolProgressStatus
+import cn.nabr.chatwithchat.data.database.entity.effectiveToolProgress
+import cn.nabr.chatwithchat.data.database.entity.selectRevision
+import cn.nabr.chatwithchat.data.database.entity.snapshotLatestAssistantRevision
 import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceJobFamily
 import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceRepairer
 import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceScheduler
@@ -44,6 +49,44 @@ class ChatDatabaseV2MigrationInstrumentedTest {
     @After
     fun deleteDatabase() {
         InstrumentationRegistry.getInstrumentation().targetContext.deleteDatabase(TEST_DATABASE)
+    }
+
+    @Test
+    fun migration31To32_keepsOldReasoningAndRoundTripsToolProgress() = runBlocking {
+        migrationHelper.createDatabase(TEST_DATABASE, 31).use { database ->
+            database.execSQL("INSERT INTO chats_v2 VALUES (7, 'existing chat', '[]', 10, 20)")
+            database.execSQL(
+                """
+                INSERT INTO messages_v2 (
+                    message_id, chat_id, thoughts, content, attachments, sticker_refs, revisions,
+                    active_revision_index, source_metadata, linked_message_id, platform_type, created_at
+                ) VALUES (11, 7, 'old reasoning', 'old answer', '[]', '[]',
+                    '[{"content":"older answer","createdAt":10}]', -1, '[]', 0, 'test-model', 20)
+                """.trimIndent()
+            )
+        }
+
+        migrationHelper.runMigrationsAndValidate(TEST_DATABASE, 32, true).close()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val database = Room.databaseBuilder(context, ChatDatabaseV2::class.java, TEST_DATABASE).build()
+        try {
+            val message = database.messageDao().loadMessages(7).single()
+            assertEquals("old reasoning", message.thoughts)
+            assertTrue(message.toolProgress.isEmpty())
+            assertEquals("older answer", message.revisions.single().content)
+            assertTrue(message.revisions.single().toolProgress.isEmpty())
+
+            val activity = listOf(ToolProgressState("web_search", "query", ToolProgressStatus.Finished, 0))
+            val messageWithTools = message.copy(toolProgress = activity)
+            val revision = requireNotNull(messageWithTools.snapshotLatestAssistantRevision())
+            database.messageDao().editMessages(messageWithTools.copy(revisions = listOf(revision) + message.revisions))
+            val restored = database.messageDao().loadMessages(7).single()
+            assertEquals(activity, restored.effectiveToolProgress())
+            assertEquals(activity, restored.selectRevision(0).effectiveToolProgress())
+            assertTrue(restored.selectRevision(1).effectiveToolProgress().isEmpty())
+        } finally {
+            database.close()
+        }
     }
 
     @Test

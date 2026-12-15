@@ -368,7 +368,8 @@ internal fun IncrementalChatMarkdown(
     modifier: Modifier = Modifier,
     pendingAsMarkdown: Boolean = false
 ) {
-    val input by rememberUpdatedState(content to isStreaming)
+    // The answer tail already renders as Markdown. Keep its layout and fade state on completion.
+    val input by rememberUpdatedState(content to (!isStreaming && !pendingAsMarkdown))
     var snapshot by remember(contentIdentity) {
         mutableStateOf(ThinkingMarkdownSnapshot(emptyList(), ""))
     }
@@ -378,9 +379,9 @@ internal fun IncrementalChatMarkdown(
         val accumulator = ThinkingMarkdownAccumulator(
             softBreakCommitLength = if (style == ChatMarkdownStyle.THINKING) THINKING_SOFT_BREAK_COMMIT_LENGTH else 0
         )
-        snapshotFlow { input }.conflate().collect { (text, streaming) ->
+        snapshotFlow { input }.conflate().collect { (text, forceFlush) ->
             snapshot = withContext(Dispatchers.Default) {
-                accumulator.update(text, forceFlush = !streaming)
+                accumulator.update(text, forceFlush = forceFlush)
             }
         }
     }

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -51,9 +50,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.yogesharc.thinkingorbs.Orb
+import com.yogesharc.thinkingorbs.OrbState
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.database.entity.MessageSourceMetadata
 import cn.nabr.chatwithchat.data.database.entity.MessageStickerRef
+import cn.nabr.chatwithchat.data.database.entity.ToolProgressState
 import cn.nabr.chatwithchat.data.richcontent.interaction.RichInteractionEvent
 import cn.nabr.chatwithchat.data.richcontent.interaction.RichInteractionIdentity
 import cn.nabr.chatwithchat.data.richcontent.openui.OpenUiEnvelope
@@ -135,7 +137,10 @@ fun OpponentChatBubble(
     onRetryClick: () -> Unit = {},
     onEditClick: () -> Unit = {},
     onShowPreviousRevision: () -> Unit = {},
-    onShowNextRevision: () -> Unit = {}
+    onShowNextRevision: () -> Unit = {},
+    toolProgress: List<ToolProgressState> = emptyList(),
+    isToolPermissionRetryReady: Boolean = true,
+    onRetryAfterToolPermission: (() -> Unit)? = null
 ) {
     val openUiContent = remember(text, isLoading) { OpenUiEnvelope.parse(text, isLoading) }
     val hasOpenUi = openUiContent.source != null
@@ -161,6 +166,15 @@ fun OpponentChatBubble(
             hasObservedStreaming = true
         }
     }
+    if ((isLoading || hasObservedStreaming) && onRetryAfterToolPermission != null) {
+        RequestToolPermissionsForLiveFailure(
+            toolProgress = toolProgress,
+            contentIdentity = contentIdentity,
+            isRetryReady = isToolPermissionRetryReady,
+            onRetry = onRetryAfterToolPermission
+        )
+    }
+    val hasThinkingContent = thoughts.isNotBlank() || toolProgress.isNotEmpty()
     val isTextAnimating = serializedStreamingText.isTextAnimating
     // The pacer may still be revealing text after the stream ends; until it finishes, keep Markdown
     // accumulation and fade-in in streaming mode so a half-revealed paragraph is not committed early.
@@ -183,7 +197,7 @@ fun OpponentChatBubble(
     }
     CompositionLocalProvider(LocalChatCitations provides citationContext) {
         Column(modifier = modifier) {
-            if (thoughts.isNotBlank()) {
+            if (hasThinkingContent) {
                 ThinkingBlockContent(
                     modifier = Modifier.padding(top = 6.dp),
                     thoughts = thoughts,
@@ -193,7 +207,9 @@ fun OpponentChatBubble(
                     contentIdentity = contentIdentity,
                     isLoading = isLoading,
                     isAnswerVisible = text.isNotBlank(),
-                    initiallyExpanded = isLoading || hasObservedStreaming
+                    initiallyExpanded = isLoading || hasObservedStreaming,
+                    toolProgress = toolProgress,
+                    onRetryAfterToolPermission = onRetryAfterToolPermission.takeIf { isToolPermissionRetryReady }
                 )
             }
 
@@ -216,7 +232,7 @@ fun OpponentChatBubble(
                 } else {
                     StreamingRevealContent(displayText, contentIdentity, isTextStreaming) {
                         when {
-                            isLoading && text.isBlank() && displayText.isBlank() && thoughts.isBlank() && stickerRefs.isEmpty() && showPendingIndicator -> {
+                            isLoading && text.isBlank() && displayText.isBlank() && !hasThinkingContent && stickerRefs.isEmpty() && showPendingIndicator -> {
                                 ResponseLoadingIndicator(isThinking)
                             }
                             displayText.isNotBlank() || !isLoading -> {
@@ -343,18 +359,10 @@ private fun ResponseLoadingIndicator(isThinking: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .background(materialColors.primaryLabel.copy(alpha = 0.1f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(15.dp),
-                strokeWidth = 2.dp,
-                color = materialColors.primaryLabel
-            )
-        }
+        Orb(
+            state = if (isThinking) OrbState.Reasoning else OrbState.Working,
+            color = materialColors.primaryLabel
+        )
         Text(
             text = stringResource(if (isThinking) R.string.thinking_in_progress_compact else R.string.response_preparing),
             style = MaterialTheme.typography.bodyMedium,

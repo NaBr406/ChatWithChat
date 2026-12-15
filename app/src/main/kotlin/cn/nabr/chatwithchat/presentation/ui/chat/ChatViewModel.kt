@@ -24,12 +24,12 @@ import cn.nabr.chatwithchat.data.database.entity.SessionTextSkillBinding
 import cn.nabr.chatwithchat.data.database.entity.effectiveContent
 import cn.nabr.chatwithchat.data.database.entity.effectiveStickerRefs
 import cn.nabr.chatwithchat.data.database.entity.effectiveThoughts
+import cn.nabr.chatwithchat.data.database.entity.effectiveToolProgress
 import cn.nabr.chatwithchat.data.database.entity.effectiveTokenUsage
 import cn.nabr.chatwithchat.data.database.entity.isEffectivelyBlank
 import cn.nabr.chatwithchat.data.database.entity.resetActiveRevision
 import cn.nabr.chatwithchat.data.database.entity.selectRevision
 import cn.nabr.chatwithchat.data.database.entity.snapshotLatestAssistantRevision
-import cn.nabr.chatwithchat.data.dto.ApiState
 import cn.nabr.chatwithchat.data.memory.PreparedMemoryContext
 import cn.nabr.chatwithchat.data.model.AvailableChatModel
 import cn.nabr.chatwithchat.data.model.ChatPlatformConfig
@@ -62,7 +62,6 @@ import cn.nabr.chatwithchat.data.title.ChatTitleGenerationService
 import cn.nabr.chatwithchat.data.tool.AskUserQuestionAnswer
 import cn.nabr.chatwithchat.data.tool.AskUserQuestionBroker
 import cn.nabr.chatwithchat.data.tool.ToolApprovalBroker
-import cn.nabr.chatwithchat.data.tool.ToolDefinition
 import cn.nabr.chatwithchat.di.ApplicationScope
 import cn.nabr.chatwithchat.presentation.ui.chat.richcontent.RichUiComponents
 import cn.nabr.chatwithchat.util.AttachmentPayloadCache
@@ -117,20 +116,6 @@ class ChatViewModel @Inject constructor(
         data object Idle : LoadingState()
         data object Loading : LoadingState()
     }
-
-    enum class ToolProgressStatus {
-        Running,
-        Finished,
-        Failed
-    }
-
-    data class ToolProgressState(
-        val toolName: String,
-        val label: String,
-        val status: ToolProgressStatus,
-        val message: String? = null,
-        val errorCode: String? = null
-    )
 
     data class GroupedMessages(
         val userMessages: List<MessageV2> = listOf(),
@@ -311,10 +296,7 @@ class ChatViewModel @Inject constructor(
     private var stopRequestedBeforeTurn = false
     val isPersistingCompletion = _isPersistingCompletion.asStateFlow()
 
-    private val _toolProgressStates = MutableStateFlow<Map<String, List<ToolProgressState>>>(emptyMap())
-    val toolProgressStates = _toolProgressStates.asStateFlow()
-
-    /** Answer slots ([toolProgressKey]) whose model is reasoning right now, driven by stream events. */
+    /** Answer slots ([assistantSlotKey]) whose model is reasoning right now, driven by stream events. */
     private val _thinkingSlots = MutableStateFlow<Set<String>>(emptySet())
     val thinkingSlots = _thinkingSlots.asStateFlow()
 
@@ -827,7 +809,6 @@ class ChatViewModel @Inject constructor(
                 )
             }
         }
-        clearToolProgress(turnIndex, platformIndex)
         setOnlyPlatformLoading(platformIndex)
         _groupedMessages.update {
             updateAssistantSlot(
@@ -870,7 +851,6 @@ class ChatViewModel @Inject constructor(
                 platformIdx = platformIndex,
                 onLoadingComplete = { turn.markPlatformIdle(platformIndex) },
                 revisionToAppendOnSuccess = revisionToAppendOnSuccess,
-                onToolProgress = { progress -> turn.appendToolProgress(turnIndex, platformIndex, progress) },
                 resolveErrorMessage = chatTurnCoordinator::resolveToolErrorMessage,
                 wasStoppedByUser = { turn.stopRequested },
                 onTerminalOutcome = { outcome -> turn.terminalOutcome = outcome },
@@ -1242,6 +1222,12 @@ class ChatViewModel @Inject constructor(
                 assistantMessage.copy(
                     content = updatedContent,
                     thoughts = updatedThoughts,
+                    toolProgress = if (assistantMessage.thoughts == updatedThoughts) {
+                        assistantMessage.toolProgress
+                    } else {
+                        val endOfThoughts = updatedThoughts.stripInternalStickerMarkers().length
+                        assistantMessage.toolProgress.map { progress -> progress.copy(thoughtOffset = endOfThoughts) }
+                    },
                     attachments = updatedAttachments,
                     revisions = updatedRevisions,
                     tokenUsage = if (textChanged) null else assistantMessage.tokenUsage,
@@ -1318,7 +1304,6 @@ class ChatViewModel @Inject constructor(
         ) ?: return
         ensureCurrentPlatformTracked(currentPlatformUid)
         setOnlyPlatformLoading(currentPlatformIndex)
-        clearToolProgressForTurn(turnIndex)
         val groupedMessages = _groupedMessages.value
         val memoryPlatform = preferredMemoryPlatform()
 
@@ -1342,18 +1327,6 @@ class ChatViewModel @Inject constructor(
         }
         // Handed off: the coordinator now owns the memory activity stamp for this turn.
         pendingMemoryTurnActivityAt = null
-    }
-
-    private fun clearToolProgress(turnIndex: Int, platformIndex: Int) {
-        val key = toolProgressKey(turnIndex, platformIndex)
-        _toolProgressStates.update { current -> current - key }
-    }
-
-    private fun clearToolProgressForTurn(turnIndex: Int) {
-        val prefix = "$turnIndex:"
-        _toolProgressStates.update { current ->
-            current.filterKeys { key -> !key.startsWith(prefix) }
-        }
     }
 
     fun updateChatPlatformModelAndRemember(platformUid: String, model: String) {
@@ -2385,7 +2358,6 @@ class ChatViewModel @Inject constructor(
                             }
                         }
                         launch { turn.loadingStates.collect { states -> _loadingStates.value = states } }
-                        launch { turn.toolProgress.collect { progress -> _toolProgressStates.value = progress } }
                         launch { turn.isPersisting.collect { persisting -> _isPersistingCompletion.value = persisting } }
                         launch { turn.thinkingSlots.collect { slots -> _thinkingSlots.value = slots } }
                     }
@@ -2503,7 +2475,7 @@ class ChatViewModel @Inject constructor(
         private const val UNSAVED_SESSION_CHAT_ID = 0
         private val TEXT_SKILL_SELECTION_JSON = Json
 
-        fun toolProgressKey(turnIndex: Int, platformIndex: Int): String = "$turnIndex:$platformIndex"
+        fun assistantSlotKey(turnIndex: Int, platformIndex: Int): String = "$turnIndex:$platformIndex"
     }
 }
 
@@ -2616,62 +2588,6 @@ internal class TurnMemoryContextCache(
     }
 }
 
-internal fun List<ChatViewModel.ToolProgressState>.appendToolProgress(progress: ApiState): List<ChatViewModel.ToolProgressState> {
-    if (progress.toolNameOrNull()?.isStickerToolName() == true) return this
-
-    val progressState = when (progress) {
-        is ApiState.ToolStarted -> ChatViewModel.ToolProgressState(
-            toolName = progress.toolName,
-            label = progress.label,
-            status = ChatViewModel.ToolProgressStatus.Running
-        )
-        is ApiState.ToolFinished -> ChatViewModel.ToolProgressState(
-            toolName = progress.toolName,
-            label = progress.label,
-            status = ChatViewModel.ToolProgressStatus.Finished
-        )
-        is ApiState.ToolFailed -> ChatViewModel.ToolProgressState(
-            toolName = progress.toolName,
-            label = lastRunningLabelFor(progress.toolName) ?: progress.toolName,
-            status = ChatViewModel.ToolProgressStatus.Failed,
-            message = progress.message,
-            errorCode = progress.errorCode
-        )
-        else -> return this
-    }
-
-    if (progressState.status == ChatViewModel.ToolProgressStatus.Running) {
-        return this + progressState
-    }
-
-    val runningIndex = indexOfLast { state ->
-        state.status == ChatViewModel.ToolProgressStatus.Running &&
-            state.toolName == progressState.toolName &&
-            state.label == progressState.label
-    }
-    if (runningIndex < 0) return this + progressState
-
-    return toMutableList().apply {
-        this[runningIndex] = progressState
-    }
-}
-
-private fun ApiState.toolNameOrNull(): String? = when (this) {
-    is ApiState.ToolStarted -> toolName
-    is ApiState.ToolFinished -> toolName
-    is ApiState.ToolFailed -> toolName
-    else -> null
-}
-
-internal fun String.isStickerToolName(): Boolean = this == ToolDefinition.SearchStickers.name ||
-    this == ToolDefinition.SendSticker.name
-
-private fun List<ChatViewModel.ToolProgressState>.lastRunningLabelFor(toolName: String): String? =
-    lastOrNull { state ->
-        state.status == ChatViewModel.ToolProgressStatus.Running &&
-            state.toolName == toolName
-    }?.label
-
 internal fun groupedMessagesThroughTurn(
     groupedMessages: ChatViewModel.GroupedMessages,
     turnIndex: Int
@@ -2710,6 +2626,7 @@ internal fun persistableMessages(groupedMessages: ChatViewModel.GroupedMessages)
         .filter {
             it.effectiveContent().isNotBlank() ||
                 it.effectiveThoughts().isNotBlank() ||
+                it.effectiveToolProgress().isNotEmpty() ||
                 it.attachments.isNotEmpty() ||
                 it.effectiveStickerRefs().isNotEmpty()
         }

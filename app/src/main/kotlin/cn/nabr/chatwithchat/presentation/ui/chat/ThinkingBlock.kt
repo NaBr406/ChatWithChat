@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -47,10 +49,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yogesharc.thinkingorbs.Orb
+import com.yogesharc.thinkingorbs.OrbState
 import cn.nabr.chatwithchat.R
+import cn.nabr.chatwithchat.data.database.entity.ToolProgressState
+import cn.nabr.chatwithchat.data.database.entity.ToolProgressStatus
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.theme.ChatWithChatTheme
 
@@ -102,18 +109,25 @@ internal fun ThinkingBlockContent(
     contentIdentity: Any,
     isLoading: Boolean,
     isAnswerVisible: Boolean,
-    initiallyExpanded: Boolean
+    initiallyExpanded: Boolean,
+    toolProgress: List<ToolProgressState> = emptyList(),
+    onRetryAfterToolPermission: (() -> Unit)? = null
 ) {
-    if (thoughts.isBlank()) return
+    if (thoughts.isBlank() && toolProgress.isEmpty()) return
 
     val materialColors = settingsMaterialColors()
+    val runningTool = toolProgress.lastOrNull { it.status == ToolProgressStatus.Running }.takeIf { isLoading }
+    val isActive = isThinking || runningTool != null
+    val headerLabel = runningTool?.primaryText() ?: stringResource(
+        if (isThinking) R.string.thinking_in_progress_compact else R.string.thinking_complete
+    )
     // MathJax 要等整条回复收尾才接管。分步执行时推理会中断又恢复，跟着 isThoughtTextAnimating 开关
     // 会让公式在原生降级渲染和 WebView 渲染之间来回切，回填的高度反复改写 heightIn，把下方正文顶乱。
     val useMathJax = !isLoading && !isThoughtTextAnimating
     // 正文已经在下面了就不要展开着进场：模型也可能先吐正文再吐 <thinking>，
     // 那种顺序下"先展开再自动收起"会闪一下。
     var isExpanded by rememberSaveable(contentIdentity) {
-        mutableStateOf(initiallyExpanded && !isAnswerVisible)
+        mutableStateOf(initiallyExpanded && (!isAnswerVisible || runningTool != null))
     }
     val rotationAngle by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
@@ -137,28 +151,27 @@ internal fun ThinkingBlockContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val orbColor by animateColorAsState(
-                targetValue = if (isThinking) materialColors.primaryLabel else materialColors.secondaryLabel,
+                targetValue = if (isActive) materialColors.primaryLabel else materialColors.secondaryLabel,
                 animationSpec = tween(durationMillis = THINKING_STATE_CROSSFADE_MILLIS),
                 label = "thinking_orb_color"
             )
-            ThinkingOrb(
-                isAnimating = isThinking,
-                color = orbColor,
-                size = 20.dp
+            Orb(
+                state = runningTool?.orbState() ?: if (isActive) OrbState.Reasoning else OrbState.Idle,
+                paused = !isActive,
+                color = orbColor
             )
             Spacer(modifier = Modifier.width(8.dp))
             AnimatedContent(
-                targetState = isThinking,
+                targetState = headerLabel,
                 transitionSpec = {
                     fadeIn(tween(THINKING_STATE_CROSSFADE_MILLIS)) togetherWith
                         fadeOut(tween(THINKING_STATE_CROSSFADE_MILLIS / 2))
                 },
-                label = "thinking_label"
-            ) { thinking ->
+                label = "thinking_label",
+                modifier = Modifier.weight(1f, fill = false)
+            ) { label ->
                 Text(
-                    text = stringResource(
-                        if (thinking) R.string.thinking_in_progress_compact else R.string.thinking_complete
-                    ),
+                    text = label,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
@@ -166,7 +179,9 @@ internal fun ThinkingBlockContent(
                         letterSpacing = 0.sp
                     ),
                     color = materialColors.secondaryLabel,
-                    modifier = Modifier.thinkingShimmer(active = thinking, highlight = materialColors.primaryLabel)
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.thinkingShimmer(active = isActive, highlight = materialColors.primaryLabel)
                 )
             }
             Spacer(modifier = Modifier.width(4.dp))
@@ -202,21 +217,61 @@ internal fun ThinkingBlockContent(
                 animationSpec = tween(durationMillis = 90)
             )
         ) {
-            StreamingRevealContent(visibleThoughts, contentIdentity, isLoading || isThoughtTextAnimating) {
-                IncrementalThinkingMarkdown(
-                    thoughts = visibleThoughts,
-                    isStreaming = isLoading || isThoughtTextAnimating,
-                    isPendingAnimating = isThoughtTextAnimating,
-                    contentIdentity = contentIdentity,
-                    useMathJax = useMathJax,
-                    contentColor = materialColors.secondaryLabel,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 30.dp, end = 4.dp)
-                        .testTag(THINKING_CONTENT_TEST_TAG)
-                )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 30.dp, end = 4.dp)
+                    .testTag(THINKING_CONTENT_TEST_TAG),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                var start = 0
+                for (index in 0..toolProgress.size) {
+                    val state = toolProgress.getOrNull(index)
+                    val anchor = state?.thoughtOffset?.coerceIn(start, thoughts.length) ?: visibleThoughts.length
+                    val isWaitingForText = anchor > visibleThoughts.length
+                    val isTail = state == null || isWaitingForText
+                    val end = minOf(anchor, visibleThoughts.length)
+                    if (end > start) {
+                        key(start) {
+                            ThinkingParagraphs(
+                                text = visibleThoughts.substring(start, end),
+                                isStreaming = isTail && (isLoading || isThoughtTextAnimating),
+                                isAnimating = isTail && isThoughtTextAnimating,
+                                contentIdentity = contentIdentity,
+                                useMathJax = useMathJax,
+                                contentColor = materialColors.secondaryLabel
+                            )
+                        }
+                    }
+                    if (state == null || isWaitingForText) break
+                    key(index) { ToolActivityLine(state, onRetryAfterToolPermission) }
+                    start = end
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ThinkingParagraphs(
+    text: String,
+    isStreaming: Boolean,
+    isAnimating: Boolean,
+    contentIdentity: Any,
+    useMathJax: Boolean,
+    contentColor: Color
+) {
+    if (text.isBlank()) return
+    StreamingRevealContent(text, contentIdentity, isStreaming) {
+        IncrementalThinkingMarkdown(
+            thoughts = text,
+            isStreaming = isStreaming,
+            isPendingAnimating = isAnimating,
+            contentIdentity = contentIdentity,
+            useMathJax = useMathJax,
+            contentColor = contentColor,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 

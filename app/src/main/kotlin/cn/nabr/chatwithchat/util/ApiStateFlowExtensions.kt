@@ -4,6 +4,8 @@ import cn.nabr.chatwithchat.data.context.stripInternalStickerMarkers
 import cn.nabr.chatwithchat.data.database.entity.AssistantRevision
 import cn.nabr.chatwithchat.data.database.entity.MessageSourceMetadata
 import cn.nabr.chatwithchat.data.database.entity.MessageStickerRef
+import cn.nabr.chatwithchat.data.database.entity.ToolProgressState
+import cn.nabr.chatwithchat.data.database.entity.ToolProgressStatus
 import cn.nabr.chatwithchat.data.database.entity.resetActiveRevision
 import cn.nabr.chatwithchat.data.database.entity.safeDedupeKey
 import cn.nabr.chatwithchat.data.dto.ApiState
@@ -31,7 +33,6 @@ suspend fun Flow<ApiState>.handleStates(
     onLoadingComplete: () -> Unit,
     currentTimeProvider: () -> Long = { System.currentTimeMillis() / 1000 },
     revisionToAppendOnSuccess: AssistantRevision? = null,
-    onToolProgress: (ApiState) -> Unit = {},
     /**
      * Maps an internal error code to display text before it is written into the message.
      *
@@ -68,7 +69,7 @@ suspend fun Flow<ApiState>.handleStates(
 ) = coroutineScope {
     val buffer = StreamingMessageBuffer()
     var isThinking = false
-    var hasReasoned = false
+    var hasThinkingActivity = false
     fun setThinking(value: Boolean) {
         if (isThinking == value) return
         isThinking = value
@@ -91,13 +92,12 @@ suspend fun Flow<ApiState>.handleStates(
             when (chunk) {
                 is ApiState.StreamCheckpoint -> buffer.checkpoint(chunk.requestId)
                 is ApiState.StreamRollback -> {
-                    // A reconnect replays the request; the phase it was in carries on.
-                    buffer.rollback(chunk.requestId)
+                    buffer.rollback(chunk.requestId, chunk.contentOnly)
                     buffer.publishPending(messageFlow, turnIndex, platformIdx)
                 }
                 is ApiState.StreamCheckpointReleased -> buffer.releaseCheckpoint(chunk.requestId)
                 ApiState.ResponseStarted -> {
-                    if (!hasReasoned && !buffer.hasAnswerText() && terminalError == null && !isCompletedSuccessfully) {
+                    if (!hasThinkingActivity && !buffer.hasAnswerText() && terminalError == null && !isCompletedSuccessfully) {
                         setThinking(true)
                     }
                 }
@@ -108,7 +108,7 @@ suspend fun Flow<ApiState>.handleStates(
                         AppendResult.EMPTY -> {}
                     }
                     if (chunk.thinkingChunk.isNotBlank()) {
-                        hasReasoned = true
+                        hasThinkingActivity = true
                         setThinking(true)
                     }
                 }
@@ -153,9 +153,10 @@ suspend fun Flow<ApiState>.handleStates(
                     // 工具调用夹在两轮模型请求之间，是唯一可靠的轮次边界信号：
                     // 下一轮再吐正文/推理时要另起一段。
                     // 分步执行的 agent 在工具轮次之间仍处于同一思考阶段，不在这里判定思考完成。
-                    if (hasReasoned) setThinking(true)
-                    buffer.onRoundBoundary()
-                    onToolProgress(chunk)
+                    val toolProgressChanged = buffer.recordToolProgress(chunk)
+                    if (toolProgressChanged) hasThinkingActivity = true
+                    if (hasThinkingActivity) setThinking(true)
+                    if (toolProgressChanged) buffer.publishPending(messageFlow, turnIndex, platformIdx)
                 }
 
                 else -> {}
@@ -166,6 +167,7 @@ suspend fun Flow<ApiState>.handleStates(
         setThinking(false)
         publishSignals.close()
         publisher.cancel()
+        buffer.interruptRunningTools()
         buffer.flush(messageFlow, turnIndex, platformIdx)
         val error = terminalError
         val stoppedByUser = !streamCompletedNormally && error == null && wasStoppedByUser()
@@ -258,6 +260,8 @@ private class StreamingMessageBuffer {
     private val lock = Any()
     private val thoughts = StringBuilder()
     private val content = StringBuilder()
+    private var toolProgress = emptyList<ToolProgressState>()
+    private var publishedToolProgress = toolProgress
     private var publishedThoughtLength = 0
     private var publishedContentLength = 0
     private var contentNeedsParagraphBreak = false
@@ -269,17 +273,22 @@ private class StreamingMessageBuffer {
             content.length,
             thoughts.length,
             contentNeedsParagraphBreak,
-            thoughtsNeedParagraphBreak
+            thoughtsNeedParagraphBreak,
+            toolProgress
         )
     }
 
-    fun rollback(requestId: String) = synchronized(lock) {
+    fun rollback(requestId: String, contentOnly: Boolean) = synchronized(lock) {
         val checkpoint = checkpoints[requestId] ?: return@synchronized
-        content.setLength(checkpoint.contentLength)
-        thoughts.setLength(checkpoint.thoughtLength)
+        if (content.length != checkpoint.contentLength) {
+            content.setLength(checkpoint.contentLength)
+            publishedContentLength = -1
+        }
         contentNeedsParagraphBreak = checkpoint.contentNeedsParagraphBreak
+        if (contentOnly) return@synchronized
+        thoughts.setLength(checkpoint.thoughtLength)
         thoughtsNeedParagraphBreak = checkpoint.thoughtsNeedParagraphBreak
-        publishedContentLength = -1
+        toolProgress = checkpoint.toolProgress
         publishedThoughtLength = -1
     }
 
@@ -293,9 +302,21 @@ private class StreamingMessageBuffer {
      * （"……试试。大哥，我直接拉原文试了下"），markdown 只看到一个超长段落，排版全丢。
      * 这里只是记账：真正补空行要等下一轮第一个 chunk 到了再补，否则一轮什么都不输出就会多出空行。
      */
-    fun onRoundBoundary() = synchronized(lock) {
+    fun recordToolProgress(progress: ApiState): Boolean = synchronized(lock) {
         contentNeedsParagraphBreak = contentNeedsParagraphBreak || content.isNotEmpty()
         thoughtsNeedParagraphBreak = thoughtsNeedParagraphBreak || thoughts.isNotEmpty()
+        val updated = toolProgress.appendToolProgress(progress, thoughts.toString().stripInternalStickerMarkers().length)
+        if (updated === toolProgress) return@synchronized false
+        toolProgress = updated
+        true
+    }
+
+    fun interruptRunningTools() = synchronized(lock) {
+        if (toolProgress.any { it.status == ToolProgressStatus.Running }) {
+            toolProgress = toolProgress.map { state ->
+                if (state.status == ToolProgressStatus.Running) state.copy(status = ToolProgressStatus.Interrupted) else state
+            }
+        }
     }
 
     fun appendThought(chunk: String): AppendResult = synchronized(lock) {
@@ -350,20 +371,24 @@ private class StreamingMessageBuffer {
             turnIndex = turnIndex,
             platformIdx = platformIdx,
             content = content.toString(),
-            thoughts = thoughts.toString()
+            thoughts = thoughts.toString(),
+            toolProgress = toolProgress
         )
         publishedContentLength = content.length
         publishedThoughtLength = thoughts.length
+        publishedToolProgress = toolProgress
     }
 
-    private fun hasPendingChanges(): Boolean = content.length != publishedContentLength || thoughts.length != publishedThoughtLength
+    private fun hasPendingChanges(): Boolean = content.length != publishedContentLength ||
+        thoughts.length != publishedThoughtLength || toolProgress !== publishedToolProgress
 }
 
 private data class StreamBufferCheckpoint(
     val contentLength: Int,
     val thoughtLength: Int,
     val contentNeedsParagraphBreak: Boolean,
-    val thoughtsNeedParagraphBreak: Boolean
+    val thoughtsNeedParagraphBreak: Boolean,
+    val toolProgress: List<ToolProgressState>
 )
 
 /** 补到恰好隔一个空行。模型自己已经带的换行照算，不重复堆。 */
@@ -412,7 +437,8 @@ private fun MutableStateFlow<ChatViewModel.GroupedMessages>.setBufferedText(
     turnIndex: Int,
     platformIdx: Int,
     content: String,
-    thoughts: String
+    thoughts: String,
+    toolProgress: List<ToolProgressState>
 ) {
     update { groupedMessages ->
         updateAssistantSlot(
@@ -422,12 +448,15 @@ private fun MutableStateFlow<ChatViewModel.GroupedMessages>.setBufferedText(
         ) { currentMessage ->
             val visibleContent = content.stripInternalStickerMarkers()
             val visibleThoughts = thoughts.stripInternalStickerMarkers()
-            if (currentMessage.content == visibleContent && currentMessage.thoughts == visibleThoughts) {
+            if (currentMessage.content == visibleContent && currentMessage.thoughts == visibleThoughts &&
+                currentMessage.toolProgress == toolProgress
+            ) {
                 currentMessage
             } else {
                 currentMessage.copy(
                     content = visibleContent,
-                    thoughts = visibleThoughts
+                    thoughts = visibleThoughts,
+                    toolProgress = toolProgress
                 )
             }
         }

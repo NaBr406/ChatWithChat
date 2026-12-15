@@ -61,6 +61,7 @@ import cn.nabr.chatwithchat.data.database.entity.StickerItemEntity
 import cn.nabr.chatwithchat.data.database.entity.StickerPackEntity
 import cn.nabr.chatwithchat.data.database.entity.StringListConverter
 import cn.nabr.chatwithchat.data.database.entity.TokenUsageRecordConverter
+import cn.nabr.chatwithchat.data.database.entity.ToolProgressListConverter
 import cn.nabr.chatwithchat.data.database.entity.VisualAssetCatalogEntity
 import cn.nabr.chatwithchat.data.database.entity.VisualAssetEntity
 import cn.nabr.chatwithchat.data.database.entity.VisualAssetProviderRefEntity
@@ -108,8 +109,8 @@ import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskDao
         MessageVisualRefEntity::class,
         VisualAssetProviderRefEntity::class
     ],
-    version = 31,
-    autoMigrations = [AutoMigration(from = 30, to = 31)],
+    version = 32,
+    autoMigrations = [AutoMigration(from = 30, to = 31), AutoMigration(from = 31, to = 32)],
     exportSchema = true
 )
 @TypeConverters(
@@ -118,7 +119,8 @@ import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskDao
     MessageStickerRefListConverter::class,
     AssistantRevisionListConverter::class,
     MessageSourceMetadataListConverter::class,
-    TokenUsageRecordConverter::class
+    TokenUsageRecordConverter::class,
+    ToolProgressListConverter::class
 )
 abstract class ChatDatabaseV2 : RoomDatabase() {
 

@@ -93,7 +93,6 @@ class ChatTurnCoordinator @Inject constructor(
         val key: String,
         internal val messagesFlow: MutableStateFlow<ChatViewModel.GroupedMessages>,
         internal val loadingFlow: MutableStateFlow<List<ChatViewModel.LoadingState>>,
-        internal val toolProgressFlow: MutableStateFlow<Map<String, List<ChatViewModel.ToolProgressState>>>,
         internal val persistingFlow: MutableStateFlow<Boolean>,
         internal val request: TurnRequest,
         internal val thinkingFlow: MutableStateFlow<Set<String>> = MutableStateFlow(emptySet())
@@ -103,11 +102,9 @@ class ChatTurnCoordinator @Inject constructor(
 
         val messages: StateFlow<ChatViewModel.GroupedMessages> = messagesFlow.asStateFlow()
         val loadingStates: StateFlow<List<ChatViewModel.LoadingState>> = loadingFlow.asStateFlow()
-        val toolProgress: StateFlow<Map<String, List<ChatViewModel.ToolProgressState>>> =
-            toolProgressFlow.asStateFlow()
         val isPersisting: StateFlow<Boolean> = persistingFlow.asStateFlow()
 
-        /** Slots, keyed like [ChatViewModel.toolProgressKey], whose model is reasoning right now. */
+        /** Slots, keyed like [ChatViewModel.assistantSlotKey], whose model is reasoning right now. */
         val thinkingSlots: StateFlow<Set<String>> = thinkingFlow.asStateFlow()
 
         internal var job: Job? = null
@@ -147,15 +144,8 @@ class ChatTurnCoordinator @Inject constructor(
         }
 
         internal fun setThinking(turnIndex: Int, platformIndex: Int, isThinking: Boolean) {
-            val slotKey = ChatViewModel.toolProgressKey(turnIndex, platformIndex)
+            val slotKey = ChatViewModel.assistantSlotKey(turnIndex, platformIndex)
             thinkingFlow.update { current -> if (isThinking) current + slotKey else current - slotKey }
-        }
-
-        internal fun appendToolProgress(turnIndex: Int, platformIndex: Int, progress: cn.nabr.chatwithchat.data.dto.ApiState) {
-            val progressKey = ChatViewModel.toolProgressKey(turnIndex, platformIndex)
-            toolProgressFlow.update { current ->
-                current + (progressKey to current[progressKey].orEmpty().appendToolProgress(progress))
-            }
         }
     }
 
@@ -265,7 +255,6 @@ class ChatTurnCoordinator @Inject constructor(
                 key = key,
                 messagesFlow = MutableStateFlow(request.seedMessages),
                 loadingFlow = MutableStateFlow(request.seedLoadingStates),
-                toolProgressFlow = MutableStateFlow(emptyMap()),
                 persistingFlow = MutableStateFlow(false),
                 request = request
             ).also { created -> turns.update { current -> current + (key to created) } }
@@ -363,7 +352,6 @@ class ChatTurnCoordinator @Inject constructor(
                 turnIndex = index,
                 platformIdx = slot,
                 onLoadingComplete = { turn.markPlatformIdle(slot) },
-                onToolProgress = { turn.appendToolProgress(index, slot, it) },
                 resolveErrorMessage = ::resolveToolErrorMessage,
                 wasStoppedByUser = { turn.stopRequested },
                 onTerminalOutcome = { turn.terminalOutcome = it },

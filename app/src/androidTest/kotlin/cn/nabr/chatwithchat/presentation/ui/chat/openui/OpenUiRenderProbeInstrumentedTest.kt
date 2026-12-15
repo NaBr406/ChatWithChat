@@ -190,7 +190,6 @@ class OpenUiRenderProbeInstrumentedTest {
                             groupedMessages = groupedMessages,
                             indexStates = listOf(0),
                             loadingStates = listOf(if (streaming.value) ChatViewModel.LoadingState.Loading else ChatViewModel.LoadingState.Idle),
-                            toolProgressStates = emptyMap(),
                             enabledPlatformLookup = emptyMap(),
                             canUseChat = false,
                             isIdle = !streaming.value,

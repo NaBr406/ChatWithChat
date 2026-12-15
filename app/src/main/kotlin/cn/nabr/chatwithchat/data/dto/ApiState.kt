@@ -10,7 +10,7 @@ sealed class ApiState {
     data class Thinking(val thinkingChunk: String) : ApiState()
     data class Success(val textChunk: String) : ApiState()
     data class StreamCheckpoint(val requestId: String) : ApiState()
-    data class StreamRollback(val requestId: String) : ApiState()
+    data class StreamRollback(val requestId: String, val contentOnly: Boolean = false) : ApiState()
     data class StreamCheckpointReleased(val requestId: String) : ApiState()
     data class SourcesUpdated(val sources: List<MessageSourceMetadata>) : ApiState()
     data class StickerAdded(val sticker: MessageStickerRef) : ApiState()

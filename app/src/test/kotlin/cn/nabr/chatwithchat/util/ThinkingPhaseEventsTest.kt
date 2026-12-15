@@ -117,7 +117,7 @@ class ThinkingPhaseEventsTest {
     }
 
     @Test
-    fun `tool calls without any reasoning never report thinking`() = runBlocking {
+    fun `tool calls without any reasoning start a thinking phase`() = runBlocking {
         val edges = flowOf(
             ApiState.ToolStarted("web_search", "query"),
             ApiState.ToolFinished("web_search", "query"),
@@ -125,7 +125,7 @@ class ThinkingPhaseEventsTest {
             ApiState.Done
         ).thinkingEdges()
 
-        assertEquals(emptyList<Boolean>(), edges)
+        assertEquals(listOf(true, false), edges)
     }
 
     @Test

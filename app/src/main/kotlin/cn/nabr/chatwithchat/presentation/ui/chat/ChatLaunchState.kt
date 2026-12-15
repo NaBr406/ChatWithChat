@@ -62,10 +62,12 @@ internal fun shouldShowInterruptedInitialRequest(
     assistantThoughts: String,
     hasAttachments: Boolean,
     hasStickerRefs: Boolean = false,
+    hasToolProgress: Boolean = false,
     isLoading: Boolean
 ): Boolean = initialRequestId < 0 &&
     !isLoading &&
     assistantContent.isBlank() &&
     assistantThoughts.isBlank() &&
     !hasAttachments &&
-    !hasStickerRefs
+    !hasStickerRefs &&
+    !hasToolProgress

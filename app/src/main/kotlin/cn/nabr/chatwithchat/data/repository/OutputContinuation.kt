@@ -44,7 +44,7 @@ internal suspend fun <Request, Result> FlowCollector<ApiState>.withOutputContinu
                 is ApiState.StreamCheckpoint -> checkpoints[state.requestId] = text.length to thoughts.length
                 is ApiState.StreamRollback -> checkpoints[state.requestId]?.let { (textLength, thoughtLength) ->
                     text.setLength(textLength)
-                    thoughts.setLength(thoughtLength)
+                    if (!state.contentOnly) thoughts.setLength(thoughtLength)
                 }
                 is ApiState.StreamCheckpointReleased -> checkpoints.remove(state.requestId)
                 else -> {}

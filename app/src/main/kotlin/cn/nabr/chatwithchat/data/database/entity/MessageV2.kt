@@ -60,7 +60,10 @@ data class MessageV2(
     val platformType: String?,
 
     @ColumnInfo(name = "created_at")
-    val createdAt: Long = System.currentTimeMillis() / 1000
+    val createdAt: Long = System.currentTimeMillis() / 1000,
+
+    @ColumnInfo(name = "tool_progress", defaultValue = "'[]'")
+    val toolProgress: List<ToolProgressState> = emptyList()
 )
 
 @Serializable
@@ -78,7 +81,8 @@ data class AssistantRevision(
     val thoughts: String = "",
     val createdAt: Long,
     val tokenUsage: TokenUsageRecord? = null,
-    val stickerRefs: List<MessageStickerRef> = emptyList()
+    val stickerRefs: List<MessageStickerRef> = emptyList(),
+    val toolProgress: List<ToolProgressState> = emptyList()
 )
 
 @Serializable
@@ -118,6 +122,11 @@ fun MessageV2.effectiveThoughts(): String = revisions
     ?.thoughts
     ?: thoughts
 
+fun MessageV2.effectiveToolProgress(): List<ToolProgressState> = revisions
+    .getOrNull(activeRevisionIndex)
+    ?.toolProgress
+    ?: toolProgress
+
 fun MessageV2.effectiveStickerRefs(): List<MessageStickerRef> = revisions
     .getOrNull(activeRevisionIndex)
     ?.stickerRefs
@@ -130,7 +139,8 @@ fun MessageV2.effectiveTokenUsage(): TokenUsageRecord? = revisions
 
 fun MessageV2.isEffectivelyBlank(): Boolean = effectiveContent().isBlank() &&
     attachments.isEmpty() &&
-    effectiveStickerRefs().isEmpty()
+    effectiveStickerRefs().isEmpty() &&
+    effectiveToolProgress().isEmpty()
 
 fun MessageV2.resetActiveRevision(): MessageV2 = copy(activeRevisionIndex = ACTIVE_REVISION_LATEST)
 
@@ -140,13 +150,14 @@ fun MessageV2.selectRevision(index: Int): MessageV2 = copy(
 
 fun MessageV2.snapshotLatestAssistantRevision(timestamp: Long = System.currentTimeMillis() / 1000): AssistantRevision? {
     if (platformType == null) return null
-    if (content.isBlank() && thoughts.isBlank() && stickerRefs.isEmpty()) return null
+    if (content.isBlank() && thoughts.isBlank() && stickerRefs.isEmpty() && toolProgress.isEmpty()) return null
 
     return AssistantRevision(
         content = content,
         thoughts = thoughts,
         createdAt = timestamp,
         tokenUsage = tokenUsage,
-        stickerRefs = stickerRefs
+        stickerRefs = stickerRefs,
+        toolProgress = toolProgress
     )
 }

@@ -108,6 +108,7 @@ import cn.nabr.chatwithchat.data.database.entity.effectiveContent
 import cn.nabr.chatwithchat.data.database.entity.effectiveStickerRefs
 import cn.nabr.chatwithchat.data.database.entity.effectiveThoughts
 import cn.nabr.chatwithchat.data.database.entity.effectiveTokenUsage
+import cn.nabr.chatwithchat.data.database.entity.effectiveToolProgress
 import cn.nabr.chatwithchat.data.model.ReasoningMode
 import cn.nabr.chatwithchat.data.richcontent.AssistantContentProjection
 import cn.nabr.chatwithchat.data.richcontent.interaction.RichInteractionEvent
@@ -158,7 +159,6 @@ fun ChatScreen(
     }
     val pendingSelectedAttachmentBatches by chatViewModel.pendingSelectedAttachmentBatches.collectAsStateWithLifecycle()
     val pendingMessageEditAttachmentBatches by chatViewModel.pendingMessageEditAttachmentBatches.collectAsStateWithLifecycle()
-    val toolProgressStates by chatViewModel.toolProgressStates.collectAsStateWithLifecycle()
     val thinkingSlots by chatViewModel.thinkingSlots.collectAsStateWithLifecycle()
     val pendingToolApproval by chatViewModel.pendingToolApproval.collectAsStateWithLifecycle()
     val pendingUserQuestion by chatViewModel.pendingUserQuestion.collectAsStateWithLifecycle()
@@ -218,7 +218,6 @@ fun ChatScreen(
             groupedMessages = groupedMessages,
             indexStates = indexStates,
             loadingStates = loadingStates,
-            toolProgressStates = toolProgressStates,
             thinkingSlots = thinkingSlots,
             enabledPlatformLookup = enabledPlatformLookup,
             canUseChat = canUseChat,
@@ -385,7 +384,6 @@ internal fun ChatContent(
     groupedMessages: ChatViewModel.GroupedMessages,
     indexStates: List<Int>,
     loadingStates: List<ChatViewModel.LoadingState>,
-    toolProgressStates: Map<String, List<ChatViewModel.ToolProgressState>>,
     thinkingSlots: Set<String> = emptySet(),
     enabledPlatformLookup: Map<String, PlatformV2>,
     canUseChat: Boolean,
@@ -815,7 +813,6 @@ internal fun ChatContent(
                             ),
                             platformIndexState = indexStates.getOrElse(index) { 0 },
                             loadingStates = loadingStates,
-                            toolProgressStates = toolProgressStates,
                             thinkingSlots = thinkingSlots,
                             enabledPlatformLookup = enabledPlatformLookup,
                             canUseChat = canUseChat,
@@ -982,7 +979,6 @@ private fun ChatMessagePair(
     sessionTokenUsages: List<TokenUsageRecord>,
     platformIndexState: Int,
     loadingStates: List<ChatViewModel.LoadingState>,
-    toolProgressStates: Map<String, List<ChatViewModel.ToolProgressState>>,
     thinkingSlots: Set<String>,
     enabledPlatformLookup: Map<String, PlatformV2>,
     canUseChat: Boolean,
@@ -1009,9 +1005,7 @@ private fun ChatMessagePair(
 ) {
     val selectedAssistantMessage = assistantMessages.getOrNull(platformIndexState)
     val selectedAssistantRevisionIndex = selectedAssistantMessage?.activeRevisionIndex ?: ACTIVE_REVISION_LATEST
-    // Keyed on the raw text so recompositions that do not change it (tool progress, loading flags)
-    // skip the cleanup. While streaming the raw text changes on every publish, so the cleanup itself
-    // has a fast path for text that needs no rewriting.
+    // Keep cleanup keyed on the text. Tool progress and loading updates can reuse the same result.
     val rawAssistantContent = selectedAssistantMessage?.effectiveContent().orEmpty()
     val rawAssistantThoughts = selectedAssistantMessage?.effectiveThoughts().orEmpty()
     val assistantContent = remember(rawAssistantContent) { rawAssistantContent.stripInternalStickerMarkers() }
@@ -1043,8 +1037,8 @@ private fun ChatMessagePair(
     val bubbleContentIdentity = remember(messageIndex, selectedPlatformUid, selectedAssistantRevisionIndex) {
         "$messageIndex:$selectedPlatformUid:$selectedAssistantRevisionIndex"
     }
-    val selectedToolProgressStates = toolProgressStates[ChatViewModel.toolProgressKey(messageIndex, platformIndexState)].orEmpty()
-    val isSelectedPlatformThinking = ChatViewModel.toolProgressKey(messageIndex, platformIndexState) in thinkingSlots
+    val selectedToolProgress = selectedAssistantMessage?.effectiveToolProgress().orEmpty()
+    val isSelectedPlatformThinking = ChatViewModel.assistantSlotKey(messageIndex, platformIndexState) in thinkingSlots
     val isCurrentPlatformLoading =
         loadingStates.getOrElse(platformIndexState) { ChatViewModel.LoadingState.Idle } == ChatViewModel.LoadingState.Loading
     val isInterruptedInitialRequest = shouldShowInterruptedInitialRequest(
@@ -1053,6 +1047,7 @@ private fun ChatMessagePair(
         assistantThoughts = assistantThoughts,
         hasAttachments = selectedAssistantMessage?.attachments?.isNotEmpty() == true,
         hasStickerRefs = assistantStickerRefs.isNotEmpty(),
+        hasToolProgress = selectedToolProgress.isNotEmpty(),
         isLoading = isCurrentPlatformLoading
     )
     val displayedAssistantContent = if (isInterruptedInitialRequest) {
@@ -1124,13 +1119,6 @@ private fun ChatMessagePair(
                     }
                 }
             }
-            if (selectedToolProgressStates.isNotEmpty()) {
-                ToolActivityBlock(
-                    progressStates = selectedToolProgressStates,
-                    modifier = Modifier.padding(bottom = 4.dp),
-                    onRetryAfterPermission = { onRetry(messageIndex, platformIndexState) }
-                )
-            }
             OpponentChatBubble(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1139,12 +1127,16 @@ private fun ChatMessagePair(
                 canRetry = canUseChat && isActiveMessage && !isCurrentPlatformLoading,
                 isLoading = isActiveMessage && isCurrentPlatformLoading,
                 isThinking = isActiveMessage && isCurrentPlatformLoading && isSelectedPlatformThinking,
-                showPendingIndicator = selectedToolProgressStates.none { state ->
-                    state.status == ChatViewModel.ToolProgressStatus.Running
-                },
                 isError = isInterruptedInitialRequest,
                 text = displayedAssistantContent,
                 thoughts = assistantThoughts,
+                toolProgress = selectedToolProgress,
+                isToolPermissionRetryReady = canSubmitOrEdit,
+                onRetryAfterToolPermission = if (canUseChat && isActiveMessage && selectedAssistantRevisionIndex == ACTIVE_REVISION_LATEST) {
+                    { onRetry(messageIndex, platformIndexState) }
+                } else {
+                    null
+                },
                 attachments = selectedAssistantMessage?.attachments.orEmpty().map { it.filePathForDisplay },
                 stickerRefs = assistantStickerRefs,
                 stickerAssetResolver = stickerAssetResolver,

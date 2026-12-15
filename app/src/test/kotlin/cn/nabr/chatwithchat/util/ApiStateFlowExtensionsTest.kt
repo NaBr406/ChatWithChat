@@ -6,6 +6,8 @@ import cn.nabr.chatwithchat.data.database.entity.AssistantRevision
 import cn.nabr.chatwithchat.data.database.entity.MessageSourceMetadata
 import cn.nabr.chatwithchat.data.database.entity.MessageSourceType
 import cn.nabr.chatwithchat.data.database.entity.MessageStickerRef
+import cn.nabr.chatwithchat.data.database.entity.ToolProgressState
+import cn.nabr.chatwithchat.data.database.entity.ToolProgressStatus
 import cn.nabr.chatwithchat.data.database.entity.MessageV2
 import cn.nabr.chatwithchat.data.dto.ApiState
 import cn.nabr.chatwithchat.data.tool.TOOL_ARGUMENTS_TOO_LARGE
@@ -658,37 +660,62 @@ class ApiStateFlowExtensionsTest {
     }
 
     @Test
-    fun `handleStates forwards tool progress without appending it to assistant content`() = runBlocking {
-        val messageFlow = MutableStateFlow(
-            ChatViewModel.GroupedMessages(
-                userMessages = listOf(MessageV2(content = "Hello", platformType = null)),
-                assistantMessages = listOf(
-                    listOf(MessageV2(content = "", platformType = "platform-1"))
-                )
-            )
-        )
-        val progressEvents = mutableListOf<ApiState>()
+    fun `handleStates anchors repeated tool calls between the reasoning rounds`() = runBlocking {
+        val messageFlow = singlePlatformMessageFlow()
 
         flowOf(
+            ApiState.Thinking("First round. \n"),
             ApiState.ToolStarted("web_search", "latest Android SDK"),
             ApiState.ToolFinished("web_search", "latest Android SDK"),
+            ApiState.Thinking("Second round."),
+            ApiState.ToolStarted("web_search", "latest Android SDK"),
+            ApiState.ToolFailed("web_search", "search failed"),
+            ApiState.Thinking("Third round."),
             ApiState.Success("Answer"),
             ApiState.Done
         ).handleStates(
             messageFlow = messageFlow,
             turnIndex = 0,
             platformIdx = 0,
-            onLoadingComplete = {},
-            onToolProgress = { progressEvents += it }
+            onLoadingComplete = {}
         )
 
-        assertEquals("Answer", messageFlow.value.assistantMessages[0][0].content)
+        val reply = messageFlow.value.assistantMessages[0][0]
+        assertEquals("Answer", reply.content)
+        assertEquals("First round.\n\nSecond round.\n\nThird round.", reply.thoughts)
         assertEquals(
             listOf(
-                ApiState.ToolStarted("web_search", "latest Android SDK"),
-                ApiState.ToolFinished("web_search", "latest Android SDK")
+                ToolProgressState("web_search", "latest Android SDK", ToolProgressStatus.Finished, "First round.".length),
+                ToolProgressState(
+                    "web_search", "latest Android SDK", ToolProgressStatus.Failed,
+                    "First round.\n\nSecond round.".length, message = "search failed"
+                )
             ),
-            progressEvents
+            reply.toolProgress
+        )
+    }
+
+    @Test
+    fun `rollback drops replayed tool rows and stream termination settles a running tool`() = runBlocking {
+        val messageFlow = singlePlatformMessageFlow()
+        flowOf(
+            ApiState.ToolFinished("current_datetime", ""),
+            ApiState.StreamCheckpoint("request"),
+            ApiState.Thinking("rewound reasoning"),
+            ApiState.ToolStarted("web_search", "discarded"),
+            ApiState.StreamRollback("request"),
+            ApiState.ToolStarted("web_search", "kept"),
+            ApiState.Error("Request timed out")
+        ).handleStates(messageFlow, 0, 0, onLoadingComplete = {})
+
+        val reply = messageFlow.value.assistantMessages[0][0]
+        assertEquals("", reply.thoughts)
+        assertEquals(
+            listOf(
+                ToolProgressState("current_datetime", "", ToolProgressStatus.Finished, 0),
+                ToolProgressState("web_search", "kept", ToolProgressStatus.Interrupted, 0)
+            ),
+            reply.toolProgress
         )
     }
 
