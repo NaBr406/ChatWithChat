@@ -203,7 +203,7 @@ fun ChatScreen(
         ChatContent(
             title = chatRoom.title,
             useOffscreenBackdrop = useOffscreenBackdrop,
-            taskCards = { if (chatRoom.id > 0) ConversationTaskCards(chatRoom.id) },
+            taskChatId = chatRoom.id,
             currentModelLabel = currentModelLabel,
             currentModelOptions = currentModelOptions,
             currentReasoningMode = currentReasoningMode,
@@ -370,7 +370,7 @@ fun ChatScreen(
 internal fun ChatContent(
     title: String,
     useOffscreenBackdrop: Boolean = false,
-    taskCards: @Composable () -> Unit = {},
+    taskChatId: Int = 0,
     currentModelLabel: String,
     currentModelOptions: List<ModelSelectionOption>,
     currentReasoningMode: ReasoningMode,
@@ -835,10 +835,7 @@ internal fun ChatContent(
                     }
 
                     item(key = CHAT_BOTTOM_KEY) {
-                        Column {
-                            taskCards()
-                            Spacer(modifier = Modifier.height(1.dp))
-                        }
+                        Spacer(modifier = Modifier.height(1.dp))
                     }
                 }
 
@@ -916,25 +913,28 @@ internal fun ChatContent(
                         onRemove = onSessionTextSkillRemoved
                     )
                 }
-                ChatComposer(
-                    backdrop = composerBackdrop,
-                    inputState = inputState,
-                    chatEnabled = canUseChat,
-                    sendButtonEnabled = canSubmitOrEdit,
-                    isGenerating = !isIdle,
-                    onStopButtonClick = onStopButtonClick,
-                    isAttachmentImportInProgress = isAttachmentImportInProgress,
-                    selectedAttachments = selectedAttachments,
-                    selectedTextSkills = selectedTextSkills,
-                    availableTextSkills = availableTextSkills,
-                    onFilesSelected = onFilesSelected,
-                    onFileRemoved = onFileRemoved,
-                    onTextSkillsSelected = onTextSkillsSelected,
-                    onTextSkillRemoved = onTextSkillRemoved
-                ) {
-                    requestFollowLatest()
-                    onSendButtonClick()
-                    focusManager.clearFocus()
+                WithConversationTaskHeader(taskChatId) { taskHeader ->
+                    ChatComposer(
+                        backdrop = composerBackdrop,
+                        inputState = inputState,
+                        chatEnabled = canUseChat,
+                        sendButtonEnabled = canSubmitOrEdit,
+                        isGenerating = !isIdle,
+                        onStopButtonClick = onStopButtonClick,
+                        isAttachmentImportInProgress = isAttachmentImportInProgress,
+                        selectedAttachments = selectedAttachments,
+                        selectedTextSkills = selectedTextSkills,
+                        availableTextSkills = availableTextSkills,
+                        onFilesSelected = onFilesSelected,
+                        onFileRemoved = onFileRemoved,
+                        onTextSkillsSelected = onTextSkillsSelected,
+                        onTextSkillRemoved = onTextSkillRemoved,
+                        taskHeader = taskHeader
+                    ) {
+                        requestFollowLatest()
+                        onSendButtonClick()
+                        focusManager.clearFocus()
+                    }
                 }
             }
         }

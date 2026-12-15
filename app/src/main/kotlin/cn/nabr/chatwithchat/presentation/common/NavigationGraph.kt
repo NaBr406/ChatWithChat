@@ -42,6 +42,7 @@ import cn.nabr.chatwithchat.presentation.ui.setting.LicenseScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.ModelManagementScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.PlatformHeadersScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.PlatformSettingScreen
+import cn.nabr.chatwithchat.presentation.ui.setting.ScheduledTasksScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.SettingScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.SettingViewModelV2
 import cn.nabr.chatwithchat.presentation.ui.setting.McpServersScreen
@@ -453,8 +454,9 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
             StickerLibraryScreen(onNavigationClick = { navController.navigateUp() })
         }
         composable(Route.SCHEDULED_TASKS) {
-            cn.nabr.chatwithchat.presentation.ui.chat.ScheduledTasksScreen(
+            ScheduledTasksScreen(
                 onBack = { navController.navigateUp() },
+                openNewChat = { navController.navigateToChatRoom(chatRoomId = 0, enabledPlatforms = emptyList()) },
                 openChat = { navController.navigateToChatRoom(it, emptyList()) }
             )
         }

@@ -16,14 +16,16 @@ class ChatTasksViewModel @Inject constructor(private val store: ChatTaskStore) :
     fun observe(chatId: Int?) = store.observe(chatId)
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
+
     fun clearError() {
         _error.value = null
     }
 
-    fun edit(task: ChatScheduledTask, prompt: String, schedule: String, onSaved: () -> Unit) = launchEdit {
+    fun edit(task: ChatScheduledTask, prompt: String, schedule: String, title: String = task.title, onSaved: () -> Unit) = launchEdit {
         store.update(
             requireNotNull(task.chatId),
             task.taskId,
+            title = title.takeIf { it != task.title },
             prompt = prompt.takeIf { it != task.prompt },
             schedule = schedule.takeIf { it != task.schedule }
         )

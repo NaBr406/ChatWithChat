@@ -6,9 +6,12 @@ import java.time.LocalTime
 import java.time.ZoneId
 
 /** Persist a wall-clock rule and its zone separately, so travel does not move an existing task. */
-internal fun nextChatTaskRun(schedule: String, zone: ZoneId, now: Long, anchor: Long = now): Long? {
+internal fun nextChatTaskRun(schedule: String, zone: ZoneId, now: Long, anchor: Long = now): Long? =
+    ScheduleCalculator.nextRunAt(parseChatTaskSchedule(schedule, zone, anchor), now, zone)
+
+internal fun parseChatTaskSchedule(schedule: String, zone: ZoneId, anchor: Long = 0): ScheduleSpec {
     val parts = schedule.trim().split(Regex("\\s+"))
-    val spec = when (parts.first()) {
+    return when (parts.first()) {
         "once" -> {
             require(parts.size == 2)
             ScheduleSpec.OneShotAt(LocalDateTime.parse(parts[1]).atZone(zone).toEpochSecond())
@@ -32,5 +35,4 @@ internal fun nextChatTaskRun(schedule: String, zone: ZoneId, now: Long, anchor: 
         }
         else -> throw IllegalArgumentException("未知时间规则")
     }
-    return ScheduleCalculator.nextRunAt(spec, now, zone)
 }
