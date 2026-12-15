@@ -120,8 +120,11 @@ private fun stableGraphemeEnd(text: String, appendedAt: Int): Int {
 internal class StreamingRevealSession {
     private data class Leaf(val text: String, val ranges: List<StreamingRevealRange>, val sourceEnd: Int)
 
+    private data class CompletedAppend(val start: Int, val receivedAt: Long)
+
     private var source: String? = null
     private var initialLength = 0
+    private var completedAppend: CompletedAppend? = null
     private val leaves = mutableMapOf<Any, Leaf>()
     private val rate = StreamingRevealRate()
     var appendStart: Int = 0
@@ -135,11 +138,14 @@ internal class StreamingRevealSession {
             leaves.clear()
             initialLength = text.length
             appendStart = text.length
+            completedAppend = null
             rate.reset(now)
         } else if (text != previous) {
             appendStart = previous.length
-            if (streaming) rate.append(text, previous.length, now)
+            if (streaming || isStreaming) rate.append(text, appendStart, now)
+            completedAppend = if (isStreaming && !streaming) CompletedAppend(appendStart, now) else null
         }
+        if (streaming) completedAppend = null
         source = text
         isStreaming = streaming
     }
@@ -147,9 +153,11 @@ internal class StreamingRevealSession {
     fun observe(key: Any, text: String, sourceStart: Int, now: Long, newLeafBaseline: Int? = null, windowPrefixLength: Int = 0): List<StreamingRevealRange> {
         val previous = leaves[key]
         val ranges = previous?.ranges.orEmpty().filter { now - it.startedAt < it.profile.durationMillis }
+        val finalAppend = completedAppend?.takeIf { now - it.receivedAt < STREAMING_REVEAL_DURATION_MILLIS }
+        val canReveal = isStreaming || finalAppend != null
         val nextRanges = when {
             previous == null -> {
-                val baseline = newLeafBaseline ?: initialLength
+                val baseline = maxOf(newLeafBaseline ?: initialLength, finalAppend?.start ?: 0)
                 val raw = source.orEmpty()
                 val start = when {
                     sourceStart >= baseline -> windowPrefixLength
@@ -158,20 +166,20 @@ internal class StreamingRevealSession {
                     sourceStart >= 0 && raw.startsWith(text.drop(windowPrefixLength), sourceStart) -> streamingRevealStart(text, (baseline - sourceStart + windowPrefixLength).coerceAtMost(text.length))
                     else -> text.length
                 }
-                if (isStreaming && start < text.length) listOf(StreamingRevealRange(start, text.length, now, rate.profile)) else emptyList()
+                if (canReveal && start < text.length) listOf(StreamingRevealRange(start, text.length, now, rate.profile)) else emptyList()
             }
             text == previous.text && (windowPrefixLength == 0 || sourceStart + text.length - windowPrefixLength == previous.sourceEnd) -> ranges
             // A semantic rewrite (for example closing Markdown syntax) establishes a fresh baseline.
             // Never replay old characters just because their formatting changed.
             !text.startsWith(previous.text) || (windowPrefixLength > 0 && text == previous.text) -> {
-                if (isStreaming && windowPrefixLength > 0 && source.orEmpty().startsWith(text.drop(windowPrefixLength), sourceStart)) {
+                if (canReveal && windowPrefixLength > 0 && source.orEmpty().startsWith(text.drop(windowPrefixLength), sourceStart)) {
                     val start = streamingRevealStart(text, (previous.sourceEnd - sourceStart + windowPrefixLength).coerceIn(windowPrefixLength, text.length))
                     if (start < text.length) listOf(StreamingRevealRange(start, text.length, now, rate.profile)) else emptyList()
                 } else {
                     emptyList()
                 }
             }
-            isStreaming -> {
+            canReveal -> {
                 val start = streamingRevealStart(text, previous.text.length)
                 val stableEnd = stableGraphemeEnd(text, previous.text.length)
                 ranges.mapNotNull { range ->

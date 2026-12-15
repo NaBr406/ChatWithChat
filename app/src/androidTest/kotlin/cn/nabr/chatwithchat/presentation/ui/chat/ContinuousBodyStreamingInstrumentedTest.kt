@@ -11,9 +11,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -110,6 +112,7 @@ class ContinuousBodyStreamingInstrumentedTest {
 
     @Test
     fun opponentBubble_thinkingThenContinuousBody_rendersBeforeStreamFinishes() {
+        composeRule.mainClock.autoAdvance = false
         assertRendersDuringContinuousStream(captureStreamingScreenshot = true) { body, thoughts, streaming ->
             OpponentChatBubble(
                 canRetry = false,
@@ -121,6 +124,51 @@ class ContinuousBodyStreamingInstrumentedTest {
             )
         }
         composeRule.onNodeWithTag(THINKING_HEADER_TEST_TAG).assertExists()
+    }
+
+    @Test
+    fun opponentBubble_largeFinalChunk_rendersIntermediateTextAndAcceptsALateUpdate() {
+        composeRule.mainClock.autoAdvance = false
+        val body = mutableStateOf(BODY_PREFIX + "starts here.")
+        val streaming = mutableStateOf(true)
+        val initial = body.value
+        val final = initial + " " + "new words ".repeat(100) + FINAL_MARKER
+        composeRule.setContent {
+            ChatWithChatTheme {
+                OpponentChatBubble(
+                    canRetry = false,
+                    canShowActions = false,
+                    isLoading = streaming.value,
+                    text = body.value,
+                    contentIdentity = "fast-completing-answer"
+                )
+            }
+        }
+
+        fun displayedBody(): String =
+            composeRule.onAllNodes(hasText(BODY_PREFIX, substring = true))
+                .fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)
+                ?.firstOrNull()?.text.orEmpty()
+
+        fun awaitBody(matches: (String) -> Boolean) {
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.mainClock.advanceTimeByFrame()
+                matches(displayedBody())
+            }
+        }
+
+        awaitBody { it == initial }
+        composeRule.runOnIdle {
+            body.value = final
+            streaming.value = false
+        }
+        awaitBody { it.startsWith(initial) && it.length in (initial.length + 1) until final.length }
+        awaitBody { it == final }
+
+        val updated = "$final late update"
+        composeRule.runOnIdle { body.value = updated }
+        awaitBody { it.startsWith(final) && it.length in (final.length + 1) until updated.length }
+        awaitBody { it == updated }
     }
 
     private fun assertRendersDuringContinuousStream(
@@ -179,6 +227,7 @@ class ContinuousBodyStreamingInstrumentedTest {
             repeat(3) {
                 var renderedText = ""
                 composeRule.waitUntil(timeoutMillis = 5_000) {
+                    if (!composeRule.mainClock.autoAdvance) composeRule.mainClock.advanceTimeByFrame()
                     // Standard semantics queries wait for global idle, which a continuous
                     // producer need never reach. Inspect the real, laid-out tree on Main instead.
                     instrumentation.runOnMainSync {
@@ -227,6 +276,7 @@ class ContinuousBodyStreamingInstrumentedTest {
                 scope.cancel()
             }
         }
+        composeRule.mainClock.autoAdvance = true
         composeRule.onNodeWithText(FINAL_MARKER, substring = true).assertIsDisplayed()
     }
 

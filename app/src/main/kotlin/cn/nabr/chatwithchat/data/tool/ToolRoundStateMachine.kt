@@ -152,14 +152,12 @@ internal class ToolRoundStateMachine(
         StickerDone,
         FinalOnly
     }
-
-    private companion object {
-        private val STICKER_TOOL_NAMES = setOf(
-            ToolDefinition.SearchStickers.name,
-            ToolDefinition.SendSticker.name
-        )
-    }
 }
+
+internal val STICKER_TOOL_NAMES = setOf(
+    ToolDefinition.SearchStickers.name,
+    ToolDefinition.SendSticker.name
+)
 
 internal fun ToolResult.hasStickerCandidates(): Boolean {
     metadata["candidate_count"]?.toIntOrNull()?.let { count -> return count > 0 }

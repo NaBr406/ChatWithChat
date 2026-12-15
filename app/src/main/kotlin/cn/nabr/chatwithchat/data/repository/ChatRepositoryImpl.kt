@@ -136,6 +136,7 @@ import cn.nabr.chatwithchat.data.token.TokenUsageRecord
 import cn.nabr.chatwithchat.data.tool.ChatTaskAction
 import cn.nabr.chatwithchat.data.tool.JsonFinalAnswerStreamDecoder
 import cn.nabr.chatwithchat.data.tool.JsonToolModelOutput
+import cn.nabr.chatwithchat.data.tool.STICKER_TOOL_NAMES
 import cn.nabr.chatwithchat.data.tool.ToolAdvertisementSizer
 import cn.nabr.chatwithchat.data.tool.ToolArgumentStreamLimiter
 import cn.nabr.chatwithchat.data.tool.ToolCall
@@ -877,6 +878,28 @@ class ChatRepositoryImpl @Inject constructor(
         decisionUsage: TokenUsageRecord?
     ) = emitToolAggregatedProviderStates(states, listOfNotNull(decisionUsage))
 
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<ApiState>.checkpointStickerDraft(
+        definitions: List<ToolDefinition>
+    ): String? {
+        if (definitions.none { it.name in STICKER_TOOL_NAMES }) return null
+        val requestId = UUID.randomUUID().toString()
+        emit(ApiState.StreamCheckpoint(requestId))
+        return requestId
+    }
+
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<ApiState>.finishStickerDraft(
+        requestId: String?,
+        calls: List<ToolCall>
+    ) {
+        if (requestId == null) return
+        // Sticker rounds can emit draft prose before choosing a sticker. The next model round
+        // writes the reply. Progress text in rounds that call other tools stays in the message.
+        if (calls.isNotEmpty() && calls.all { it.name in STICKER_TOOL_NAMES }) {
+            emit(ApiState.StreamRollback(requestId, contentOnly = true))
+        }
+        emit(ApiState.StreamCheckpointReleased(requestId))
+    }
+
     private suspend fun kotlinx.coroutines.flow.FlowCollector<ApiState>.emitPresentationArtifacts(
         results: List<ToolResult>
     ) {
@@ -1195,6 +1218,7 @@ class ChatRepositoryImpl @Inject constructor(
             // Nothing left to offer: the sticker phase ended, or the budget is spent. Either way, fall
             // through to the final-answer request rather than sending an empty tools array.
             if (roundState.isFinalOnly || roundState.definitions.isEmpty()) break
+            val draftCheckpoint = checkpointStickerDraft(roundState.definitions)
             val round = collectOpenAIResponsesNativeRound(
                 request = prepared.forPolicy(roundState.reasoningPolicy).toRequest(
                     continuationItems = continuationItems,
@@ -1221,6 +1245,7 @@ class ChatRepositoryImpl @Inject constructor(
             round.usage?.let { toolUsageRecords += it }
             hasToolInteraction = hasToolInteraction || openAIResponsesToolAdapter.hasToolCallIntent(round.events)
             if (round.errorMessage != null) {
+                finishStickerDraft(draftCheckpoint, emptyList())
                 nativeExchange.abandon()
                 if (platform.toolCallStrategy == ToolCallStrategy.AUTO &&
                     !hasToolInteraction &&
@@ -1251,6 +1276,7 @@ class ChatRepositoryImpl @Inject constructor(
             val calls = toolLoopOrchestrator.boundToolCalls(
                 openAIResponsesToolAdapter.toolCallsFromEvents(round.events, config)
             )
+            finishStickerDraft(draftCheckpoint, calls)
             droppedToolCallInstruction = nativeDroppedToolCallInstruction(
                 executedCallCount = calls.size,
                 droppedCallCount = round.droppedToolCallCount
@@ -1640,6 +1666,7 @@ class ChatRepositoryImpl @Inject constructor(
             // Nothing left to offer: the sticker phase ended, or the budget is spent. Either way, fall
             // through to the final-answer request rather than sending an empty tools array.
             if (roundState.isFinalOnly || roundState.definitions.isEmpty()) break
+            val draftCheckpoint = checkpointStickerDraft(roundState.definitions)
             val round = collectOpenAIChatCompletionsNativeRound(
                 request = prepared.forPolicy(roundState.reasoningPolicy).toRequest(
                     continuationMessages = continuationMessages,
@@ -1662,6 +1689,7 @@ class ChatRepositoryImpl @Inject constructor(
             round.usage?.let { toolUsageRecords += it }
             hasToolInteraction = hasToolInteraction || openAIChatCompletionsToolAdapter.hasToolCallIntent(round.chunks)
             if (round.errorMessage != null) {
+                finishStickerDraft(draftCheckpoint, emptyList())
                 if (platform.toolCallStrategy == ToolCallStrategy.AUTO &&
                     !hasToolInteraction &&
                     !round.networkFailure &&
@@ -1691,6 +1719,7 @@ class ChatRepositoryImpl @Inject constructor(
             val calls = toolLoopOrchestrator.boundToolCalls(
                 openAIChatCompletionsToolAdapter.toolCallsFromChunks(round.chunks, config)
             )
+            finishStickerDraft(draftCheckpoint, calls)
             droppedToolCallInstruction = nativeDroppedToolCallInstruction(
                 executedCallCount = calls.size,
                 droppedCallCount = round.droppedToolCallCount
@@ -2101,6 +2130,7 @@ class ChatRepositoryImpl @Inject constructor(
             // Nothing left to offer: the sticker phase ended, or the budget is spent. Either way, fall
             // through to the final-answer request rather than sending an empty tools array.
             if (roundState.isFinalOnly || roundState.definitions.isEmpty()) break
+            val draftCheckpoint = checkpointStickerDraft(roundState.definitions)
             val round = collectAnthropicNativeRound(
                 request = prepared.forPolicy(roundState.reasoningPolicy).toRequest(
                     continuationMessages = continuationMessages,
@@ -2123,6 +2153,7 @@ class ChatRepositoryImpl @Inject constructor(
             round.usage?.let { toolUsageRecords += it }
             hasToolInteraction = hasToolInteraction || anthropicNativeToolAdapter.hasToolCallIntent(round.chunks)
             if (round.errorMessage != null) {
+                finishStickerDraft(draftCheckpoint, emptyList())
                 if (platform.toolCallStrategy == ToolCallStrategy.AUTO &&
                     !hasToolInteraction &&
                     !round.networkFailure &&
@@ -2152,6 +2183,7 @@ class ChatRepositoryImpl @Inject constructor(
             val calls = toolLoopOrchestrator.boundToolCalls(
                 anthropicNativeToolAdapter.toolCallsFromChunks(round.chunks, config)
             )
+            finishStickerDraft(draftCheckpoint, calls)
             droppedToolCallInstruction = nativeDroppedToolCallInstruction(
                 executedCallCount = calls.size,
                 droppedCallCount = round.droppedToolCallCount
@@ -2507,6 +2539,7 @@ class ChatRepositoryImpl @Inject constructor(
             // Nothing left to offer: the sticker phase ended, or the budget is spent. Either way, fall
             // through to the final-answer request rather than sending an empty tools array.
             if (roundState.isFinalOnly || roundState.definitions.isEmpty()) break
+            val draftCheckpoint = checkpointStickerDraft(roundState.definitions)
             val round = collectGoogleNativeRound(
                 request = prepared.forPolicy(roundState.reasoningPolicy).toRequest(
                     continuationContents = continuationContents,
@@ -2530,6 +2563,7 @@ class ChatRepositoryImpl @Inject constructor(
             round.usage?.let { toolUsageRecords += it }
             hasToolInteraction = hasToolInteraction || googleNativeToolAdapter.hasToolCallIntent(round.responses)
             if (round.errorMessage != null) {
+                finishStickerDraft(draftCheckpoint, emptyList())
                 if (platform.toolCallStrategy == ToolCallStrategy.AUTO &&
                     !hasToolInteraction &&
                     !round.networkFailure &&
@@ -2559,6 +2593,7 @@ class ChatRepositoryImpl @Inject constructor(
             val calls = toolLoopOrchestrator.boundToolCalls(
                 googleNativeToolAdapter.toolCallsFromResponses(round.responses, config)
             )
+            finishStickerDraft(draftCheckpoint, calls)
             droppedToolCallInstruction = nativeDroppedToolCallInstruction(
                 executedCallCount = calls.size,
                 droppedCallCount = round.droppedToolCallCount

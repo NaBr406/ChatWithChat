@@ -129,6 +129,8 @@ import cn.nabr.chatwithchat.data.websearch.WebSearchBackend
 import cn.nabr.chatwithchat.data.websearch.WebSearchMode
 import cn.nabr.chatwithchat.data.websearch.WebSearchRepository
 import cn.nabr.chatwithchat.data.websearch.WebSearchResult
+import cn.nabr.chatwithchat.presentation.ui.chat.ChatViewModel
+import cn.nabr.chatwithchat.util.handleStates
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -138,6 +140,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
@@ -2619,7 +2622,7 @@ class ChatRepositoryImplTest {
                 ),
                 // The round that used to be impossible: the sticker is sent, but the request the user
                 // actually made has not been served yet.
-                chatToolCallFlow("d1", pendingWorkTool.name, "{}"),
+                chatToolCallFlow("d1", pendingWorkTool.name, "{}", content = "我去查一下。"),
                 chatCompletionFlow("最终回答")
             )
         )
@@ -2676,21 +2679,28 @@ class ChatRepositoryImplTest {
         assertEquals(ChatCompletionToolChoice.Auto, roundAfterSend.toolChoice)
 
         assertTrue(states.filterIsInstance<ApiState.Error>().isEmpty())
-        val visible = states.filterIsInstance<ApiState.Success>().joinToString(separator = "") { it.textChunk }
-        assertTrue(visible.contains("最终回答"))
+        assertEquals("我去查一下。最终回答", states.visibleBodyAfterStreamControls())
     }
 
     @Test
-    fun `a sticker-only turn still keeps the sticker exchange out of the final request`() = runBlocking {
+    fun `a sticker-only turn keeps one reply and omits the search from the final request`() = runBlocking {
+        val stickerRepository = BaselineStickerRepository()
         val openAIAPI = RecordingOpenAIAPI(
             chatCompletionResponses = mutableListOf(
-                chatToolCallFlow("s1", ToolDefinition.SearchStickers.name, "{\"query\":\"surprised\"}"),
+                chatToolCallFlow(
+                    "s1",
+                    ToolDefinition.SearchStickers.name,
+                    "{\"query\":\"cat\"}",
+                    reasoningContent = "A playful reply could use a sticker.",
+                    content = "哈哈，这个名字我收下了。"
+                ),
                 chatToolCallFlow(
                     "s2",
                     ToolDefinition.SendSticker.name,
-                    "{\"sticker_id\":\"builtin.reactions.surprised_cat\"}"
+                    "{\"sticker_id\":\"$BASELINE_STICKER_ID\"}",
+                    content = "让我挑一张。"
                 ),
-                chatCompletionFlow("嗯")
+                chatCompletionFlow("哈哈，那我就应下了。")
             )
         )
         val repository = createRepository(
@@ -2703,30 +2713,35 @@ class ChatRepositoryImplTest {
                 ToolExecutor(
                     ToolRegistry(
                         listOf(
-                            noOpToolProvider(
-                                definition = ToolDefinition.SearchStickers,
-                                content = "sticker_id=builtin.reactions.surprised_cat",
-                                metadata = mapOf("candidate_count" to "1")
-                            ),
-                            noOpToolProvider(
-                                definition = ToolDefinition.SendSticker,
-                                content = "Sticker queued for local rendering."
-                            )
+                            SearchStickersToolProvider(stickerRepository),
+                            SendStickerToolProvider(stickerRepository)
                         )
                     )
                 )
             )
         )
 
-        val states = repository.completeChat(
-            userMessages = listOf(MessageV2(content = "哈哈", platformType = null)),
+        val userMessages = listOf(MessageV2(content = "叫你啊", platformType = null))
+        val messages = MutableStateFlow(
+            ChatViewModel.GroupedMessages(
+                userMessages = userMessages,
+                assistantMessages = listOf(listOf(MessageV2(content = "", platformType = "DeepSeek")))
+            )
+        )
+        repository.completeChat(
+            userMessages = userMessages,
             assistantMessages = emptyList(),
             platform = customPlatform().copy(
                 apiUrl = "https://api.deepseek.com/v1",
                 toolCallStrategy = ToolCallStrategy.AUTO,
-                model = "deepseek-v4-pro"
+                model = "deepseek-v4-flash"
             )
-        ).toList()
+        ).handleStates(messages, 0, 0, onLoadingComplete = {})
+
+        val reply = messages.value.assistantMessages.single().single()
+        assertEquals("哈哈，那我就应下了。", reply.content)
+        assertEquals("A playful reply could use a sticker.", reply.thoughts)
+        assertEquals(BASELINE_STICKER_ID, reply.stickerRefs.single().stickerId)
 
         // Nothing but stickers ran, so the loop still falls through to the final answer after the send and the
         // search exchange is still dropped from what that request carries.
@@ -2736,7 +2751,6 @@ class ChatRepositoryImplTest {
             .flatMap { message -> message.toolCalls.orEmpty() }
             .map { call -> call.function.name }
         assertEquals(listOf(ToolDefinition.SendSticker.name), carriedToolCallNames)
-        assertTrue(states.filterIsInstance<ApiState.Error>().isEmpty())
     }
 
     @Test
@@ -6532,13 +6546,15 @@ class ChatRepositoryImplTest {
         name: String,
         arguments: String,
         usage: ProviderUsage? = null,
-        reasoningContent: String? = null
+        reasoningContent: String? = null,
+        content: String? = null
     ): Flow<ChatCompletionChunk> = flowOf(
         ChatCompletionChunk(
             choices = listOf(
                 Choice(
                     index = 0,
                     delta = Delta(
+                        content = content,
                         reasoningContent = reasoningContent,
                         toolCalls = listOf(
                             ChatCompletionToolCallDelta(

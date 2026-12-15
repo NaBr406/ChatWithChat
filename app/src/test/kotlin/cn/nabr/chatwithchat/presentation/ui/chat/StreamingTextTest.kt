@@ -108,7 +108,32 @@ class StreamingTextTest {
         var shown = 0
         val drainedAt = releases.indexOfFirst { release -> shown += release; shown == 2_000 }
 
-        assertTrue("drained at frame $drainedAt", drainedAt in 30..300)
+        assertTrue("drained at frame $drainedAt", drainedAt in 40..70)
+    }
+
+    @Test
+    fun pacer_fastStreamFinishingWithAShortTail_spreadsItAcrossFrames() {
+        val pacer = StreamingTextPacer()
+        var target = 0
+        var visible = 0
+        repeat(120) { frame ->
+            if (frame % 3 == 0) target += 250
+            visible += pacer.advance(16f, target, target - visible, isStreaming = true)
+        }
+        assertTrue("Visible $visible of $target while streaming", visible >= target * 9 / 10)
+        repeat(120) {
+            visible += pacer.advance(16f, target, target - visible, isStreaming = true)
+        }
+        assertEquals(target, visible)
+
+        target += 24
+        val releases = List(21) {
+            pacer.advance(16f, target, target - visible, isStreaming = false)
+                .also { visible += it }
+        }
+        assertTrue(releases.first() in 1..4)
+        assertTrue(releases.count { it > 0 } >= 7)
+        assertEquals(target, visible)
     }
 
     @Test

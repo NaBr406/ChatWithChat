@@ -65,6 +65,20 @@ class StreamingTextRevealTest {
     }
 
     @Test
+    fun completionWithAnAppend_animatesOnlyTheFinalSuffix() {
+        val session = StreamingRevealSession()
+        session.updateSource("old text", true, now = 0)
+        session.observe("existing", "old text", 0, 0)
+        session.updateSource("old text and tail", false, now = 50)
+        session.updateSource("old text and tail", false, now = 85)
+
+        assertEquals(8, session.observe("existing", "old text and tail", 0, 85).single().start)
+        assertEquals(8, session.observe("new", "old text and tail", 0, 85).single().start)
+        assertTrue(session.observe("old", "old text", 0, 85).isEmpty())
+        assertTrue(session.observe("late", "old text and tail", 0, 300).isEmpty())
+    }
+
+    @Test
     fun extendingAnimatedGrapheme_keepsWholeExtendedClusterClear() {
         listOf("👩" to "👩‍💻", "e" to "e\u0301", "\uD83D" to "😀").forEach { (initial, extended) ->
             val session = StreamingRevealSession()

@@ -2,13 +2,16 @@ package cn.nabr.chatwithchat.presentation.ui.chat
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlin.math.exp
 
@@ -109,58 +112,65 @@ internal fun rememberSmoothedStreamingText(
  * no fade or scroll smoothing can hide. The pacer releases characters at the measured arrival rate,
  * keeps roughly [bufferMillis] of text in reserve to absorb the gaps between bursts, works a larger
  * backlog off over [catchUpMillis], and low-passes its own speed over [speedTimeConstantMillis] so a
- * burst landing does not visibly change the pace. No character waits much longer than
- * [maxLatencyMillis]. After the stream ends the rest drains within about [drainMillis].
+ * burst landing does not visibly change the pace. A growing backlog sets a floor on that speed.
+ * After the stream ends, spread the remaining text across a short, fixed window.
  */
 internal class StreamingTextPacer(
-    private val bufferMillis: Float = 220f,
-    private val catchUpMillis: Float = 900f,
-    private val speedTimeConstantMillis: Float = 250f,
-    private val maxLatencyMillis: Float = 700f,
-    private val drainMillis: Float = 400f,
+    private val bufferMillis: Float = 160f,
+    private val catchUpMillis: Float = 500f,
+    private val speedTimeConstantMillis: Float = 180f,
+    private val maxLatencyMillis: Float = 500f,
     private val rateTimeConstantMillis: Float = 1_200f,
-    private val minCharsPerMillis: Float = 0.02f,
-    private val minDrainCharsPerMillis: Float = 0.25f
+    private val minCharsPerMillis: Float = 0.02f
 ) {
     private var observedTotal = -1
     private var arrivedSinceStart = 0
     private var millisSinceStart = 0f
     private var arrivalCharsPerMillis = 0f
     private var releaseCharsPerMillis = 0f
+    private var drainCharsPerMillis = 0f
     private var credit = 0f
 
     /** Returns how many characters to reveal in a frame lasting [frameMillis]. */
     fun advance(frameMillis: Float, targetTotal: Int, backlog: Int, isStreaming: Boolean): Int {
-        val dt = frameMillis.coerceIn(1f, 64f)
-        if (observedTotal < 0 || targetTotal < observedTotal) observedTotal = targetTotal
-        val arrived = targetTotal - observedTotal
+        val elapsed = frameMillis.coerceAtLeast(1f)
+        val dt = elapsed.coerceAtMost(32f)
+        if (observedTotal < 0) observedTotal = targetTotal - backlog
+        val targetChanged = targetTotal != observedTotal
+        val arrived = (targetTotal - observedTotal).coerceAtLeast(0)
         observedTotal = targetTotal
-        if (arrived > 0 || arrivedSinceStart > 0) {
+        if (isStreaming && (arrived > 0 || arrivedSinceStart > 0)) {
             arrivedSinceStart += arrived
-            millisSinceStart += dt
+            millisSinceStart += elapsed
             arrivalCharsPerMillis = if (millisSinceStart < rateTimeConstantMillis) {
                 // Until one time constant has passed, the plain average is a better estimate than an
                 // average that starts from zero.
                 arrivedSinceStart / maxOf(millisSinceStart, WARM_UP_MIN_MILLIS)
             } else {
-                arrivalCharsPerMillis + (arrived / dt - arrivalCharsPerMillis) * (1f - exp(-dt / rateTimeConstantMillis))
+                arrivalCharsPerMillis + (arrived / elapsed - arrivalCharsPerMillis) * (1f - exp(-elapsed / rateTimeConstantMillis))
             }
         }
+        if (isStreaming || targetChanged || backlog <= 0) drainCharsPerMillis = 0f
         if (backlog <= 0) {
             credit = 0f
             releaseCharsPerMillis = 0f
             return 0
         }
         val perMillis = if (isStreaming) {
+            // Idle gaps still age the rate estimate, but do not buy a larger release in one frame.
+            releaseCharsPerMillis *= exp(-(elapsed - dt) / speedTimeConstantMillis)
             val reserve = arrivalCharsPerMillis * bufferMillis
             val wanted = (arrivalCharsPerMillis + (backlog - reserve) / catchUpMillis)
                 .coerceAtLeast(maxOf(arrivalCharsPerMillis * 0.4f, minCharsPerMillis))
             releaseCharsPerMillis += (wanted - releaseCharsPerMillis) * (1f - exp(-dt / speedTimeConstantMillis))
             maxOf(releaseCharsPerMillis, backlog / maxLatencyMillis, minCharsPerMillis)
         } else {
-            // The floor ends the drain in finite time instead of slowing down on the last few characters.
-            maxOf(arrivalCharsPerMillis, backlog / drainMillis, minDrainCharsPerMillis)
-                .also { releaseCharsPerMillis = it }
+            if (drainCharsPerMillis == 0f) {
+                val liveSpeed = maxOf(releaseCharsPerMillis, MIN_DRAIN_CHARS_PER_MILLIS)
+                val duration = (backlog / liveSpeed).coerceIn(MIN_DRAIN_MILLIS, MAX_DRAIN_MILLIS)
+                drainCharsPerMillis = backlog / duration
+            }
+            drainCharsPerMillis
         }
         credit = (credit + perMillis * dt).coerceAtMost(backlog.toFloat())
         val release = credit.toInt()
@@ -170,6 +180,9 @@ internal class StreamingTextPacer(
 
     private companion object {
         const val WARM_UP_MIN_MILLIS = 150f
+        const val MIN_DRAIN_MILLIS = 120f
+        const val MAX_DRAIN_MILLIS = 320f
+        const val MIN_DRAIN_CHARS_PER_MILLIS = 0.25f
     }
 }
 
@@ -203,27 +216,42 @@ internal fun rememberSerializedStreamingText(
             }
         )
     }
-    // Survives the restart when streaming ends, so the drain starts from the measured rate.
     val pacer = remember(contentIdentity) { StreamingTextPacer() }
+    var hasStreamed by remember(contentIdentity) { mutableStateOf(isStreaming) }
+    val shouldPace = isStreaming || (hasStreamed && (visibleText != targetText || visibleThoughts != targetThoughts))
+    SideEffect {
+        if (isStreaming) {
+            hasStreamed = true
+        } else if (!hasStreamed) {
+            visibleText = targetText
+            visibleThoughts = targetThoughts
+        }
+    }
+    val latestIsStreaming by rememberUpdatedState(isStreaming)
     val latestTargetText by rememberUpdatedState(targetText)
     val latestTargetThoughts by rememberUpdatedState(targetThoughts)
     val latestOnVisibleContentChanged by rememberUpdatedState(onVisibleContentChanged)
 
-    LaunchedEffect(contentIdentity, isStreaming) {
+    LaunchedEffect(contentIdentity, shouldPace) {
+        if (!shouldPace) return@LaunchedEffect
         // Compared by reference: the targets are remembered upstream, so a new instance means new text,
         // and a full comparison of a long answer on every frame is avoided. Null forces a first check.
         var observedText: String? = null
         var observedThoughts: String? = null
-        var previousFrameNanos = withFrameNanos { it }
+        var previousFrameNanos: Long? = null
 
         while (isActive) {
+            if (visibleText == latestTargetText && visibleThoughts == latestTargetThoughts) {
+                snapshotFlow { visibleText != latestTargetText || visibleThoughts != latestTargetThoughts }.first { it }
+            }
             val frameNanos = withFrameNanos { it }
-            val frameMillis = (frameNanos - previousFrameNanos) / 1_000_000f
+            val frameMillis = previousFrameNanos?.let { (frameNanos - it) / 1_000_000f } ?: 16f
             previousFrameNanos = frameNanos
             val previousVisibleTextLength = visibleText.length
             val previousVisibleThoughtsLength = visibleThoughts.length
             val textTarget = latestTargetText
             val thoughtsTarget = latestTargetThoughts
+            val streaming = latestIsStreaming
 
             val thoughtsChanged = thoughtsTarget !== observedThoughts
             val textChanged = textTarget !== observedText
@@ -262,7 +290,7 @@ internal fun rememberSerializedStreamingText(
                 frameMillis = frameMillis,
                 targetTotal = thoughtsTarget.length + textTarget.length,
                 backlog = thoughtBacklog + textBacklog,
-                isStreaming = isStreaming
+                isStreaming = streaming
             )
             if (release > 0) {
                 when (activeSide) {
@@ -281,20 +309,16 @@ internal fun rememberSerializedStreamingText(
             ) {
                 latestOnVisibleContentChanged()
             }
-
-            if (!isStreaming && visibleThoughts == thoughtsTarget && visibleText == textTarget) {
-                return@LaunchedEffect
-            }
         }
     }
 
     // Any unrevealed text counts, including answer text staged behind thinking: callers use these to
     // keep Markdown accumulation and fade-in in streaming mode until everything is on screen.
     return SerializedStreamingText(
-        text = visibleText,
-        thoughts = visibleThoughts,
-        isTextAnimating = visibleText != targetText,
-        isThoughtTextAnimating = visibleThoughts != targetThoughts
+        text = if (shouldPace) visibleText else targetText,
+        thoughts = if (shouldPace) visibleThoughts else targetThoughts,
+        isTextAnimating = shouldPace && visibleText != targetText,
+        isThoughtTextAnimating = shouldPace && visibleThoughts != targetThoughts
     )
 }
 
