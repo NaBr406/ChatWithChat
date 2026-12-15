@@ -6,9 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -27,6 +25,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuButton
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuItem
 import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 
@@ -42,7 +42,6 @@ fun PlatformHeadersScreen(
 ) {
     val platform by settingViewModel.platformState.collectAsStateWithLifecycle()
     var headers by remember { mutableStateOf("") }
-    var showPresetMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(platform?.uid) {
         headers = platform?.customHeaders.orEmpty()
@@ -55,37 +54,19 @@ fun PlatformHeadersScreen(
                 title = stringResource(R.string.simulated_request_headers),
                 onNavigationClick = onNavigationClick,
                 actions = {
-                    IconButton(onClick = { showPresetMenu = true }) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = stringResource(R.string.header_presets)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showPresetMenu,
-                        onDismissRequest = { showPresetMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.header_preset_codex)) },
-                            onClick = {
-                                headers = CODEX_HEADERS
-                                showPresetMenu = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.header_preset_claude_code)) },
-                            onClick = {
-                                headers = CLAUDE_CODE_HEADERS
-                                showPresetMenu = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.header_preset_hermes)) },
-                            onClick = {
-                                headers = HERMES_HEADERS
-                                showPresetMenu = false
-                            }
-                        )
+                    OverflowMenuButton(stringResource(R.string.header_presets)) { dismiss ->
+                        OverflowMenuItem(R.string.header_preset_codex, Icons.Outlined.Terminal) {
+                            dismiss()
+                            headers = CODEX_HEADERS
+                        }
+                        OverflowMenuItem(R.string.header_preset_claude_code, Icons.Outlined.Terminal) {
+                            dismiss()
+                            headers = CLAUDE_CODE_HEADERS
+                        }
+                        OverflowMenuItem(R.string.header_preset_hermes, Icons.Outlined.Terminal) {
+                            dismiss()
+                            headers = HERMES_HEADERS
+                        }
                     }
                     IconButton(
                         onClick = {

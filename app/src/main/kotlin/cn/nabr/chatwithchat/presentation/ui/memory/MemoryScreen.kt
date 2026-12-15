@@ -28,20 +28,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -104,10 +100,12 @@ import cn.nabr.chatwithchat.data.memory.MemoryScope
 import cn.nabr.chatwithchat.data.memory.MemorySensitivity
 import cn.nabr.chatwithchat.data.memory.MemorySource
 import cn.nabr.chatwithchat.data.memory.MemoryValidity
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuButton
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuDivider
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuItem
 import cn.nabr.chatwithchat.presentation.common.SettingsMaterialGroup
 import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
-import cn.nabr.chatwithchat.presentation.common.settingsDropdownMenuItemColors
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextFieldColors
 import cn.nabr.chatwithchat.util.formatEpochSecondsAsDate
@@ -128,7 +126,6 @@ fun MemoryScreen(
 ) {
     val uiState by memoryViewModel.uiState.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableIntStateOf(MEMORY_TAB) }
-    var isActionsMenuOpen by remember { mutableStateOf(false) }
     var pendingImportSource by rememberSaveable { mutableStateOf<MemoryImportSource?>(null) }
     var editingEntry by remember { mutableStateOf<MemoryProjectionEntry?>(null) }
     var deletingEntry by remember { mutableStateOf<MemoryProjectionEntry?>(null) }
@@ -202,134 +199,42 @@ fun MemoryScreen(
                 title = stringResource(R.string.memory),
                 onNavigationClick = onNavigationClick,
                 actions = {
-                    Box {
-                        IconButton(
-                            enabled = !uiState.isLongTermConsolidationScheduling && !uiState.isMemoryImporting,
-                            onClick = { isActionsMenuOpen = true }
-                        ) {
-                            if (uiState.isLongTermConsolidationScheduling || uiState.isMemoryImporting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(22.dp),
-                                    strokeWidth = 2.dp,
-                                    color = materialColors.primaryLabel
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Outlined.MoreVert,
-                                    contentDescription = stringResource(R.string.memory_actions),
-                                    tint = materialColors.primaryLabel
-                                )
-                            }
+                    if (uiState.isLongTermConsolidationScheduling || uiState.isMemoryImporting) {
+                        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp,
+                                color = materialColors.primaryLabel
+                            )
                         }
-                        DropdownMenu(
-                            expanded = isActionsMenuOpen,
-                            onDismissRequest = { isActionsMenuOpen = false },
-                            shape = RoundedCornerShape(8.dp),
-                            containerColor = materialColors.grouped,
-                            tonalElevation = 0.dp
-                        ) {
-                            DropdownMenuItem(
-                                colors = settingsDropdownMenuItemColors(),
-                                text = {
-                                    Text(
-                                        text = stringResource(R.string.memory_import),
-                                        color = materialColors.primaryLabel
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.FileUpload,
-                                        contentDescription = null,
-                                        tint = materialColors.primaryLabel
-                                    )
-                                },
-                                enabled = !uiState.isMemoryImporting,
-                                onClick = {
-                                    isActionsMenuOpen = false
-                                    memoryViewModel.openMemoryImportSourcePicker()
-                                }
-                            )
-                            DropdownMenuItem(
-                                colors = settingsDropdownMenuItemColors(),
-                                text = {
-                                    Text(
-                                        text = stringResource(R.string.memory_consolidate_now),
-                                        color = materialColors.primaryLabel
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.AutoFixHigh,
-                                        contentDescription = null,
-                                        tint = materialColors.primaryLabel
-                                    )
-                                },
-                                onClick = {
-                                    isActionsMenuOpen = false
-                                    memoryViewModel.consolidateLongTermMemoryNow()
-                                }
-                            )
-                            DropdownMenuItem(
-                                colors = settingsDropdownMenuItemColors(),
-                                text = {
-                                    Text(
-                                        text = stringResource(R.string.memory_force_consolidate_now),
-                                        color = materialColors.primaryLabel
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.AutoFixHigh,
-                                        contentDescription = null,
-                                        tint = materialColors.primaryLabel
-                                    )
-                                },
-                                onClick = {
-                                    isActionsMenuOpen = false
-                                    memoryViewModel.requestForceLongTermConsolidation()
-                                }
-                            )
-                            DropdownMenuItem(
-                                colors = settingsDropdownMenuItemColors(),
-                                text = {
-                                    Text(
-                                        text = stringResource(R.string.memory_model_title),
-                                        color = materialColors.primaryLabel
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Tune,
-                                        contentDescription = null,
-                                        tint = materialColors.primaryLabel
-                                    )
-                                },
-                                enabled = !uiState.isMemoryModelLoading && !uiState.isMemoryModelSaving,
-                                onClick = {
-                                    isActionsMenuOpen = false
-                                    memoryViewModel.openMemoryModelPicker()
-                                }
-                            )
-                            DropdownMenuItem(
-                                colors = settingsDropdownMenuItemColors(),
-                                text = {
-                                    Text(
-                                        text = stringResource(R.string.memory_export),
-                                        color = materialColors.primaryLabel
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.FileDownload,
-                                        contentDescription = null,
-                                        tint = materialColors.primaryLabel
-                                    )
-                                },
-                                onClick = {
-                                    isActionsMenuOpen = false
-                                    onNavigateToExport()
-                                }
-                            )
+                    } else {
+                        OverflowMenuButton(stringResource(R.string.memory_actions)) { dismiss ->
+                            OverflowMenuItem(R.string.memory_import, Icons.Outlined.FileUpload) {
+                                dismiss()
+                                memoryViewModel.openMemoryImportSourcePicker()
+                            }
+                            OverflowMenuDivider()
+                            OverflowMenuItem(R.string.memory_consolidate_now, Icons.Outlined.AutoFixHigh) {
+                                dismiss()
+                                memoryViewModel.consolidateLongTermMemoryNow()
+                            }
+                            OverflowMenuItem(R.string.memory_force_consolidate_now, Icons.Outlined.AutoFixHigh) {
+                                dismiss()
+                                memoryViewModel.requestForceLongTermConsolidation()
+                            }
+                            OverflowMenuDivider()
+                            OverflowMenuItem(
+                                R.string.memory_model_title,
+                                Icons.Outlined.Tune,
+                                enabled = !uiState.isMemoryModelLoading && !uiState.isMemoryModelSaving
+                            ) {
+                                dismiss()
+                                memoryViewModel.openMemoryModelPicker()
+                            }
+                            OverflowMenuItem(R.string.memory_export, Icons.Outlined.FileDownload) {
+                                dismiss()
+                                onNavigateToExport()
+                            }
                         }
                     }
                 }
@@ -867,7 +772,6 @@ private fun MemoryProjectionEntryRow(
     onDeleteClick: () -> Unit
 ) {
     val materialColors = settingsMaterialColors()
-    var isMenuOpen by remember { mutableStateOf(false) }
     val metadata = buildList {
         historyStatus?.let(::add)
         add(memorySourceLabel(entry.source))
@@ -895,44 +799,15 @@ private fun MemoryProjectionEntryRow(
                 color = materialColors.secondaryLabel
             )
         }
-        Box {
-            IconButton(
-                onClick = { isMenuOpen = true },
-                modifier = Modifier.size(40.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.MoreVert,
-                    contentDescription = stringResource(R.string.memory_entry_actions),
-                    tint = materialColors.secondaryLabel
-                )
+        OverflowMenuButton(stringResource(R.string.memory_entry_actions)) { dismiss ->
+            OverflowMenuItem(R.string.memory_entry_edit, Icons.Outlined.Edit) {
+                dismiss()
+                onEditClick()
             }
-            DropdownMenu(
-                expanded = isMenuOpen,
-                onDismissRequest = { isMenuOpen = false },
-                shape = RoundedCornerShape(8.dp),
-                containerColor = materialColors.grouped,
-                tonalElevation = 0.dp
-            ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.memory_entry_edit)) },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.Edit, contentDescription = null)
-                    },
-                    onClick = {
-                        isMenuOpen = false
-                        onEditClick()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.memory_entry_delete)) },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.Delete, contentDescription = null)
-                    },
-                    onClick = {
-                        isMenuOpen = false
-                        onDeleteClick()
-                    }
-                )
+            OverflowMenuDivider()
+            OverflowMenuItem(R.string.memory_entry_delete, Icons.Outlined.DeleteOutline, isDestructive = true) {
+                dismiss()
+                onDeleteClick()
             }
         }
     }

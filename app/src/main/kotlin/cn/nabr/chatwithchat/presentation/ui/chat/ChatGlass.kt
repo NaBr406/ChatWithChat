@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,9 +27,11 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -42,6 +43,7 @@ import cn.nabr.chatwithchat.presentation.common.isSettingsDarkTheme
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
 internal data class ChatGlassContext(
@@ -80,7 +82,7 @@ private const val GLASS_MIN_TOTAL_MEMORY_BYTES = 3L * 1024 * 1024 * 1024
  * Whether this device should draw the blurred glass at all.
  *
  * Every glass surface re-blurs the recorded chat layer on each frame the list changes, which during
- * streaming is every frame. Low-memory devices and battery saver get the solid fallback instead.
+ * streaming is every frame. Low-memory devices and battery saver use a fallback without blur.
  * Checked when the screen is composed, so toggling battery saver applies the next time it opens.
  */
 internal fun deviceSupportsChatGlass(context: Context): Boolean {
@@ -103,13 +105,11 @@ internal fun rememberDeviceSupportsChatGlass(): Boolean {
 internal fun ChatGlassScope(
     backdrop: LayerBackdrop = rememberLayerBackdrop(),
     enabled: Boolean = true,
-    captureLiveContent: Boolean = true,
     liveCompactSurfaces: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val glassActive = enabled && rememberDeviceSupportsChatGlass()
     val ambient = rememberAmbientChatBackdrop()
-    val ambientBackdrop = if (captureLiveContent) null else ambient
     var windowOrigin by remember { mutableStateOf(Offset.Zero) }
     Box(
         modifier = Modifier.onGloballyPositioned {
@@ -118,8 +118,8 @@ internal fun ChatGlassScope(
     ) {
         val context = if (glassActive) {
             ChatGlassContext(
-                backdrop = ambientBackdrop ?: backdrop,
-                captureBackdrop = backdrop.takeIf { captureLiveContent },
+                backdrop = backdrop,
+                captureBackdrop = backdrop,
                 windowOrigin = windowOrigin
             )
         } else {
@@ -134,8 +134,20 @@ internal fun ChatGlassScope(
     }
 }
 
+internal fun Modifier.captureChatBackdrop(backdrop: LayerBackdrop?, useOffscreenLayer: Boolean): Modifier {
+    if (backdrop == null) return this
+    val capture = layerBackdrop(backdrop)
+    // Keep this inside the backdrop recorder so both passes draw the same viewport-sized texture.
+    // Replaying WebView draw commands in each pass can produce flicker on its hardware renderer.
+    return if (useOffscreenLayer) {
+        capture.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    } else {
+        capture
+    }
+}
+
 @Composable
-internal fun Modifier.chatSelectionGlass(shape: Shape): Modifier {
+internal fun Modifier.chatSelectionGlass(shape: Shape, tintAlpha: Float? = null): Modifier {
     val context = LocalChatGlass.current
     val backdrop = remember(context) {
         context?.backdrop?.let { backdrop ->
@@ -146,18 +158,18 @@ internal fun Modifier.chatSelectionGlass(shape: Shape): Modifier {
             }
         }
     }
-    return composerGlass(backdrop, shape)
+    return composerGlass(backdrop, shape, tintAlpha)
 }
 
-/** Glass for small round buttons: samples [LocalChatCompactGlassBackdrop] instead of the live chat. */
+/** Glass for small round buttons, using the backdrop selected by [ChatGlassScope]. */
 @Composable
-internal fun Modifier.chatCompactGlass(shape: Shape): Modifier {
+private fun Modifier.chatCompactGlass(): Modifier {
     val windowOrigin = LocalChatGlass.current?.windowOrigin ?: Offset.Zero
     val source = LocalChatCompactGlassBackdrop.current
     val backdrop = remember(source, windowOrigin) {
         source?.let { if (it.isCoordinatesDependent) WindowAlignedBackdrop(it, windowOrigin) else it }
     }
-    return composerGlass(backdrop, shape)
+    return compactComposerGlass(backdrop)
 }
 
 @Composable
@@ -168,8 +180,7 @@ private fun rememberAmbientChatBackdrop(): Backdrop {
 }
 
 /**
- * A backdrop that cannot contain a WebView. The glass still receives the same blur, refraction and
- * vibrancy pipeline, but samples a generated ambient field instead of the recorded chat subtree.
+ * The inexpensive backdrop for small glass buttons while the chat streams.
  */
 private class AmbientChatBackdrop(
     private val canvas: Color,
@@ -235,7 +246,7 @@ internal fun ChatGlassIconButton(
     content: @Composable () -> Unit
 ) {
     Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-        Box(modifier = Modifier.size(40.dp).chatCompactGlass(CircleShape))
+        Box(modifier = Modifier.size(40.dp).chatCompactGlass())
         IconButton(onClick = onClick, modifier = Modifier.size(48.dp), content = content)
     }
 }

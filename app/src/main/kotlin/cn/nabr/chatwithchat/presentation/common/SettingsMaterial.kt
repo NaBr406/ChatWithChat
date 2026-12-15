@@ -53,6 +53,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
@@ -300,6 +301,7 @@ fun SettingsTopAppBar(
     onNavigationClick: () -> Unit,
     modifier: Modifier = Modifier,
     navigationEnabled: Boolean = true,
+    titleStyle: TextStyle = MaterialTheme.typography.titleMedium,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     val materialColors = settingsMaterialColors()
@@ -310,7 +312,7 @@ fun SettingsTopAppBar(
         title = {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
+                style = titleStyle,
                 fontWeight = FontWeight.SemiBold
             )
         },
@@ -459,3 +461,9 @@ val AppleOrange = Color(0xFFFF9500)
 val ApplePurple = Color(0xFFAF52DE)
 val AppleRed = Color(0xFFFF3B30)
 val AppleGray = Color(0xFF8E8E93)
+val AppleBlue = Color(0xFF0A84FF)
+val ApplePink = Color(0xFFFF375F)
+val AppleYellow = Color(0xFFFFCC00)
+val AppleTeal = Color(0xFF30B0C7)
+val AppleCyan = Color(0xFF32ADE6)
+val AppleMint = Color(0xFF00C7BE)

@@ -78,7 +78,6 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -165,15 +164,15 @@ class OpenUiRenderProbeInstrumentedTest {
                 userMessages = listOf(MessageV2(id = 1, content = "Probe question", platformType = "render-probe", createdAt = 0)),
                 assistantMessages = listOf(listOf(fakeMessage))
             )
-            val captureLiveGlass = !productionShell ||
-                glassPolicy.shouldCaptureLiveContent(groupedMessages.assistantMessages, listOf(0))
+            val useOffscreenBackdrop = productionShell &&
+                glassPolicy.requiresOffscreenCompositing(groupedMessages.assistantMessages, listOf(0))
             SideEffect {
                 rootView.set(localView.rootView)
                 listState.set(state)
                 scope.set(localScope)
             }
             ChatWithChatTheme(themeMode = if (dark.value) ThemeMode.DARK else ThemeMode.LIGHT) {
-                ChatGlassScope(backdrop, captureLiveContent = captureLiveGlass) {
+                ChatGlassScope(backdrop, liveCompactSurfaces = !productionShell || !streaming.value) {
                     val glassContext = LocalChatGlass.current
                     SideEffect {
                         liveBackdropCaptureEnabled.set(glassContext?.captureBackdrop != null)
@@ -182,6 +181,7 @@ class OpenUiRenderProbeInstrumentedTest {
                     if (productionShell && mounted.value) {
                         ChatContent(
                             title = "Render probe",
+                            useOffscreenBackdrop = useOffscreenBackdrop,
                             currentModelLabel = "Probe model",
                             currentModelOptions = listOf(ModelSelectionOption("render-probe", "Probe model", "probe")),
                             currentReasoningMode = ReasoningMode.OFF,
@@ -626,7 +626,11 @@ class OpenUiRenderProbeInstrumentedTest {
     private fun verifySettledUpdate(id: String, update: AcknowledgedUpdate?): OpenUiWebView? {
         if (update == null) return null
         if (productionShell) {
-            assertFalse("Automatic OpenUI live backdrop capture remained enabled for $id", liveBackdropCaptureEnabled.get())
+            assertEquals(
+                "OpenUI live backdrop capture did not match this device's glass support for $id",
+                glassSupportedByDevice,
+                liveBackdropCaptureEnabled.get()
+            )
             assertEquals(
                 "Automatic OpenUI glass surface state did not match this device's glass support for $id",
                 glassSupportedByDevice,

@@ -23,9 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,7 +34,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,14 +44,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.textskill.InstalledSkillPackage
 import cn.nabr.chatwithchat.data.textskill.RegisteredTextSkillVariant
@@ -69,12 +71,11 @@ import cn.nabr.chatwithchat.presentation.common.SettingsMaterialGroup
 import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
-import cn.nabr.chatwithchat.presentation.common.settingsTextButtonColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Local text-skill library: one card per installed package, ZIP import in the top bar.
+ * Local text-skill library with one card per installed package and a ZIP import button.
  *
  * Entry paths, standard status and capability diagnostics deliberately do not appear in the list —
  * they belong to a single skill rather than to the choice between skills, so they live in the
@@ -92,16 +93,14 @@ fun SkillsScreen(
     val importPreview by skillsViewModel.importPreview.collectAsStateWithLifecycle()
     val deletePreview by skillsViewModel.deletePreview.collectAsStateWithLifecycle()
     val contentPreview by skillsViewModel.contentPreview.collectAsStateWithLifecycle()
+    val materialColors = settingsMaterialColors()
+    val backdrop = rememberLayerBackdrop()
     val snackbarHostState = remember { SnackbarHostState() }
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         uri?.let(skillsViewModel::requestImport)
     }
-    val launchImportPicker = {
-        importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed"))
-    }
-
     LaunchedEffect(message) {
         message?.let { text ->
             snackbarHostState.showSnackbar(text)
@@ -110,51 +109,75 @@ fun SkillsScreen(
     }
 
     Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .settingsCanvasBackground(),
+        modifier = Modifier.fillMaxSize(),
         topBar = {
             SettingsTopAppBar(
                 title = stringResource(R.string.skills),
                 onNavigationClick = onNavigationClick,
-                actions = {
-                    IconButton(
-                        enabled = !isImporting,
-                        onClick = launchImportPicker
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = stringResource(R.string.import_skill)
-                        )
-                    }
-                }
+                titleStyle = MaterialTheme.typography.titleLarge
             )
+        },
+        floatingActionButton = {
+            if (!isImporting) {
+                SettingsGlassFab(
+                    backdrop = backdrop,
+                    label = stringResource(R.string.import_skill),
+                    icon = {
+                        Icon(
+                            imageVector = ImageVector.vectorResource(R.drawable.ic_settings_add),
+                            contentDescription = null
+                        )
+                    },
+                    onClick = {
+                        importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed"))
+                    },
+                    shape = MaterialTheme.shapes.large
+                )
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = Color.Transparent
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (isImporting) {
-                item(key = "import-progress") {
-                    SkillImportProgress()
+        Box(modifier = Modifier.fillMaxSize().layerBackdrop(backdrop).settingsCanvasBackground()) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isImporting) {
+                    item(key = "import-progress") {
+                        SkillImportProgress()
+                    }
                 }
-            }
-            if (packages.isEmpty()) {
-                item(key = "empty") {
-                    SkillsEmptyState(onImportClick = launchImportPicker)
-                }
-            } else {
                 items(packages, key = InstalledSkillPackage::packageId) { packageItem ->
                     SkillPackageCard(
                         packageItem = packageItem,
                         onVariantClick = { variant -> skillsViewModel.viewVariant(packageItem, variant) },
                         onDeleteClick = { skillsViewModel.requestDelete(packageItem) }
+                    )
+                }
+            }
+            if (packages.isEmpty() && !isImporting) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_settings_skills),
+                        contentDescription = null,
+                        modifier = Modifier.size(32.dp),
+                        tint = materialColors.secondaryLabel
+                    )
+                    Text(
+                        text = stringResource(R.string.skills_empty),
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                        color = materialColors.primaryLabel
                     )
                 }
             }
@@ -204,7 +227,7 @@ private fun SkillPackageCard(
     val singleVariant = packageItem.variants.singleOrNull()
     val headline = singleVariant?.displayName ?: packageItem.sourceName
     val supporting = singleVariant?.description
-    SettingsMaterialGroup {
+    SettingsMaterialGroup(shape = MaterialTheme.shapes.large) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -225,7 +248,7 @@ private fun SkillPackageCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Extension,
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_settings_skills),
                         contentDescription = null,
                         modifier = Modifier.size(22.dp),
                         tint = materialColors.secondaryLabel
@@ -339,7 +362,7 @@ private fun SkillTextOnlyNotice() {
 @Composable
 private fun SkillImportProgress() {
     val materialColors = settingsMaterialColors()
-    SettingsMaterialGroup {
+    SettingsMaterialGroup(shape = MaterialTheme.shapes.large) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = stringResource(R.string.skill_importing),
@@ -351,42 +374,6 @@ private fun SkillImportProgress() {
                     .fillMaxWidth()
                     .padding(top = 10.dp)
             )
-        }
-    }
-}
-
-@Composable
-private fun SkillsEmptyState(onImportClick: () -> Unit) {
-    val materialColors = settingsMaterialColors()
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 32.dp, vertical = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.Extension,
-            contentDescription = null,
-            modifier = Modifier.size(28.dp),
-            tint = materialColors.tertiaryLabel
-        )
-        Text(
-            modifier = Modifier.padding(top = 10.dp),
-            text = stringResource(R.string.skills_empty),
-            style = MaterialTheme.typography.titleSmall,
-            color = materialColors.primaryLabel
-        )
-        Text(
-            modifier = Modifier.padding(top = 4.dp),
-            text = stringResource(R.string.skills_empty_description),
-            style = MaterialTheme.typography.bodySmall,
-            color = materialColors.secondaryLabel
-        )
-        TextButton(
-            onClick = onImportClick,
-            colors = settingsTextButtonColors()
-        ) {
-            Text(stringResource(R.string.import_skill))
         }
     }
 }

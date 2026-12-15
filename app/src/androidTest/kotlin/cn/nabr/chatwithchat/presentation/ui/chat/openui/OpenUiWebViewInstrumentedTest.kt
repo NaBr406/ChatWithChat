@@ -4,14 +4,19 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -19,12 +24,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -43,12 +52,16 @@ import cn.nabr.chatwithchat.data.richcontent.openui.OpenUiEnvelope
 import cn.nabr.chatwithchat.presentation.theme.ChatWithChatTheme
 import cn.nabr.chatwithchat.presentation.ui.chat.OpenUiHostBinding
 import cn.nabr.chatwithchat.presentation.ui.chat.OpponentChatBubble
+import cn.nabr.chatwithchat.presentation.ui.chat.captureChatBackdrop
+import cn.nabr.chatwithchat.presentation.ui.chat.composerGlass
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -65,6 +78,91 @@ class OpenUiWebViewInstrumentedTest {
     private lateinit var webView: OpenUiWebView
     private val heights = CopyOnWriteArrayList<Double>()
     private val actions = CopyOnWriteArrayList<Pair<String, String>>()
+
+    @Test
+    fun liveGlassSamplesChangingWebViewFramesWhileThePageRemainsVisible() {
+        composeRule.setContent {
+            ChatWithChatTheme {
+                val backdrop = rememberLayerBackdrop()
+                Box(Modifier.fillMaxWidth().height(160.dp).testTag("openui-live-glass")) {
+                    Box(
+                        Modifier.matchParentSize()
+                            .captureChatBackdrop(backdrop, useOffscreenLayer = true)
+                            .background(Color.White)
+                    ) {
+                        AndroidView(
+                            modifier = Modifier.matchParentSize(),
+                            factory = { context ->
+                                OpenUiWebView(context).also { view ->
+                                    webView = view
+                                    view.update(OpenUiWebView.Content("glass-test", INPUT_PROGRAM, false, true, false), 1f)
+                                }
+                            },
+                            onRelease = { it.release() },
+                            update = {}
+                        )
+                    }
+                    Box(
+                        Modifier.align(Alignment.CenterEnd)
+                            .fillMaxWidth(0.5f)
+                            .fillMaxHeight()
+                            .composerGlass(backdrop, RoundedCornerShape(20.dp))
+                    )
+                }
+            }
+        }
+        awaitJs("document.querySelector('input.iui-input') !== null")
+        js("""document.body.insertAdjacentHTML('beforeend', '<div id="frame-swatch" style="position:fixed;inset:0;z-index:9999"></div>')""")
+
+        val frame = composeRule.onNodeWithTag("openui-live-glass")
+        listOf("red", "blue", "red").forEachIndexed { index, color ->
+            js("document.getElementById('frame-swatch').style.background = '$color'")
+            val ready = CountDownLatch(1)
+            onMain {
+                webView.postVisualStateCallback(
+                    index.toLong(),
+                    object : WebView.VisualStateCallback() {
+                        override fun onComplete(requestId: Long) = ready.countDown()
+                    }
+                )
+            }
+            assertTrue("WebView frame $index did not commit", ready.await(5, TimeUnit.SECONDS))
+            composeRule.waitUntil(10000) {
+                val pixels = frame.captureToImage().toPixelMap()
+                val direct = pixels[pixels.width / 4, pixels.height / 2]
+                val throughGlass = pixels[pixels.width * 3 / 4, pixels.height / 2]
+                if (color == "red") {
+                    direct.red - direct.blue > 0.7f && throughGlass.red - throughGlass.blue > 0.2f
+                } else {
+                    direct.blue - direct.red > 0.7f && throughGlass.blue - throughGlass.red > 0.2f
+                }
+            }
+        }
+        js(
+            """(() => {
+                const swatch = document.getElementById('frame-swatch');
+                let frame = 0;
+                function animate() {
+                    swatch.style.backgroundColor = (++frame % 4 < 2) ? 'red' : 'blue';
+                    requestAnimationFrame(animate);
+                }
+                requestAnimationFrame(animate);
+            })()
+            """.trimIndent()
+        )
+        repeat(18) { index ->
+            val pixels = frame.captureToImage().toPixelMap()
+            val direct = pixels[pixels.width / 4, pixels.height / 2]
+            val throughGlass = pixels[pixels.width * 3 / 4, pixels.height / 2]
+            val directColor = direct.red - direct.blue
+            val glassColor = throughGlass.red - throughGlass.blue
+            assertTrue(
+                "Frame $index differs between WebView ($direct) and glass ($throughGlass)",
+                abs(directColor) > 0.7f && abs(glassColor) > 0.2f && directColor * glassColor > 0f
+            )
+        }
+        onMain { assertEquals(1, webView.pageLoads) }
+    }
 
     @Test
     fun conversationLazyColumn_darkFontScale_preservesNarrativeAndScrollsToTail() {

@@ -179,9 +179,6 @@ internal fun McpServersContent(
             contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            item(key = "trust-notice") {
-                McpTrustNotice()
-            }
             item(key = "low-risk-approval") {
                 McpLowRiskPreference(state.allowLowRiskOperations, onAllowLowRiskOperationsChange)
             }
@@ -222,25 +219,14 @@ private fun McpLowRiskPreference(enabled: Boolean, onChange: (Boolean) -> Unit) 
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(stringResource(R.string.mcp_allow_low_risk), color = colors.primaryLabel, style = MaterialTheme.typography.bodyLarge)
-                Text(stringResource(R.string.mcp_allow_low_risk_description), color = colors.secondaryLabel, style = MaterialTheme.typography.bodySmall)
-            }
+            Text(
+                text = stringResource(R.string.mcp_allow_low_risk),
+                modifier = Modifier.weight(1f),
+                color = colors.primaryLabel,
+                style = MaterialTheme.typography.bodyLarge
+            )
             Switch(checked = enabled, onCheckedChange = null, colors = settingsSwitchColors())
         }
-    }
-}
-
-@Composable
-private fun McpTrustNotice() {
-    val materialColors = settingsMaterialColors()
-    SettingsMaterialGroup {
-        Text(
-            modifier = Modifier.padding(16.dp),
-            text = stringResource(R.string.mcp_trust_notice),
-            style = MaterialTheme.typography.bodySmall,
-            color = materialColors.secondaryLabel
-        )
     }
 }
 

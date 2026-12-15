@@ -6,37 +6,33 @@ import cn.nabr.chatwithchat.data.database.entity.effectiveContent
 import cn.nabr.chatwithchat.data.richcontent.openui.OpenUiEnvelope
 
 /**
- * WebViews cannot safely participate in the chat's recorded backdrop layer on all devices.
- *
- * Returning false means the screen must switch to an ambient backdrop; it does not mean the glass
- * surfaces should fall back to opaque colours.
+ * Detects when the live backdrop needs to reuse a composited layer containing the WebViews.
  */
 internal class ChatGlassPolicy(
     private val containsOpenUi: (String) -> Boolean = OpenUiEnvelope::containsOpenUi
 ) {
     private val checkedContentByTurn = mutableMapOf<Int, String>()
-    private var disabled = false
+    private var needsOffscreenLayer = false
 
-    fun shouldCaptureLiveContent(
+    fun requiresOffscreenCompositing(
         assistantMessages: List<List<MessageV2>>,
         selectedPlatformIndices: List<Int>
     ): Boolean {
-        if (disabled) return false
+        if (needsOffscreenLayer) return true
         assistantMessages.forEachIndexed { turnIndex, messages ->
             val message = messages.getOrNull(selectedPlatformIndices.getOrElse(turnIndex) { 0 })
             val content = message?.effectiveContent().orEmpty()
             if (checkedContentByTurn[turnIndex] != content) {
                 if (containsOpenUi(content.stripInternalStickerMarkers())) {
-                    // Keep capture disabled through rollback, revision/platform switches and
-                    // removal: a retiring WebView may still be attached during composition.
-                    disabled = true
+                    // A retiring WebView can still be attached after rollback or a revision switch.
+                    needsOffscreenLayer = true
                     checkedContentByTurn.clear()
-                    return false
+                    return true
                 }
                 checkedContentByTurn[turnIndex] = content
             }
         }
         checkedContentByTurn.keys.removeAll { it >= assistantMessages.size }
-        return true
+        return false
     }
 }

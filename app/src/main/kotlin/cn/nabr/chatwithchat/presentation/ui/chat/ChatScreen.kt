@@ -32,12 +32,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -48,12 +46,8 @@ import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -90,10 +84,8 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider.getUriForFile
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -115,10 +107,12 @@ import cn.nabr.chatwithchat.data.richcontent.interaction.RichInteractionEvent
 import cn.nabr.chatwithchat.data.richcontent.interaction.RichInteractionIdentity
 import cn.nabr.chatwithchat.data.richcontent.openui.OpenUiEnvelope
 import cn.nabr.chatwithchat.data.token.TokenUsageRecord
+import cn.nabr.chatwithchat.presentation.common.OverflowMenu
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuDivider
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuIcon
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuItem
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
-import cn.nabr.chatwithchat.presentation.common.settingsDropdownMenuItemColors
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
-import com.kyant.backdrop.backdrops.layerBackdrop
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.exp
@@ -131,6 +125,7 @@ import kotlinx.coroutines.sync.Mutex
 @OptIn(ExperimentalMaterial3Api::class)
 /** Time constant (1 / angular frequency) of the critically damped streaming follow scroll. */
 private const val STREAMING_FOLLOW_TIME_CONSTANT_MILLIS = 60f
+
 /** How long the follow keeps running after the stream ends with nothing left to follow. */
 private const val STREAMING_FOLLOW_SETTLE_MILLIS = 600f
 
@@ -201,14 +196,13 @@ fun ChatScreen(
     }
 
     val glassPolicy = remember(chatViewModel) { ChatGlassPolicy() }
-    // Resolve before composing any child WebView, including one in an older turn. A false result
-    // switches the sampling source to the ambient canvas; it does not disable the glass surfaces.
-    val captureLiveGlass = glassPolicy.shouldCaptureLiveContent(groupedMessages.assistantMessages, indexStates)
+    val useOffscreenBackdrop = glassPolicy.requiresOffscreenCompositing(groupedMessages.assistantMessages, indexStates)
     // While generating, the list changes on every frame and each glass surface re-renders the whole chat
     // behind it. The small round buttons then sample the ambient canvas; the composer bar stays live.
-    ChatGlassScope(captureLiveContent = captureLiveGlass, liveCompactSurfaces = isIdle) {
+    ChatGlassScope(liveCompactSurfaces = isIdle) {
         ChatContent(
             title = chatRoom.title,
+            useOffscreenBackdrop = useOffscreenBackdrop,
             taskCards = { if (chatRoom.id > 0) ConversationTaskCards(chatRoom.id) },
             currentModelLabel = currentModelLabel,
             currentModelOptions = currentModelOptions,
@@ -375,6 +369,7 @@ fun ChatScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun ChatContent(
     title: String,
+    useOffscreenBackdrop: Boolean = false,
     taskCards: @Composable () -> Unit = {},
     currentModelLabel: String,
     currentModelOptions: List<ModelSelectionOption>,
@@ -785,7 +780,7 @@ internal fun ChatContent(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(if (capturedContentBackdrop != null) Modifier.layerBackdrop(capturedContentBackdrop) else Modifier)
+                        .captureChatBackdrop(capturedContentBackdrop, useOffscreenBackdrop)
                         .settingsCanvasBackground(),
                     state = listState,
                     contentPadding = PaddingValues(
@@ -1361,11 +1356,7 @@ private fun ChatTopBar(
                 ChatGlassIconButton(
                     onClick = { isDropDownMenuExpanded = isDropDownMenuExpanded.not() }
                 ) {
-                    Icon(
-                        modifier = Modifier.size(22.dp),
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = stringResource(R.string.options)
-                    )
+                    OverflowMenuIcon(stringResource(R.string.options), isDropDownMenuExpanded)
                 }
 
                 ChatDropdownMenu(
@@ -1373,14 +1364,8 @@ private fun ChatTopBar(
                     isMenuItemEnabled = isMenuItemEnabled,
                     isContextCompacted = isContextCompacted,
                     onDismissRequest = { isDropDownMenuExpanded = false },
-                    onChatTitleItemClick = {
-                        onChatTitleItemClick()
-                        isDropDownMenuExpanded = false
-                    },
-                    onContextRangeItemClick = {
-                        onContextRangeItemClick()
-                        isDropDownMenuExpanded = false
-                    },
+                    onChatTitleItemClick = onChatTitleItemClick,
+                    onContextRangeItemClick = onContextRangeItemClick,
                     onExportChatItemClick = onExportChatItemClick
                 )
             }
@@ -1399,98 +1384,28 @@ fun ChatDropdownMenu(
     onContextRangeItemClick: () -> Unit,
     onExportChatItemClick: () -> Unit
 ) {
-    val materialColors = settingsMaterialColors()
-    DropdownMenu(
-        modifier = Modifier.widthIn(min = 216.dp, max = 280.dp).chatSelectionGlass(RoundedCornerShape(14.dp)),
+    OverflowMenu(
         expanded = isDropdownMenuExpanded,
-        onDismissRequest = onDismissRequest,
-        offset = DpOffset(x = (-8).dp, y = 4.dp),
-        shape = RoundedCornerShape(14.dp),
-        containerColor = Color.Transparent,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
+        onDismissRequest = onDismissRequest
     ) {
-        DropdownMenuItem(
-            modifier = Modifier.heightIn(min = 52.dp),
+        OverflowMenuItem(R.string.update_chat_title, Icons.Outlined.Edit, enabled = isMenuItemEnabled) {
+            onDismissRequest()
+            onChatTitleItemClick()
+        }
+        OverflowMenuItem(
+            label = R.string.context_range,
+            icon = Icons.Outlined.Tune,
             enabled = isMenuItemEnabled,
-            colors = settingsDropdownMenuItemColors(),
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Outlined.Edit,
-                    contentDescription = null
-                )
-            },
-            text = {
-                Text(
-                    text = stringResource(R.string.update_chat_title),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium
-                )
-            },
-            onClick = onChatTitleItemClick
-        )
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 56.dp, end = 12.dp),
-            thickness = 0.5.dp,
-            color = materialColors.separator
-        )
-        DropdownMenuItem(
-            modifier = Modifier.heightIn(min = 52.dp),
-            enabled = isMenuItemEnabled,
-            colors = settingsDropdownMenuItemColors(),
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Outlined.Tune,
-                    contentDescription = null
-                )
-            },
-            text = {
-                Column {
-                    Text(
-                        text = stringResource(R.string.context_range),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium
-                    )
-                    // The threshold status lives here rather than in a dialog: compaction is
-                    // automatic and must never interrupt the user to be acknowledged.
-                    if (isContextCompacted) {
-                        Text(
-                            text = stringResource(R.string.context_range_compacted_notice),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = materialColors.secondaryLabel
-                        )
-                    }
-                }
-            },
-            onClick = onContextRangeItemClick
-        )
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 56.dp, end = 12.dp),
-            thickness = 0.5.dp,
-            color = materialColors.separator
-        )
-        DropdownMenuItem(
-            modifier = Modifier.heightIn(min = 52.dp),
-            enabled = isMenuItemEnabled,
-            colors = settingsDropdownMenuItemColors(),
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Outlined.IosShare,
-                    contentDescription = null
-                )
-            },
-            text = {
-                Text(
-                    text = stringResource(R.string.export_chat),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium
-                )
-            },
-            onClick = {
-                onExportChatItemClick()
-                onDismissRequest()
-            }
-        )
+            supportingText = if (isContextCompacted) stringResource(R.string.context_range_compacted_notice) else null
+        ) {
+            onDismissRequest()
+            onContextRangeItemClick()
+        }
+        OverflowMenuDivider()
+        OverflowMenuItem(R.string.export_chat, Icons.Outlined.IosShare, enabled = isMenuItemEnabled) {
+            onDismissRequest()
+            onExportChatItemClick()
+        }
     }
 }
 
@@ -1502,45 +1417,18 @@ fun ChatBubbleDropdownMenu(
     onEditItemClick: () -> Unit,
     onCopyItemClick: () -> Unit
 ) {
-    val materialColors = settingsMaterialColors()
-    DropdownMenu(
-        modifier = Modifier.wrapContentSize().chatSelectionGlass(RoundedCornerShape(12.dp)),
+    OverflowMenu(
         expanded = isChatBubbleDropdownMenuExpanded,
-        onDismissRequest = onDismissRequest,
-        shape = RoundedCornerShape(12.dp),
-        containerColor = Color.Transparent,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
+        onDismissRequest = onDismissRequest
     ) {
-        DropdownMenuItem(
-            enabled = canEdit,
-            colors = settingsDropdownMenuItemColors(),
-            leadingIcon = {
-                Icon(
-                    Icons.Outlined.Edit,
-                    contentDescription = stringResource(R.string.edit)
-                )
-            },
-            text = { Text(text = stringResource(R.string.edit)) },
-            onClick = {
-                onEditItemClick.invoke()
-                onDismissRequest.invoke()
-            }
-        )
-        DropdownMenuItem(
-            colors = settingsDropdownMenuItemColors(),
-            leadingIcon = {
-                Icon(
-                    imageVector = ImageVector.vectorResource(id = R.drawable.ic_copy),
-                    contentDescription = stringResource(R.string.copy_text)
-                )
-            },
-            text = { Text(text = stringResource(R.string.copy_text)) },
-            onClick = {
-                onCopyItemClick.invoke()
-                onDismissRequest.invoke()
-            }
-        )
+        OverflowMenuItem(R.string.edit, Icons.Outlined.Edit, enabled = canEdit) {
+            onDismissRequest()
+            onEditItemClick()
+        }
+        OverflowMenuItem(R.string.copy_text, ImageVector.vectorResource(R.drawable.ic_copy)) {
+            onDismissRequest()
+            onCopyItemClick()
+        }
     }
 }
 

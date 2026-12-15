@@ -1,11 +1,9 @@
 package cn.nabr.chatwithchat.presentation.ui.chat
 
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.view.Gravity
 import android.view.WindowInsets
 import android.view.WindowManager
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,7 +54,6 @@ import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextFieldColors
 
 private const val ASK_USER_QUESTION_BUBBLE_CORNER_RADIUS_DP = 24
-private const val ASK_USER_QUESTION_BUBBLE_BLUR_RADIUS_DP = 28
 private const val ASK_USER_QUESTION_BUBBLE_HORIZONTAL_MARGIN_DP = 12
 private const val ASK_USER_QUESTION_BUBBLE_BOTTOM_MARGIN_DP = 10
 private const val ASK_USER_QUESTION_BUBBLE_MAX_HEIGHT_FRACTION = 0.46f
@@ -94,9 +91,8 @@ fun AskUserQuestionDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        FrostedGlassBubbleWindow(
+        ConfigureQuestionBubbleWindow(
             cornerRadiusDp = ASK_USER_QUESTION_BUBBLE_CORNER_RADIUS_DP,
-            blurRadiusDp = ASK_USER_QUESTION_BUBBLE_BLUR_RADIUS_DP,
             horizontalMarginDp = ASK_USER_QUESTION_BUBBLE_HORIZONTAL_MARGIN_DP,
             bottomMarginDp = ASK_USER_QUESTION_BUBBLE_BOTTOM_MARGIN_DP
         )
@@ -104,13 +100,11 @@ fun AskUserQuestionDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = maxBubbleHeight),
+                .heightIn(max = maxBubbleHeight)
+                .chatSelectionGlass(shape, tintAlpha = if (isSettingsDarkTheme()) 0.72f else 0.78f),
             shape = shape,
-            color = materialColors.grouped.copy(
-                alpha = if (isSettingsDarkTheme()) 0.76f else 0.84f
-            ),
+            color = Color.Transparent,
             contentColor = materialColors.primaryLabel,
-            border = BorderStroke(0.5.dp, materialColors.separatorStrong),
             tonalElevation = 0.dp,
             shadowElevation = 0.dp
         ) {
@@ -226,9 +220,8 @@ private fun BubbleTextAction(
 }
 
 @Composable
-private fun FrostedGlassBubbleWindow(
+private fun ConfigureQuestionBubbleWindow(
     cornerRadiusDp: Int,
-    blurRadiusDp: Int,
     horizontalMarginDp: Int,
     bottomMarginDp: Int
 ) {
@@ -240,7 +233,6 @@ private fun FrostedGlassBubbleWindow(
     val bottomMarginPx = with(density) { bottomMarginDp.dp.roundToPx() }
     val popupWidthPx = screenWidthPx - horizontalMarginPx * 2
     val cornerRadiusPx = with(density) { cornerRadiusDp.dp.toPx() }
-    val blurRadiusPx = with(density) { blurRadiusDp.dp.roundToPx() }
     val elevationPx = with(density) { 10.dp.toPx() }
     val background = remember(cornerRadiusPx) {
         GradientDrawable().apply {
@@ -250,7 +242,7 @@ private fun FrostedGlassBubbleWindow(
         }
     }
 
-    DisposableEffect(window, popupWidthPx, background, blurRadiusPx) {
+    DisposableEffect(window, popupWidthPx, background, bottomMarginPx) {
         val navigationBarInset = view.rootWindowInsets
             ?.getInsets(WindowInsets.Type.navigationBars())
             ?.bottom
@@ -271,15 +263,7 @@ private fun FrostedGlassBubbleWindow(
             x = 0
             y = navigationBarInset + bottomMarginPx
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            window.setBackgroundBlurRadius(blurRadiusPx)
-        }
-
-        onDispose {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                window.setBackgroundBlurRadius(0)
-            }
-        }
+        onDispose { }
     }
 }
 

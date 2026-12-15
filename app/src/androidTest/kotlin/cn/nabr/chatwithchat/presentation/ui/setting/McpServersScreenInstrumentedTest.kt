@@ -31,12 +31,10 @@ class McpServersScreenInstrumentedTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
-    fun emptyCatalog_showsTrustNoticeAndEmptyState() {
+    fun emptyCatalog_showsEmptyState() {
         render(McpServersUiState())
 
         composeRule.onNodeWithText(context.getString(R.string.mcp_empty_title)).assertIsDisplayed()
-        // The trust notice is the one piece of copy that must never be optional.
-        composeRule.onNodeWithText(context.getString(R.string.mcp_trust_notice)).assertIsDisplayed()
     }
 
     @Test
@@ -134,11 +132,10 @@ class McpServersScreenInstrumentedTest {
     }
 
     @Test
-    fun lowRiskPreferenceExplainsMissingHintsAndReportsToggle() {
+    fun lowRiskPreference_reportsToggle() {
         var selected: Boolean? = null
         render(McpServersUiState(), onAllowLowRiskOperationsChange = { selected = it })
 
-        composeRule.onNodeWithText(context.getString(R.string.mcp_allow_low_risk_description)).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.mcp_allow_low_risk)).performClick()
 
         assertEquals(true, selected)

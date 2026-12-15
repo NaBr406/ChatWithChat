@@ -5,7 +5,6 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,14 +22,11 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
-import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,10 +57,12 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.sticker.StickerCatalogItem
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuButton
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuDivider
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuItem
 import cn.nabr.chatwithchat.presentation.common.SettingsMaterialGroup
 import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
-import cn.nabr.chatwithchat.presentation.common.settingsDropdownMenuItemColors
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsSwitchColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextButtonColors
@@ -443,7 +441,6 @@ private fun StickerCatalogRow(
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
-    var menuExpanded by remember(sticker.stickerId) { mutableStateOf(false) }
     SettingsMaterialGroup(modifier = Modifier.padding(horizontal = 16.dp)) {
         Row(
             modifier = Modifier
@@ -499,44 +496,19 @@ private fun StickerCatalogRow(
                         onCheckedChange = onEnabledChange,
                         colors = settingsSwitchColors()
                     )
-                    Box {
-                        IconButton(onClick = { menuExpanded = true }) {
-                            Icon(
-                                imageVector = Icons.Outlined.MoreVert,
-                                contentDescription = stringResource(R.string.options)
-                            )
+                    OverflowMenuButton(stringResource(R.string.options)) { dismiss ->
+                        OverflowMenuItem(R.string.sticker_library_edit, Icons.Outlined.Edit) {
+                            dismiss()
+                            onEditClick()
                         }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                            shape = RoundedCornerShape(12.dp),
-                            containerColor = settingsMaterialColors().grouped,
-                            tonalElevation = 0.dp,
-                            shadowElevation = 8.dp,
-                            border = BorderStroke(0.5.dp, settingsMaterialColors().separatorStrong)
+                        OverflowMenuDivider()
+                        OverflowMenuItem(
+                            R.string.sticker_library_delete,
+                            Icons.Outlined.DeleteOutline,
+                            isDestructive = true
                         ) {
-                            DropdownMenuItem(
-                                colors = settingsDropdownMenuItemColors(),
-                                text = { Text(stringResource(R.string.sticker_library_edit)) },
-                                leadingIcon = {
-                                    Icon(imageVector = Icons.Outlined.Edit, contentDescription = null)
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onEditClick()
-                                }
-                            )
-                            DropdownMenuItem(
-                                colors = settingsDropdownMenuItemColors(),
-                                text = { Text(stringResource(R.string.sticker_library_delete)) },
-                                leadingIcon = {
-                                    Icon(imageVector = Icons.Outlined.Delete, contentDescription = null)
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onDeleteClick()
-                                }
-                            )
+                            dismiss()
+                            onDeleteClick()
                         }
                     }
                 }

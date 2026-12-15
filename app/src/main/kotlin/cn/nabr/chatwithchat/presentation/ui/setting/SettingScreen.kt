@@ -20,25 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Cloud
-import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.EmojiEmotions
-import androidx.compose.material.icons.outlined.Event
-import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.LocationOn
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,17 +57,28 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.database.entity.PlatformV2
 import cn.nabr.chatwithchat.data.model.ThemeMode
+import cn.nabr.chatwithchat.data.tool.ChatTaskAction
 import cn.nabr.chatwithchat.data.tool.ResolvedToolCatalogEntry
 import cn.nabr.chatwithchat.data.tool.ToolCallingMode
 import cn.nabr.chatwithchat.data.tool.ToolCatalogEntry
 import cn.nabr.chatwithchat.data.websearch.WebSearchBackend
 import cn.nabr.chatwithchat.data.websearch.WebSearchMode
+import cn.nabr.chatwithchat.presentation.common.AppleBlue
+import cn.nabr.chatwithchat.presentation.common.AppleCyan
+import cn.nabr.chatwithchat.presentation.common.AppleGray
 import cn.nabr.chatwithchat.presentation.common.AppleGreen
+import cn.nabr.chatwithchat.presentation.common.AppleIndigo
+import cn.nabr.chatwithchat.presentation.common.AppleOrange
+import cn.nabr.chatwithchat.presentation.common.ApplePink
+import cn.nabr.chatwithchat.presentation.common.ApplePurple
 import cn.nabr.chatwithchat.presentation.common.AppleRed
+import cn.nabr.chatwithchat.presentation.common.AppleTeal
+import cn.nabr.chatwithchat.presentation.common.AppleYellow
 import cn.nabr.chatwithchat.presentation.common.HigActionDialog
 import cn.nabr.chatwithchat.presentation.common.LocalNotificationPermissionRequester
 import cn.nabr.chatwithchat.presentation.common.LocalThemeViewModel
 import cn.nabr.chatwithchat.presentation.common.LocalToolPermissionRequester
+import cn.nabr.chatwithchat.presentation.common.SettingsHelpTooltipIcon
 import cn.nabr.chatwithchat.presentation.common.SettingsMaterialGroup
 import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
 import cn.nabr.chatwithchat.presentation.common.isSettingsDarkTheme
@@ -156,12 +149,14 @@ fun SettingScreen(
             SettingsSection(title = stringResource(R.string.settings_section_models_providers)) {
                 SettingsRow(
                     title = stringResource(R.string.add_platform),
-                    leadingIcon = Icons.Outlined.Add,
+                    leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_add),
+                    leadingIconTint = AppleBlue,
                     onClick = onNavigateToAddPlatform
                 )
                 SettingsRow(
                     title = stringResource(R.string.model_management),
-                    leadingIcon = Icons.Outlined.Tune,
+                    leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_tune),
+                    leadingIconTint = AppleGray,
                     onClick = onNavigateToModelManagement
                 )
                 platformState.forEach { platform ->
@@ -188,27 +183,32 @@ fun SettingScreen(
                 )
                 SettingsRow(
                     title = stringResource(R.string.memory),
-                    leadingIcon = Icons.Outlined.Memory,
+                    leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_memory),
+                    leadingIconTint = ApplePink,
                     onClick = onNavigateToMemory
                 )
                 SettingsRow(
                     title = stringResource(R.string.sticker_library),
-                    leadingIcon = Icons.Outlined.EmojiEmotions,
+                    leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_sticker),
+                    leadingIconTint = AppleYellow,
                     onClick = onNavigateToStickerLibrary
                 )
                 SettingsRow(
                     title = stringResource(R.string.scheduled_tasks),
-                    leadingIcon = Icons.Outlined.Schedule,
+                    leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_scheduled),
+                    leadingIconTint = AppleOrange,
                     onClick = onNavigateToScheduledTasks
                 )
                 SettingsRow(
                     title = stringResource(R.string.skills),
-                    leadingIcon = Icons.Outlined.Extension,
+                    leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_skills),
+                    leadingIconTint = ApplePurple,
                     onClick = onNavigateToSkills
                 )
                 SettingsRow(
                     title = stringResource(R.string.mcp_servers),
-                    leadingIcon = Icons.Outlined.Hub,
+                    leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_mcp),
+                    leadingIconTint = AppleTeal,
                     onClick = onNavigateToMcpServers
                 )
             }
@@ -216,12 +216,14 @@ fun SettingScreen(
             SettingsSection(title = stringResource(R.string.settings_section_app)) {
                 SettingsRow(
                     title = stringResource(R.string.tool_settings_title),
-                    leadingIcon = Icons.Outlined.Extension,
+                    leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_tools),
+                    leadingIconTint = AppleGray,
                     onClick = onNavigateToToolSettings
                 )
                 SettingsRow(
                     title = stringResource(R.string.about),
-                    leadingIcon = Icons.Outlined.Info,
+                    leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_about),
+                    leadingIconTint = AppleBlue,
                     onClick = onNavigateToAboutPage
                 )
             }
@@ -253,7 +255,9 @@ private fun ThemeModeToggleAction() {
         }
     ) {
         Icon(
-            imageVector = if (isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+            imageVector = ImageVector.vectorResource(
+                if (isDark) R.drawable.ic_settings_light_mode else R.drawable.ic_settings_dark_mode
+            ),
             contentDescription = stringResource(
                 if (isDark) R.string.switch_to_light_theme else R.string.switch_to_dark_theme
             )
@@ -273,7 +277,6 @@ fun ToolSettingsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val toolPermissionRequester = LocalToolPermissionRequester.current
     var pendingPermissionTool by remember { mutableStateOf<ResolvedToolCatalogEntry?>(null) }
-    var deniedPermissionToolNames by remember { mutableStateOf(emptySet<String>()) }
 
     LaunchedEffect(Unit) {
         settingViewModel.fetchWebSearchSettings()
@@ -314,14 +317,12 @@ fun ToolSettingsScreen(
                     mode = ToolCallingMode.Off,
                     selectedMode = webSearchSettings.toolCallingMode,
                     title = stringResource(R.string.tool_calling_mode_off),
-                    description = stringResource(R.string.tool_calling_mode_off_description),
                     onSelected = settingViewModel::updateToolCallingMode
                 )
                 ToolCallingModeItem(
                     mode = ToolCallingMode.Auto,
                     selectedMode = webSearchSettings.toolCallingMode,
                     title = stringResource(R.string.tool_calling_mode_auto),
-                    description = stringResource(R.string.tool_calling_mode_auto_description),
                     onSelected = settingViewModel::updateToolCallingMode
                 )
             }
@@ -330,15 +331,9 @@ fun ToolSettingsScreen(
                 webSearchSettings.tools.forEach { resolvedEntry ->
                     val entry = resolvedEntry.catalogEntry
                     val toolName = entry.definition.name
-                    val description = if (toolName in deniedPermissionToolNames && !resolvedEntry.isEnabled) {
-                        stringResource(R.string.tool_permission_denied_settings_description)
-                    } else {
-                        entry.settingsDescription()
-                    }
                     ToolEnabledItem(
                         toolName = toolName,
                         title = entry.settingsTitle(),
-                        description = description,
                         icon = entry.settingsIcon(),
                         enabled = resolvedEntry.isEnabled,
                         onEnabledChange = { _, enabled ->
@@ -357,19 +352,20 @@ fun ToolSettingsScreen(
                     mode = WebSearchMode.Off,
                     selectedMode = webSearchSettings.mode,
                     title = stringResource(R.string.web_search_mode_off),
-                    description = stringResource(R.string.web_search_mode_off_description),
                     onSelected = settingViewModel::updateWebSearchMode
                 )
                 WebSearchModeItem(
                     mode = WebSearchMode.Auto,
                     selectedMode = webSearchSettings.mode,
                     title = stringResource(R.string.web_search_mode_auto),
-                    description = stringResource(R.string.web_search_mode_auto_description),
                     onSelected = settingViewModel::updateWebSearchMode
                 )
             }
 
-            SettingsSection(title = stringResource(R.string.settings_section_web_search_backend)) {
+            SettingsSection(
+                title = stringResource(R.string.settings_section_web_search_backend),
+                helpText = stringResource(R.string.web_search_backend_help)
+            ) {
                 // 后端配好了但上面还是「关闭」的话，搜索工具根本不会上桌，而且一路上没有任何反馈。
                 // 把这个状态摆在用户正在看的地方，别让它静默失败。
                 if (webSearchSettings.mode == WebSearchMode.Off) {
@@ -379,14 +375,12 @@ fun ToolSettingsScreen(
                     backend = WebSearchBackend.Searxng,
                     selectedBackend = webSearchSettings.backend,
                     title = stringResource(R.string.web_search_backend_searxng),
-                    description = stringResource(R.string.web_search_backend_searxng_description),
                     onSelected = settingViewModel::updateWebSearchBackend
                 )
                 WebSearchBackendItem(
                     backend = WebSearchBackend.AnySearch,
                     selectedBackend = webSearchSettings.backend,
                     title = stringResource(R.string.web_search_backend_anysearch),
-                    description = stringResource(R.string.web_search_backend_anysearch_description),
                     onSelected = settingViewModel::updateWebSearchBackend
                 )
                 when (webSearchSettings.backend) {
@@ -417,10 +411,7 @@ fun ToolSettingsScreen(
                 pendingPermissionTool = null
                 toolPermissionRequester.requestToolPermissions(entry.definition.name) { granted ->
                     if (granted) {
-                        deniedPermissionToolNames -= entry.definition.name
                         settingViewModel.updateToolEnabled(entry.definition.name, true)
-                    } else {
-                        deniedPermissionToolNames += entry.definition.name
                     }
                 }
             },
@@ -440,33 +431,24 @@ private fun ToolCatalogEntry.settingsTitle(): String = when (settings.presentati
     "add_schedule" -> stringResource(R.string.tool_add_schedule_title)
     "set_alarm" -> stringResource(R.string.tool_set_alarm_title)
     "ask_user_question" -> stringResource(R.string.tool_ask_user_question_title)
+    ChatTaskAction.CREATE.toolName -> stringResource(R.string.tool_create_scheduled_task_title)
+    ChatTaskAction.LIST.toolName -> stringResource(R.string.tool_list_scheduled_tasks_title)
+    ChatTaskAction.UPDATE.toolName -> stringResource(R.string.tool_update_scheduled_task_title)
     else -> definition.name.replace('_', ' ').ifBlank { stringResource(R.string.tool_generic_title) }
 }
 
 @Composable
-private fun ToolCatalogEntry.settingsDescription(): String = when (settings.presentationKey) {
-    "web_search" -> stringResource(R.string.tool_web_search_description)
-    "fetch_url" -> stringResource(R.string.tool_fetch_url_description)
-    "current_datetime" -> stringResource(R.string.tool_current_datetime_description)
-    "device_location" -> stringResource(R.string.tool_device_location_description)
-    "add_schedule" -> stringResource(R.string.tool_add_schedule_description)
-    "set_alarm" -> stringResource(R.string.tool_set_alarm_description)
-    "ask_user_question" -> stringResource(R.string.tool_ask_user_question_description)
-    else -> definition.description.ifBlank { stringResource(R.string.tool_generic_description) }
-}
-
 private fun ToolCatalogEntry.settingsIcon(): ImageVector = when (settings.iconKey) {
-    "search" -> Icons.Outlined.Search
-    "language" -> Icons.Outlined.Language
-    "schedule" -> Icons.Outlined.Schedule
-    "location" -> Icons.Outlined.LocationOn
-    "event" -> Icons.Outlined.Event
-    "alarm" -> Icons.Outlined.Alarm
-    "help" -> Icons.AutoMirrored.Outlined.HelpOutline
-    else -> Icons.Outlined.Extension
+    "search" -> ImageVector.vectorResource(R.drawable.ic_settings_search)
+    "language" -> ImageVector.vectorResource(R.drawable.ic_settings_language)
+    "schedule" -> ImageVector.vectorResource(R.drawable.ic_settings_clock)
+    "location" -> ImageVector.vectorResource(R.drawable.ic_settings_location)
+    "event" -> ImageVector.vectorResource(R.drawable.ic_settings_event)
+    "alarm" -> ImageVector.vectorResource(R.drawable.ic_settings_alarm)
+    "help" -> ImageVector.vectorResource(R.drawable.ic_settings_help)
+    else -> ImageVector.vectorResource(R.drawable.ic_settings_skills)
 }
 
-/** One height for every settings card, single-line or not, so the list reads as one even rhythm. */
 private val SETTINGS_ROW_MIN_HEIGHT = 48.dp
 
 /**
@@ -476,15 +458,24 @@ private val SETTINGS_ROW_MIN_HEIGHT = 48.dp
 @Composable
 private fun SettingsSection(
     title: String,
+    helpText: String? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val materialColors = settingsMaterialColors()
-    Text(
+    Row(
         modifier = Modifier.padding(start = 16.dp, top = 28.dp, end = 16.dp, bottom = 16.dp),
-        text = title,
-        style = MaterialTheme.typography.titleSmall,
-        color = materialColors.secondaryLabel
-    )
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            modifier = Modifier.weight(1f, fill = false),
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = materialColors.secondaryLabel
+        )
+        if (helpText != null) {
+            SettingsHelpTooltipIcon(helpText = helpText)
+        }
+    }
     Column(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         content = content
@@ -494,11 +485,10 @@ private fun SettingsSection(
 @Composable
 private fun SettingsRow(
     title: String,
-    description: String? = null,
     onClick: () -> Unit,
     leadingIcon: ImageVector? = null,
+    leadingIconTint: Color? = null,
     toggleValue: Boolean? = null,
-    descriptionMaxLines: Int = 1,
     titleTrailingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null
 ) {
@@ -530,37 +520,26 @@ private fun SettingsRow(
                         imageVector = leadingIcon,
                         contentDescription = null,
                         modifier = Modifier.size(22.dp),
-                        tint = materialColors.secondaryLabel
+                        tint = leadingIconTint ?: materialColors.secondaryLabel
                     )
                 }
                 Spacer(modifier = Modifier.size(14.dp))
             }
-            Column(
-                modifier = Modifier.weight(1f)
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        modifier = Modifier.weight(1f, fill = false),
-                        text = title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = materialColors.primaryLabel
-                    )
-                    if (titleTrailingContent != null) {
-                        Spacer(modifier = Modifier.size(6.dp))
-                        titleTrailingContent()
-                    }
-                }
-                if (description != null) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = description,
-                        maxLines = descriptionMaxLines,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = materialColors.secondaryLabel
-                    )
+                Text(
+                    modifier = Modifier.weight(1f, fill = false),
+                    text = title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = materialColors.primaryLabel
+                )
+                if (titleTrailingContent != null) {
+                    Spacer(modifier = Modifier.size(6.dp))
+                    titleTrailingContent()
                 }
             }
             if (trailingContent != null) {
@@ -580,12 +559,10 @@ private fun ToolCallingModeItem(
     mode: ToolCallingMode,
     selectedMode: ToolCallingMode,
     title: String,
-    description: String,
     onSelected: (ToolCallingMode) -> Unit
 ) {
     SettingsRow(
         title = title,
-        description = description,
         onClick = { onSelected(mode) },
         trailingContent = {
             SettingsSelectionCheckmark(selected = selectedMode == mode)
@@ -597,18 +574,16 @@ private fun ToolCallingModeItem(
 private fun ToolEnabledItem(
     toolName: String,
     title: String,
-    description: String,
     icon: ImageVector,
     enabled: Boolean,
     onEnabledChange: (String, Boolean) -> Unit
 ) {
     SettingsRow(
         title = title,
-        description = description,
         onClick = { onEnabledChange(toolName, !enabled) },
         leadingIcon = icon,
+        leadingIconTint = AppleIndigo,
         toggleValue = enabled,
-        descriptionMaxLines = 2,
         trailingContent = {
             Switch(
                 checked = enabled,
@@ -624,12 +599,10 @@ private fun WebSearchModeItem(
     mode: WebSearchMode,
     selectedMode: WebSearchMode,
     title: String,
-    description: String,
     onSelected: (WebSearchMode) -> Unit
 ) {
     SettingsRow(
         title = title,
-        description = description,
         onClick = { onSelected(mode) },
         trailingContent = {
             SettingsSelectionCheckmark(selected = selectedMode == mode)
@@ -642,14 +615,11 @@ private fun WebSearchBackendItem(
     backend: WebSearchBackend,
     selectedBackend: WebSearchBackend,
     title: String,
-    description: String,
     onSelected: (WebSearchBackend) -> Unit
 ) {
     SettingsRow(
         title = title,
-        description = description,
         onClick = { onSelected(backend) },
-        descriptionMaxLines = 2,
         trailingContent = {
             SettingsSelectionCheckmark(selected = selectedBackend == backend)
         }
@@ -689,14 +659,10 @@ private fun WebSearchBaseUrlItem(
                 shape = RoundedCornerShape(10.dp),
                 colors = settingsTextFieldColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                supportingText = {
-                    Text(
-                        text = if (hasError) {
-                            stringResource(R.string.searxng_base_url_invalid)
-                        } else {
-                            stringResource(R.string.searxng_base_url_description)
-                        }
-                    )
+                supportingText = if (hasError) {
+                    { Text(stringResource(R.string.searxng_base_url_invalid)) }
+                } else {
+                    null
                 }
             )
         }
@@ -719,10 +685,7 @@ private fun AnySearchApiKeyItem(
                 singleLine = true,
                 shape = RoundedCornerShape(10.dp),
                 colors = settingsTextFieldColors(),
-                visualTransformation = PasswordVisualTransformation(),
-                supportingText = {
-                    Text(stringResource(R.string.anysearch_api_key_description))
-                }
+                visualTransformation = PasswordVisualTransformation()
             )
         }
     }
@@ -753,7 +716,8 @@ private fun PlatformItem(
     val materialColors = settingsMaterialColors()
     SettingsRow(
         title = platform.name,
-        leadingIcon = Icons.Outlined.Cloud,
+        leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_cloud),
+        leadingIconTint = AppleCyan,
         onClick = onItemClick,
         titleTrailingContent = {
             PlatformStatusIcon(enabled = platform.enabled)
@@ -791,7 +755,8 @@ fun MemoryEnabledItem(
     SettingsRow(
         title = stringResource(R.string.memory_enabled_title),
         onClick = { onCheckedChange(!memoryEnabled) },
-        leadingIcon = Icons.Outlined.Memory,
+        leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_memory),
+        leadingIconTint = ApplePink,
         trailingContent = {
             Switch(
                 checked = memoryEnabled,
@@ -810,7 +775,8 @@ fun MemoryMaintenanceNotificationsItem(
     SettingsRow(
         title = stringResource(R.string.memory_maintenance_notifications_title),
         onClick = { onCheckedChange(!enabled) },
-        leadingIcon = Icons.Outlined.Notifications,
+        leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_notifications),
+        leadingIconTint = AppleRed,
         trailingContent = {
             Switch(
                 checked = enabled,

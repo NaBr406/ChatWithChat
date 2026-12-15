@@ -48,7 +48,8 @@ internal class ChatTaskToolProvider(
         category = ToolCategory.Utility,
         defaultEnabled = true,
         isSensitive = false,
-        allowDefaultReadOnlyPrivate = true
+        allowDefaultReadOnlyPrivate = true,
+        presentationKey = action.toolName
     )
     override val securityPolicy = if (action == ChatTaskAction.LIST) {
         ToolSecurityPolicy.ReadOnlyPrivate

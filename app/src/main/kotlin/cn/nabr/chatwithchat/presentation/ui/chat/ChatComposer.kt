@@ -34,12 +34,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -61,7 +59,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -84,7 +81,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
@@ -95,8 +91,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -122,7 +116,8 @@ import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.textskill.SelectedTextSkill
 import cn.nabr.chatwithchat.data.textskill.TextSkillSelectionScope
 import cn.nabr.chatwithchat.presentation.common.LocalAttachmentPreviewLauncher
-import cn.nabr.chatwithchat.presentation.common.settingsDropdownMenuItemColors
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuItem
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuSurface
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.theme.ChatWithChatTheme
 import cn.nabr.chatwithchat.util.AttachmentNaming
@@ -169,6 +164,7 @@ fun ChatComposer(
      */
     isGenerating: Boolean = false,
     onStopButtonClick: () -> Unit = {},
+    taskHeader: (@Composable () -> Unit)? = null,
     onSendButtonClick: () -> Unit = {}
 ) {
     val localStyle = LocalTextStyle.current
@@ -183,7 +179,6 @@ fun ChatComposer(
     var isAttachmentMenuExpanded by remember { mutableStateOf(false) }
     var isAttachmentMenuMounted by remember { mutableStateOf(false) }
     var attachmentButtonBounds by remember { mutableStateOf(Rect.Zero) }
-    var composerWindowOrigin by remember { mutableStateOf(Offset.Zero) }
     var isCopyingPickedAttachments by remember { mutableStateOf(false) }
     var pendingCameraPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
     var isTextSkillSheetOpen by remember { mutableStateOf(false) }
@@ -362,10 +357,11 @@ fun ChatComposer(
         }
         ComposerExpandingLayout(
             expansion = { composerExpansion.value },
+            taskHeader = taskHeader,
             background = {
+                Box(modifier = Modifier.composerGlass(backdrop, ComposerShape))
                 Box(
                     modifier = Modifier
-                        .composerGlass(backdrop, ComposerShape)
                         // The empty part of the box (most of it once expanded) still means "type here".
                         // Screen readers reach the text field itself, so this target stays out of their tree.
                         .clearAndSetSemantics { }
@@ -419,18 +415,19 @@ fun ChatComposer(
                             .size(ComposerAttachButtonSize)
                             .onGloballyPositioned {
                                 attachmentButtonBounds = it.boundsInWindow()
-                                composerWindowOrigin = it.positionOnScreen() - it.positionInWindow()
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         // Its own glass circle only while it stands outside the input. Once it has moved
                         // inside, the input glass is already behind it and a second lens would stack.
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .graphicsLayer { alpha = 1f - composerExpansion.value.coerceIn(0f, 1f) }
-                                .composerGlass(backdrop?.let { LocalChatCompactGlassBackdrop.current ?: it }, CircleShape)
-                        )
+                        if (taskHeader == null) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .graphicsLayer { alpha = 1f - composerExpansion.value.coerceIn(0f, 1f) }
+                                    .compactComposerGlass(backdrop?.let { LocalChatCompactGlassBackdrop.current ?: it })
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .size(30.dp)
@@ -456,100 +453,27 @@ fun ChatComposer(
                         }
                         if (isAttachmentMenuMounted) {
                             ComposerActionMenu(
-                                backdrop = backdrop,
-                                composerWindowOrigin = composerWindowOrigin,
                                 expanded = isAttachmentMenuExpanded,
                                 anchorBounds = attachmentButtonBounds,
                                 onDismissRequest = { isAttachmentMenuExpanded = false },
                                 onExitFinished = { isAttachmentMenuMounted = false }
                             ) {
-                                DropdownMenuItem(
-                                    colors = settingsDropdownMenuItemColors(),
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                    text = {
-                                        Text(
-                                            text = stringResource(R.string.choose_image),
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Image,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(20.dp),
-                                            tint = materialColors.secondaryLabel
-                                        )
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 14.dp),
-                                    onClick = {
-                                        isAttachmentMenuExpanded = false
-                                        launchImagePicker()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    colors = settingsDropdownMenuItemColors(),
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                    text = {
-                                        Text(
-                                            text = stringResource(R.string.choose_document),
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Description,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(20.dp),
-                                            tint = materialColors.secondaryLabel
-                                        )
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 14.dp),
-                                    onClick = {
-                                        isAttachmentMenuExpanded = false
-                                        launchDocumentPicker()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    colors = settingsDropdownMenuItemColors(),
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                    text = { Text(stringResource(R.string.invoke_skill), style = MaterialTheme.typography.bodyMedium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Extension,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(20.dp),
-                                            tint = materialColors.secondaryLabel
-                                        )
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 14.dp),
-                                    onClick = {
-                                        isAttachmentMenuExpanded = false
-                                        isTextSkillSheetOpen = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    colors = settingsDropdownMenuItemColors(),
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                    text = {
-                                        Text(
-                                            text = stringResource(R.string.take_photo),
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.PhotoCamera,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(20.dp),
-                                            tint = materialColors.secondaryLabel
-                                        )
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 14.dp),
-                                    onClick = {
-                                        isAttachmentMenuExpanded = false
-                                        launchCameraCapture()
-                                    }
-                                )
+                                OverflowMenuItem(R.string.choose_image, Icons.Outlined.Image) {
+                                    isAttachmentMenuExpanded = false
+                                    launchImagePicker()
+                                }
+                                OverflowMenuItem(R.string.choose_document, Icons.Outlined.Description) {
+                                    isAttachmentMenuExpanded = false
+                                    launchDocumentPicker()
+                                }
+                                OverflowMenuItem(R.string.invoke_skill, Icons.Outlined.Extension) {
+                                    isAttachmentMenuExpanded = false
+                                    isTextSkillSheetOpen = true
+                                }
+                                OverflowMenuItem(R.string.take_photo, Icons.Outlined.PhotoCamera) {
+                                    isAttachmentMenuExpanded = false
+                                    launchCameraCapture()
+                                }
                             }
                         }
                     }
@@ -638,11 +562,13 @@ internal fun composerExpansionTarget(
  * Resting (`0`): `[+] [ text…            (↑) ]`. Expanded (`1`): the input box spans the full width and
  * grows a bottom strip that holds `+` at the start and send at the end. Every position and size is
  * interpolated from [expansion], read here in the measure pass, so the animation relayouts without
- * recomposing and can be reversed from any point. The text re-wraps continuously as its width changes.
+ * recomposing and can be reversed from any point. With a task header the resting row already shares
+ * the full-width surface, and the same text field stays mounted as either section grows.
  */
 @Composable
 private fun ComposerExpandingLayout(
     expansion: () -> Float,
+    taskHeader: (@Composable () -> Unit)?,
     background: @Composable () -> Unit,
     input: @Composable () -> Unit,
     attachButton: (@Composable () -> Unit)?,
@@ -650,18 +576,23 @@ private fun ComposerExpandingLayout(
     modifier: Modifier = Modifier
 ) {
     Layout(
-        contents = listOf(background, input, attachButton ?: {}, sendButton),
+        contents = listOf(background, taskHeader ?: {}, input, attachButton ?: {}, sendButton),
         modifier = modifier.fillMaxWidth()
-    ) { (backgroundMeasurables, inputMeasurables, attachMeasurables, sendMeasurables), constraints ->
+    ) { (backgroundMeasurables, headerMeasurables, inputMeasurables, attachMeasurables, sendMeasurables), constraints ->
+        val (backgroundSurface, inputTarget) = backgroundMeasurables
         val fraction = expansion().coerceIn(0f, 1f)
         val width = constraints.maxWidth
         val attachPlaceable = attachMeasurables.firstOrNull()?.measure(Constraints())
         val sendPlaceable = sendMeasurables.first().measure(Constraints())
 
-        val collapsedLeft = attachPlaceable?.let { it.width + ComposerAttachGap.roundToPx() } ?: 0
+        val hasHeader = headerMeasurables.isNotEmpty()
+        val attachSpace = attachPlaceable?.let { it.width + ComposerAttachGap.roundToPx() } ?: 0
+        val collapsedLeft = if (hasHeader) 0 else attachSpace
         val containerLeft = lerp(collapsedLeft, 0, fraction)
         val textStart = ComposerTextStartInset.roundToPx()
-        val collapsedTextWidth = width - collapsedLeft - textStart - ComposerCollapsedTextEndInset.roundToPx()
+        val collapsedTextStart = if (hasHeader && attachPlaceable != null) attachSpace else collapsedLeft + textStart
+        val textX = lerp(collapsedTextStart, textStart, fraction)
+        val collapsedTextWidth = width - collapsedTextStart - ComposerCollapsedTextEndInset.roundToPx()
         val expandedTextWidth = width - textStart - ComposerExpandedTextEndInset.roundToPx()
         val textWidth = lerp(collapsedTextWidth, expandedTextWidth, fraction).coerceAtLeast(0)
         val inputPlaceable = inputMeasurables.first().measure(
@@ -676,22 +607,30 @@ private fun ComposerExpandingLayout(
         val toolbarHeight = ComposerToolbarHeight.roundToPx()
         val expandedTextTop = ComposerExpandedTextTop.roundToPx()
         val expandedHeight = expandedTextTop + textHeight + ComposerExpandedTextBottomGap.roundToPx() + toolbarHeight
-        val height = lerp(collapsedHeight, expandedHeight, fraction)
-        val backgroundPlaceable = backgroundMeasurables.first().measure(
-            Constraints.fixed((width - containerLeft).coerceAtLeast(0), height)
+        val inputHeight = lerp(collapsedHeight, expandedHeight, fraction)
+        val headerPlaceable = headerMeasurables.firstOrNull()?.measure(
+            Constraints(minWidth = width, maxWidth = width, maxHeight = (constraints.maxHeight - inputHeight).coerceAtLeast(0))
         )
+        val headerHeight = headerPlaceable?.height ?: 0
+        val height = headerHeight + inputHeight
+        val containerWidth = (width - containerLeft).coerceAtLeast(0)
+        val backgroundPlaceable = backgroundSurface.measure(Constraints.fixed(containerWidth, height))
+        val targetPlaceable = inputTarget.measure(Constraints.fixed(containerWidth, inputHeight))
 
         layout(width, height) {
             backgroundPlaceable.placeRelative(containerLeft, 0)
+            targetPlaceable.placeRelative(containerLeft, headerHeight)
+            headerPlaceable?.placeRelative(0, 0)
             inputPlaceable.placeRelative(
-                x = containerLeft + textStart,
-                y = lerp((collapsedHeight - textHeight) / 2, expandedTextTop, fraction)
+                x = textX,
+                y = headerHeight + lerp((collapsedHeight - textHeight) / 2, expandedTextTop, fraction)
             )
             attachPlaceable?.let { placeable ->
                 val toolbarInset = (toolbarHeight - placeable.height) / 2
+                val collapsedTop = if (hasHeader) headerHeight + (inputHeight - placeable.height) / 2 else height - placeable.height
                 placeable.placeRelative(
-                    x = lerp(0, toolbarInset, fraction),
-                    y = lerp(height - placeable.height, height - toolbarInset - placeable.height, fraction)
+                    x = if (hasHeader) toolbarInset else lerp(0, toolbarInset, fraction),
+                    y = lerp(collapsedTop, height - toolbarInset - placeable.height, fraction)
                 )
             }
             val sendToolbarInset = (toolbarHeight - sendPlaceable.height) / 2
@@ -701,7 +640,7 @@ private fun ComposerExpandingLayout(
                     width - sendToolbarInset - sendPlaceable.width,
                     fraction
                 ),
-                y = lerp((height - sendPlaceable.height) / 2, height - sendToolbarInset - sendPlaceable.height, fraction)
+                y = lerp(headerHeight + (inputHeight - sendPlaceable.height) / 2, height - sendToolbarInset - sendPlaceable.height, fraction)
             )
         }
     }
@@ -843,17 +782,12 @@ private fun TextSkillSelectionSheet(
  */
 @Composable
 private fun ComposerActionMenu(
-    backdrop: Backdrop?,
-    composerWindowOrigin: Offset,
     expanded: Boolean,
     anchorBounds: Rect,
     onDismissRequest: () -> Unit,
     onExitFinished: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val popupBackdrop = remember(backdrop, composerWindowOrigin) {
-        backdrop?.let { WindowAlignedBackdrop(it, composerWindowOrigin) }
-    }
     val windowMarginPx = with(LocalDensity.current) { ATTACHMENT_MENU_WINDOW_MARGIN_DP.dp.roundToPx() }
     val positionProvider = remember(anchorBounds, windowMarginPx) {
         ComposerBottomAnchoredPositionProvider(anchorBounds, windowMarginPx)
@@ -880,14 +814,7 @@ private fun ComposerActionMenu(
                 transformOrigin = TransformOrigin(0f, 1f)
             ) + fadeOut(animationSpec = tween(durationMillis = 90))
         ) {
-            Column(
-                modifier = Modifier
-                    .width(ATTACHMENT_MENU_WIDTH_DP.dp)
-                    .composerGlass(popupBackdrop, RoundedCornerShape(12.dp))
-                    .clip(RoundedCornerShape(12.dp))
-                    .padding(vertical = 8.dp),
-                content = content
-            )
+            OverflowMenuSurface(content)
         }
     }
 }
@@ -1296,7 +1223,6 @@ private val DOCUMENT_MIME_EXTENSIONS = mapOf(
 
 private const val MAX_ATTACHMENT_EXTENSION_LENGTH = 12
 private const val CAMERA_PENDING_PREFIX = "camera_pending_"
-private const val ATTACHMENT_MENU_WIDTH_DP = 200
 private const val ATTACHMENT_MENU_WINDOW_MARGIN_DP = 8
 
 /**
