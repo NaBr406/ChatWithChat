@@ -79,22 +79,34 @@ function Resolve-AndroidSdkPath {
 }
 
 function Get-ConnectedDeviceSerial {
-    param([string]$AdbPath)
+    param(
+        [string]$AdbPath,
+        [string]$RequestedSerial = $DeviceSerial,
+        [string]$RequestedAvdName = $AvdName
+    )
 
-    $deviceLines = & $AdbPath devices | Where-Object { $_ -match "^(?<serial>\S+)\s+device(\s|$)" }
-    if (-not [string]::IsNullOrWhiteSpace($DeviceSerial)) {
-        foreach ($line in $deviceLines) {
-            if ($line -match "^$([regex]::Escape($DeviceSerial))\s+device(\s|$)") {
-                return $DeviceSerial
+    $devices = & $AdbPath devices
+    if ($LASTEXITCODE -ne 0) { throw "adb devices failed with exit code $LASTEXITCODE." }
+    foreach ($line in $devices) {
+        if ($line -notmatch '^(?<serial>\S+)\s+device(\s|$)') { continue }
+        $serial = $Matches.serial
+        if ($RequestedSerial) {
+            if ($serial -cne $RequestedSerial) { continue }
+        } elseif ($serial -notmatch '^emulator-\d+$') {
+            continue
+        }
+
+        if ($RequestedAvdName) {
+            $runningAvdName = Get-RunningAvdName -AdbPath $AdbPath -Serial $serial
+            if ($runningAvdName -cne $RequestedAvdName) {
+                if ($RequestedSerial -and $runningAvdName) {
+                    throw "Device '$serial' is running AVD '$runningAvdName', expected '$RequestedAvdName'."
+                }
+                continue
             }
         }
-        return $null
-    }
 
-    foreach ($line in $deviceLines) {
-        if ($line -match "^(?<serial>emulator-\d+)\s+device(\s|$)") {
-            return $Matches.serial
-        }
+        return $serial
     }
 
     return $null
@@ -148,25 +160,39 @@ function Get-RunningAvdName {
         [string]$Serial
     )
 
+    if ($Serial -notmatch '^emulator-\d+$') { return $null }
+    $ErrorActionPreference = "Continue"
     $output = @(
         & $AdbPath -s $Serial emu avd name 2>$null |
             Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne "OK" }
     )
-    if (-not $output) { return $null }
-    return "$($output[0])".Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $output) { return $null }
+    return $output[0].Trim()
+}
+
+function Get-EmulatorProcesses {
+    param([string]$AvdName)
+
+    $processes = Get-CimInstance Win32_Process -Filter "Name = 'emulator.exe' OR Name LIKE 'qemu-system%.exe'" -ErrorAction SilentlyContinue
+    if (-not $AvdName) { return $processes }
+
+    $escapedAvdName = [regex]::Escape($AvdName)
+    $avdPattern = '(?:^|\s)(?:-avd\s+(?:"{0}"|{0})|"@{0}"|@{0})(?:\s|$)' -f $escapedAvdName
+    return $processes | Where-Object { $_.CommandLine -cmatch $avdPattern }
 }
 
 function Test-IsHeadlessEmulator {
-    param([string]$Serial)
+    param(
+        [string]$AvdName,
+        [int]$Port
+    )
 
-    $port = Get-EmulatorPort $Serial
-    if ($null -eq $port) { return $false }
-
-    $portPattern = "(?:^|\s)-port\s+$port(?:\s|$)"
-    $process = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    if (-not $AvdName) { return $false }
+    $process = Get-EmulatorProcesses $AvdName |
         Where-Object {
-            $_.Name -match '^(emulator|qemu-system.*)\.exe$' -and
-            $_.CommandLine -match $portPattern -and
+            if ($_.CommandLine -match '(?:^|\s)-ports?\s+"?(?<port>\d+)(?:[,"\s]|$)' -and [int]$Matches.port -ne $Port) {
+                return $false
+            }
             $_.CommandLine -match '(?:^|\s)-no-window(?:\s|$)'
         } |
         Select-Object -First 1
@@ -177,12 +203,10 @@ function Test-IsHeadlessEmulator {
 function Wait-ForRunningEmulatorRegistration {
     param([string]$AdbPath)
 
-    $emulatorProcess = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '^(emulator|qemu-system.*)\.exe$' } |
-        Select-Object -First 1
-    if (-not $emulatorProcess) { return $null }
+    if ($DeviceSerial -and $DeviceSerial -notmatch '^emulator-\d+$') { return $null }
+    if (-not (Get-EmulatorProcesses $AvdName)) { return $null }
 
-    $deadline = (Get-Date).AddSeconds(10)
+    $deadline = (Get-Date).AddSeconds([Math]::Min(10, $BootTimeoutSeconds))
     do {
         Start-Sleep -Milliseconds 500
         $serial = Get-ConnectedDeviceSerial $AdbPath
@@ -199,6 +223,7 @@ function Stop-Emulator {
     )
 
     & $AdbPath -s $Serial emu kill | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not stop headless emulator '$Serial'." }
     $deadline = (Get-Date).AddSeconds(30)
     do {
         Start-Sleep -Seconds 1
@@ -217,21 +242,21 @@ function Show-EmulatorWindow {
 
     if ([string]::IsNullOrWhiteSpace($AvdName)) { return $false }
 
-    $escapedAvdName = [regex]::Escape($AvdName)
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     do {
-        $windowProcess = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-            Where-Object {
-                $_.Name -match '^(emulator|qemu-system.*)\.exe$' -and
-                $_.CommandLine -match "(?:^|\s)-avd\s+$escapedAvdName(?:\s|$)"
-            } |
+        $windowProcess = Get-EmulatorProcesses $AvdName |
             ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue } |
             Where-Object { $_.MainWindowHandle -ne 0 } |
             Select-Object -First 1
 
         if ($windowProcess) {
-            $shell = New-Object -ComObject WScript.Shell
-            return $shell.AppActivate($windowProcess.Id)
+            try {
+                $shell = New-Object -ComObject WScript.Shell
+                [void]$shell.AppActivate($windowProcess.Id)
+            } catch {
+                Write-Verbose "Could not activate the emulator window: $_"
+            }
+            return $true
         }
 
         Start-Sleep -Milliseconds 500
@@ -247,76 +272,82 @@ function Ensure-DeviceBooted {
     )
 
     & $AdbPath start-server | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "adb start-server failed with exit code $LASTEXITCODE." }
+
     $serial = Get-ConnectedDeviceSerial $AdbPath
     if (-not $serial) {
         $serial = Wait-ForRunningEmulatorRegistration $AdbPath
     }
     $runningAvdName = $null
-    $emulatorPort = $null
+    $targetAvdName = $AvdName
+    $targetSerial = $DeviceSerial
 
-    if ($serial -and $serial -match '^emulator-') {
+    if ($serial -match '^emulator-\d+$' -and -not $Headless) {
         $runningAvdName = Get-RunningAvdName -AdbPath $AdbPath -Serial $serial
-        if (-not $Headless -and (Test-IsHeadlessEmulator $serial)) {
-            $emulatorPort = Get-EmulatorPort $serial
-            Write-Step "Restarting headless emulator '$serial' with a visible window"
+        if (Test-IsHeadlessEmulator -AvdName $runningAvdName -Port (Get-EmulatorPort $serial)) {
+            Write-Step "Restarting headless emulator '$serial' ($runningAvdName) with a visible window"
             Stop-Emulator -AdbPath $AdbPath -Serial $serial
-            $script:AvdName = $runningAvdName
+            $targetAvdName = $runningAvdName
+            $targetSerial = $serial
             $serial = $null
         }
     }
 
-    if (-not $serial -and -not [string]::IsNullOrWhiteSpace($DeviceSerial)) {
-        if ($DeviceSerial -notmatch '^emulator-\d+$') {
-            throw "Requested device '$DeviceSerial' is not connected."
-        }
-        $emulatorPort = Get-EmulatorPort $DeviceSerial
-    }
-
     if (-not $serial) {
-        if ([string]::IsNullOrWhiteSpace($AvdName)) {
-            $script:AvdName = Get-PreferredAvdName $EmulatorPath
+        if ($targetSerial -and $targetSerial -notmatch '^emulator-\d+$') {
+            throw "Requested device '$targetSerial' is not connected."
+        }
+        if (-not $targetAvdName) {
+            $targetAvdName = Get-PreferredAvdName $EmulatorPath
         }
 
-        $arguments = @("-avd", $script:AvdName, "-no-snapshot")
-        if ($null -ne $emulatorPort) { $arguments += @("-port", "$emulatorPort") }
-        if ($Headless) { $arguments += "-no-window" }
+        $arguments = @("-avd", ('"{0}"' -f $targetAvdName), "-no-snapshot")
+        if ($targetSerial) { $arguments += @("-port", "$(Get-EmulatorPort $targetSerial)") }
 
-        Write-Step "Starting emulator '$script:AvdName'"
-        Start-Process -FilePath $EmulatorPath -ArgumentList $arguments | Out-Null
+        $startOptions = @{}
+        if ($Headless) {
+            $arguments += "-no-window"
+            $startOptions.WindowStyle = "Hidden"
+        }
+        Write-Step "Starting emulator '$targetAvdName'"
+        $emulatorProcess = Start-Process -FilePath $EmulatorPath -ArgumentList $arguments -PassThru @startOptions
 
         $deviceDeadline = (Get-Date).AddSeconds($BootTimeoutSeconds)
         do {
-            Start-Sleep -Seconds 5
-            $serial = Get-ConnectedDeviceSerial $AdbPath
-            if ((Get-Date) -gt $deviceDeadline) {
-                throw "Timed out waiting for emulator device registration."
+            $serial = Get-ConnectedDeviceSerial -AdbPath $AdbPath -RequestedSerial $targetSerial -RequestedAvdName $targetAvdName
+            if ($serial) { break }
+            if ($emulatorProcess.HasExited -and $emulatorProcess.ExitCode -ne 0) {
+                throw "Emulator '$targetAvdName' exited with code $($emulatorProcess.ExitCode) before registering with adb."
             }
-        } until ($serial)
+            if ((Get-Date) -ge $deviceDeadline) {
+                throw "Timed out waiting for emulator '$targetAvdName' to register with adb."
+            }
+            Start-Sleep -Seconds 2
+        } while ($true)
     } else {
         Write-Step "Using connected device '$serial'"
     }
 
-    & $AdbPath -s $serial wait-for-device
-
-
     $bootDeadline = (Get-Date).AddSeconds($BootTimeoutSeconds)
-    do {
-        $bootCompleted = (& $AdbPath -s $serial shell getprop sys.boot_completed 2>$null).Trim()
-        $bootAnim = (& $AdbPath -s $serial shell getprop init.svc.bootanim 2>$null).Trim()
-        if ($bootCompleted -eq "1" -and ($bootAnim -eq "stopped" -or [string]::IsNullOrWhiteSpace($bootAnim))) {
-            break
-        }
-
-        Write-Step "Waiting for Android boot: boot_completed=$bootCompleted bootanim=$bootAnim"
-        Start-Sleep -Seconds 5
-        if ((Get-Date) -gt $bootDeadline) {
-            throw "Timed out waiting for Android boot completion."
-        }
-    } while ($true)
-
     $previousErrorActionPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
+        do {
+            $bootCompleted = ((& $AdbPath -s $serial shell getprop sys.boot_completed 2>$null) -join "").Trim()
+            if ($bootCompleted -eq "1") {
+                $bootAnim = ((& $AdbPath -s $serial shell getprop init.svc.bootanim 2>$null) -join "").Trim()
+                if ($LASTEXITCODE -eq 0 -and ($bootAnim -eq "stopped" -or -not $bootAnim)) {
+                    break
+                }
+            }
+
+            if ((Get-Date) -ge $bootDeadline) {
+                throw "Timed out waiting for Android boot completion on '$serial'."
+            }
+            Write-Step "Waiting for Android boot on '$serial'"
+            Start-Sleep -Seconds 5
+        } while ($true)
+
         & $AdbPath -s $serial shell cmd package wait-for-handler --timeout 60000 2>$null | Out-Null
     } finally {
         $ErrorActionPreference = $previousErrorActionPreference
@@ -324,8 +355,8 @@ function Ensure-DeviceBooted {
 
     & $AdbPath -s $serial shell input keyevent 82 | Out-Null
 
-    if (-not $Headless -and $serial -match '^emulator-') {
-        if ([string]::IsNullOrWhiteSpace($runningAvdName)) {
+    if (-not $Headless -and $serial -match '^emulator-\d+$') {
+        if (-not $runningAvdName) {
             $runningAvdName = Get-RunningAvdName -AdbPath $AdbPath -Serial $serial
         }
         if (-not (Show-EmulatorWindow -AvdName $runningAvdName)) {
@@ -463,7 +494,7 @@ function Install-And-Launch {
     if (-not $Headless -and $Serial -match '^emulator-') {
         $runningAvdName = Get-RunningAvdName -AdbPath $AdbPath -Serial $Serial
         if (-not (Show-EmulatorWindow -AvdName $runningAvdName)) {
-            throw "App launched, but the emulator window could not be brought to the foreground."
+            throw "App launched, but the emulator window could not be found."
         }
     }
 
