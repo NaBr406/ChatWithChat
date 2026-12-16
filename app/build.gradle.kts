@@ -32,6 +32,10 @@ val memoryTestInstrumentationRunner = providers.gradleProperty("memoryTestInstru
 require(memoryTestInstrumentationRunner.isNotBlank()) {
     "memoryTestInstrumentationRunner must not be blank"
 }
+val cloudLabParallel = providers.gradleProperty("cwcCloudLabParallel")
+    .orElse("false")
+    .map(String::toBooleanStrict)
+    .get()
 val supportedApkAbis = setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 val apkAbi = providers.gradleProperty("chatWithChatApkAbi").orNull
     ?.trim()
@@ -123,6 +127,9 @@ extensions.configure<ApplicationExtension> {
 
     buildTypes {
         debug {
+            if (cloudLabParallel) {
+                applicationIdSuffix = ".cloudlab"
+            }
             manifestPlaceholders["xiaomiSuperIslandDebug"] = "true"
         }
         release {
@@ -159,6 +166,9 @@ extensions.configure<ApplicationExtension> {
         }
     }
     sourceSets {
+        if (cloudLabParallel) {
+            getByName("debug").manifest.srcFile("src/cloudLabParallel/AndroidManifest.xml")
+        }
         getByName("androidTest").assets.directories.add("$projectDir/schemas")
     }
 }

@@ -2,6 +2,20 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application>
+        <activity
+            android:name=".debug.cloud.CloudLabActivity"
+            android:exported="false"
+            android:label="CWC 云会话 · 调试" />
+        <activity-alias
+            android:name=".debug.cloud.CloudLabLauncher"
+            android:exported="true"
+            android:label="CWC 云会话 · 调试"
+            android:targetActivity=".debug.cloud.CloudLabActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <receiver
             android:name=".debug.MemorySeedReceiver"
             android:exported="true">
