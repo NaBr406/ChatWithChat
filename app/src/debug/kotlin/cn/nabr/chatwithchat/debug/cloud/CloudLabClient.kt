@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Cookie
@@ -31,7 +32,13 @@ internal enum class CloudLabTarget(internal val hostName: String) {
 }
 
 @Serializable
-internal data class CloudLabThread(val id: String, val title: String, val revision: Int, val archived: Boolean = false)
+internal data class CloudLabThread(
+    val id: String,
+    val title: String,
+    val revision: Int,
+    val archived: Boolean = false,
+    val memoryEnabled: Boolean? = null
+)
 
 @Serializable
 internal data class CloudLabRun(
@@ -40,7 +47,8 @@ internal data class CloudLabRun(
     val status: String,
     val input: String,
     val text: String,
-    val lastSeq: Int
+    val lastSeq: Int,
+    val memoryState: String? = null
 )
 
 @Serializable
@@ -54,6 +62,29 @@ internal data class CloudLabStart(val run: CloudLabRun, val revision: Int)
 
 @Serializable
 internal data class CloudLabEvent(val runId: String, val seq: Int, val type: String, val payload: JsonObject)
+
+// The decision is an optional status field. Later deltas, terminal status
+// and a cancel reply may omit it; they do not undo the earlier decision.
+internal fun CloudLabRun.applyEvent(event: CloudLabEvent): CloudLabRun {
+    check(id == event.runId && event.seq == lastSeq + 1)
+    return when (event.type) {
+        "delta" -> copy(
+            text = text + (event.payload["text"] as JsonPrimitive).content,
+            lastSeq = event.seq
+        )
+        "status" -> copy(
+            status = (event.payload["status"] as JsonPrimitive).content,
+            lastSeq = event.seq,
+            memoryState = (event.payload["memoryState"] as? JsonPrimitive)
+                ?.takeIf { it.isString }?.content ?: memoryState
+        )
+        else -> throw IOException("Invalid cloud stream event")
+    }
+}
+
+internal fun CloudLabRun.applyCancellation(reply: CloudLabRun): CloudLabRun =
+    if (id == reply.id && reply.lastSeq >= lastSeq) reply.copy(memoryState = reply.memoryState ?: memoryState)
+    else this
 
 internal class CloudLabHttpException(val status: Int) : IOException("Cloud lab HTTP " + status)
 

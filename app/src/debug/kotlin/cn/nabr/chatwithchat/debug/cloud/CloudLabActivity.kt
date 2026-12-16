@@ -48,13 +48,13 @@ import java.io.IOException
 import java.util.UUID
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonPrimitive
 
 class CloudLabActivity : ComponentActivity() {
     private val lab by viewModels<CloudLabViewModel>()
@@ -99,7 +99,32 @@ private suspend fun readCertificate(resolver: ContentResolver, uri: Uri): CloudL
         CloudLabTlsTrust.parse(bytes)
     }
 
-internal class CloudLabViewModel : ViewModel() {
+internal fun CloudLabThread.memoryLabel(): String? = when {
+    archived || memoryEnabled == null -> null
+    memoryEnabled -> "云端记忆已开启，只处理开启后发到本会话的消息。"
+    else -> "云端记忆已关闭，普通聊天仍可使用最近最多 4 轮原文。"
+}
+
+// Never infer an earlier turn from the current switch or display a raw server
+// string. Ordinary, archived and unknown protocol versions show no extra label.
+internal fun CloudLabThread.memoryLabel(run: CloudLabRun): String? {
+    if (archived || memoryEnabled == null) return null
+    return when (run.memoryState) {
+        "off" -> "本轮记忆已关闭，使用普通聊天上下文"
+        "recent" -> "本轮仅使用本会话近期原文"
+        "observed" -> "本轮上下文包含本会话的云端记忆"
+        "unavailable" -> "云端记忆不可用，本轮未使用"
+        "budget" -> "超出上下文预算，本轮未使用云端记忆"
+        "backlog" -> "有待处理记录，本轮未使用云端记忆"
+        "catching-up" -> "正在补处理记录，本轮未使用云端记忆"
+        else -> null
+    }
+}
+
+internal class CloudLabViewModel : ViewModel {
+    constructor() : super()
+    internal constructor(scope: CoroutineScope) : super(scope)
+
     var connected by mutableStateOf(false)
         private set
     var threads by mutableStateOf(emptyList<CloudLabThread>())
@@ -281,6 +306,26 @@ internal class CloudLabViewModel : ViewModel() {
         if (snapshot.thread.archived || runs.any { it.clientTurnId == pending?.clientTurnId }) pending = null
     }
 
+    private fun unavailableThread(id: String) {
+        threads = threads.filterNot { it.id == id }
+        if (thread?.id == id) {
+            stopWatching()
+            thread = null
+            runs = emptyList()
+            pending = null
+        }
+        note = "该云端会话已不可用，已从调试列表移除。"
+    }
+
+    private suspend fun snapshotOrUnavailable(api: CloudLabClient, id: String, owner: Long): CloudLabSnapshot? =
+        try {
+            api.getThread(id).takeIf { owner == epoch }
+        } catch (error: CloudLabHttpException) {
+            if (error.status != 404) throw error
+            if (epoch == owner) unavailableThread(id)
+            null
+        }
+
     fun refresh() {
         val api = client ?: return
         val selected = thread
@@ -288,12 +333,13 @@ internal class CloudLabViewModel : ViewModel() {
         stopWatching()
         action { owner ->
             val all = api.listThreads()
-            val snapshot = selected?.let { api.getThread(it.id) }
-            if (epoch == owner) {
-                threads = all
-                if (snapshot != null) showSnapshot(snapshot)
-                note = if (pending != null) "上次发送仍未确认。" else "已刷新。"
+            if (epoch != owner) return@action
+            threads = all
+            if (selected != null) {
+                val snapshot = snapshotOrUnavailable(api, selected.id, owner) ?: return@action
+                showSnapshot(snapshot)
             }
+            note = if (pending != null) "上次发送仍未确认。" else "已刷新。"
         }
     }
 
@@ -302,11 +348,9 @@ internal class CloudLabViewModel : ViewModel() {
         if (busy || pending != null) return
         stopWatching()
         action { owner ->
-            val result = api.getThread(id)
-            if (epoch == owner) {
-                showSnapshot(result)
-                note = if (result.thread.archived) "已打开只读备份。" else "会话已打开。"
-            }
+            val result = snapshotOrUnavailable(api, id, owner) ?: return@action
+            showSnapshot(result)
+            note = if (result.thread.archived) "已打开只读备份。" else "会话已打开。"
         }
     }
 
@@ -334,8 +378,7 @@ internal class CloudLabViewModel : ViewModel() {
         pending = draft
         action { owner ->
             if (retry) {
-                val snapshot = api.getThread(selected.id)
-                if (epoch != owner) return@action
+                val snapshot = snapshotOrUnavailable(api, selected.id, owner) ?: return@action
                 showSnapshot(snapshot)
                 if (snapshot.thread.archived) return@action
                 if (pending == null) {
@@ -348,9 +391,10 @@ internal class CloudLabViewModel : ViewModel() {
                 api.createRun(selected.id, draft)
             } catch (error: CloudLabHttpException) {
                 if (owner == epoch && error.status in 400..499 && error.status != 408) {
-                    if (error.status == 409) {
-                        val snapshot = api.getThread(selected.id)
-                        if (owner == epoch) showSnapshot(snapshot)
+                    // A missing run endpoint does not prove the thread is gone.
+                    if (error.status == 404 || error.status == 409) {
+                        val snapshot = snapshotOrUnavailable(api, selected.id, owner) ?: return@action
+                        showSnapshot(snapshot)
                     }
                     if (owner == epoch) pending = null
                 }
@@ -358,7 +402,7 @@ internal class CloudLabViewModel : ViewModel() {
             }
             if (epoch == owner) {
                 pending = null
-                thread = selected.copy(revision = result.revision)
+                thread = (thread ?: selected).copy(revision = result.revision)
                 runs = runs.filterNot { it.id == result.run.id } + result.run
                 follow()
             }
@@ -395,20 +439,7 @@ internal class CloudLabViewModel : ViewModel() {
                         if (epoch != owner || watching != streamEpoch || event.runId != run.id) continue
                         val previous = runs.firstOrNull { it.id == run.id } ?: continue
                         if (event.seq <= previous.lastSeq) continue
-                        check(event.seq == previous.lastSeq + 1)
-                        val revised = when (event.type) {
-                            "delta" -> previous.copy(
-                                text = previous.text +
-                                    (event.payload["text"] as JsonPrimitive).content,
-                                lastSeq = event.seq
-                            )
-                            "status" -> previous.copy(
-                                status =
-                                (event.payload["status"] as JsonPrimitive).content,
-                                lastSeq = event.seq
-                            )
-                            else -> previous.copy(lastSeq = event.seq)
-                        }
+                        val revised = previous.applyEvent(event)
                         runs = runs.map { if (it.id == run.id) revised else it }
                     }
                 }
@@ -437,7 +468,7 @@ internal class CloudLabViewModel : ViewModel() {
             val result = api.cancelRun(run.id)
             if (owner == epoch) {
                 stopWatching()
-                runs = runs.map { if (it.id == run.id && result.lastSeq >= it.lastSeq) result else it }
+                runs = runs.map { if (it.id == run.id) it.applyCancellation(result) else it }
                 note = "已收到停止结果，已生成片段仍保留。"
             }
         }
@@ -656,6 +687,9 @@ private fun CloudLabScreen(lab: CloudLabViewModel) {
         val currentThread = lab.thread
         if (currentThread != null) {
             if (currentThread.archived) item { Text("只读备份，不可发送或续接生成。") }
+            currentThread.memoryLabel()?.let { label ->
+                item { Text(label, style = MaterialTheme.typography.bodySmall) }
+            }
             items(lab.runs, key = { "run:" + it.id }) { run ->
                 val status = when (run.status) {
                     "queued" -> "排队"
@@ -668,6 +702,9 @@ private fun CloudLabScreen(lab: CloudLabViewModel) {
                     Text("你：${run.input}")
                     if (currentThread.archived) Text("备份记录 · $status")
                     else Text("模拟助手 · $status · 游标 ${run.lastSeq}")
+                    currentThread.memoryLabel(run)?.let { label ->
+                        Text(label, style = MaterialTheme.typography.bodySmall)
+                    }
                     if (run.text.isNotEmpty()) Text(run.text)
                 }
             }
