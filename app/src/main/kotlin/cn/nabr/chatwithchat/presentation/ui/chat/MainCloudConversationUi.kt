@@ -311,6 +311,15 @@ private fun MainCloudContinuationPanel(state:MainCloudState, session:MainCloudCo
             Text("模型答复", style = MaterialTheme.typography.titleSmall)
             Text(reply.answer)
             Text(cloudContinuationCitationNotice(reply.source))
+            continuationCitation(selected,reply)?.let { ref ->
+                TextButton(enabled=ready,onClick={session.inspectContinuationCitation(reply)}){
+                    Text("查看这条来源原文")
+                }
+                state.continuationQuote?.takeIf{it.source==ref}?.let{quote->
+                    Text("服务器核对的用户原文",style=MaterialTheme.typography.titleSmall)
+                    Text(quote.text)
+                }
+            }
         }
     }else{
         Text(if(state.selectionKnown)"尚未授权来源会话。" else "可核对已有授权或明确查看来源。")

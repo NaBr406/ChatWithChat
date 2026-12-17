@@ -42,6 +42,7 @@ internal data class MainCloudState(
     val selectionKnown: Boolean = false,
     val memorySelection: CloudMemorySelection? = null,
     val continuationAnswer: CloudMemoryQuestionAnswer? = null,
+    val continuationQuote: CloudChatSourceQuote? = null,
     val memoryEnabled: Boolean? = null,
     val unresolved: Boolean = false,
     val note: String = "",
@@ -327,12 +328,12 @@ internal class MainCloudConversation(
         }
     }
     fun dismissContinuation(){
-        panel++;data.update{it.copy(continuationOpen=false,sourceRefs=null,sourceQuote=null,selectionKnown=false,memorySelection=null,continuationAnswer=null)}
+        panel++;data.update{it.copy(continuationOpen=false,sourceRefs=null,sourceQuote=null,selectionKnown=false,memorySelection=null,continuationAnswer=null,continuationQuote=null)}
     }
     private fun panelRequest(block:suspend(CloudChatClient,CloudChatThread,()->Boolean)->Unit){
         val client=api?:return;val t=remote?:return
         if(!mutableTarget()||!state.value.allowsContinuation||t.memoryEnabled!=true)return
-        val epoch=++panel;data.update{it.copy(continuationOpen=true,continuationAnswer=null)}
+        val epoch=++panel;data.update{it.copy(continuationOpen=true,continuationAnswer=null,continuationQuote=null)}
         action{
             fun valid()=current()&&panel==epoch&&api===client&&remote==t
             block(client,t,::valid)
@@ -384,6 +385,24 @@ internal class MainCloudConversation(
             val after=c.getMemorySelection(t.id)
             if(now()){projectSelection(after);if(after==selection)data.update{it.copy(continuationAnswer=answer)}
                 else explain("续聊授权已变化，未显示答复。")}
+        }
+    }
+    fun inspectContinuationCitation(displayed: CloudMemoryQuestionAnswer){
+        val snapshot=state.value
+        val selection=snapshot.memorySelection?.takeIf{snapshot.selectionKnown}?:return
+        if(!snapshot.continuationOpen||snapshot.continuationAnswer!=displayed||
+            continuationCitation(selection,displayed)==null)return
+        panelRequest{client,target,now->
+            // Withhold the old answer and quote until the same active grant is confirmed twice.
+            data.update{it.copy(selectionKnown=false,memorySelection=null,sourceRefs=null,sourceQuote=null)}
+            val verified=readContinuationCitation(selection,displayed,now,
+                {client.getMemorySelection(target.id)},
+                {client.getMemorySource(target.id,target.revision,it)})
+            if(now()){
+                if(verified!=null)data.update{it.copy(selectionKnown=true,memorySelection=selection,
+                    continuationAnswer=displayed,continuationQuote=verified)}
+                else explain("无法核对这条续聊原文，旧答复已隐藏。请刷新后重新核对授权。")
+            }
         }
     }
     fun revokeContinuation(){
