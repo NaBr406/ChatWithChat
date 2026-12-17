@@ -49,6 +49,10 @@ internal data class MainCloudState(
     val runs: List<CloudChatRun> = emptyList()
 ) {
     val allowsContinuation: Boolean get() = memoryAvailable != false && continuationAvailable != false
+    val composerContinuation: CloudMemorySelection? get() =
+        memorySelection?.takeIf { selected && connected && conversation && conversationId != null &&
+            selectionKnown && allowsContinuation && continuationOpen && memoryEnabled == true &&
+            snapshotFresh && !busy && !unresolved && !archived && !peerRunActive && !deleteUnconfirmed }
 }
 
 internal class CloudMemoryEnableConfirmation(
@@ -85,6 +89,17 @@ internal inline fun routeMainComposer(cloudSelected:Boolean,text:String,hasAttac
     if(!cloudSelected) direct()
     else if(supportsMainCloudDraft(text,hasAttachments,hasTextSkills)) cloud(text)
     else blockedCloud()
+}
+
+/** Explicit second composer action. It is deliberately not part of routeMainComposer. */
+internal fun submitScopedComposerDraft(
+    state: MainCloudState, displayedThreadId: String, displayedGrant: CloudMemorySelection,
+    text: String, hasAttachments: Boolean, hasTextSkills: Boolean,
+    submit: (String) -> Boolean
+): Boolean {
+    if (state.conversationId != displayedThreadId || state.composerContinuation != displayedGrant ||
+        hasAttachments || hasTextSkills || !validSourceQuestion(text)) return false
+    return submit(text)
 }
 
 internal class MainCloudConversation(
@@ -372,9 +387,9 @@ internal class MainCloudConversation(
             }
         }
     }
-    fun askContinuation(question:String){
-        val selection=state.value.memorySelection?.takeIf{state.value.selectionKnown}?:return
-        if(!validSourceQuestion(question))return
+    fun askContinuation(question:String):Boolean{
+        val selection=state.value.composerContinuation?:return false
+        if(!mutableTarget()||!validSourceQuestion(question))return false
         panelRequest{c,t,now->
             data.update{it.copy(selectionKnown=false,memorySelection=null,sourceRefs=null,sourceQuote=null)}
             val before=c.getMemorySelection(t.id)
@@ -386,6 +401,7 @@ internal class MainCloudConversation(
             if(now()){projectSelection(after);if(after==selection)data.update{it.copy(continuationAnswer=answer)}
                 else explain("续聊授权已变化，未显示答复。")}
         }
+        return true
     }
     fun inspectContinuationCitation(displayed: CloudMemoryQuestionAnswer){
         val snapshot=state.value

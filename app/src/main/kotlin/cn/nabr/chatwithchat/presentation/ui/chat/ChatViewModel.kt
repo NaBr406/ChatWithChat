@@ -389,6 +389,21 @@ class ChatViewModel @Inject constructor(
         cloudConversation.selectCloud()
     }
 
+    internal fun askScopedContinuationFromComposer(threadId: String, grant: cn.nabr.chatwithchat.data.cloud.CloudMemorySelection) {
+        if (isTurnInFlight() || chatTurnCoordinator.isLive(turnKey) || isInitialRequestInFlight) return
+        val accepted = submitScopedComposerDraft(
+            state = cloudConversation.state.value,
+            displayedThreadId = threadId,
+            displayedGrant = grant,
+            text = question.text.toString(),
+            hasAttachments = _pendingSelectedAttachmentBatches.value > 0 || _selectedAttachments.value.isNotEmpty(),
+            hasTextSkills = textSkillCandidates().isNotEmpty(),
+            submit = cloudConversation::askContinuation
+        )
+        if (accepted) question.clearText()
+        else cloudConversation.explain("本轮续聊未提交。请重新核对授权并使用 512 字符内的纯文字，不包含附件或技能。")
+    }
+
     fun askQuestion() {
         val questionText = question.text.toString()
         if (isTurnInFlight() || chatTurnCoordinator.isLive(turnKey)) return

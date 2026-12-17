@@ -26,7 +26,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import cn.nabr.chatwithchat.data.cloud.CloudChatTlsTrust
 import cn.nabr.chatwithchat.data.cloud.CloudChatSourceRef
-import cn.nabr.chatwithchat.data.cloud.MAX_SOURCE_QUESTION
 import cn.nabr.chatwithchat.data.cloud.validSourceQuestion
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -69,6 +68,14 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
                 Text("该云端未开放 AI 记忆。文字聊天可用，不会切回旧手机记忆。")
             }
             if (state.connected && state.deleteUnconfirmed) Text("删除结果未确认，请刷新云会话。")
+            state.composerContinuation?.let { grant ->
+                state.conversationId?.let { target ->
+                    TextButton(
+                        enabled = directIdle && validSourceQuestion(vm.question.text.toString()),
+                        onClick = { vm.askScopedContinuationFromComposer(target, grant) }
+                    ) { Text("本轮用已授权续聊") }
+                }
+            }
         }
         if (state.selected && state.note.isNotBlank()) Text(state.note, style = MaterialTheme.typography.bodySmall)
     }
@@ -288,7 +295,6 @@ internal fun MainCloudTranscript(state: MainCloudState, session: MainCloudConver
 }
 @Composable
 private fun MainCloudContinuationPanel(state:MainCloudState, session:MainCloudConversation, ready:Boolean) {
-    var question by remember(state.conversationId,state.continuationOpen){mutableStateOf("")}
     var grant by remember(state.conversationId, state.profileRevision, state.connected) { mutableStateOf<CloudChatSourceRef?>(null) }
     Text("跨会话续聊")
     Row{
@@ -300,15 +306,10 @@ private fun MainCloudContinuationPanel(state:MainCloudState, session:MainCloudCo
     if(state.selectionKnown&&selected!=null){
         val title=state.threads.firstOrNull{it.id==selected.sourceThreadId}?.title?:selected.sourceThreadId.take(8)
         Text("已授权来源：$title")
-        Text("这项授权只用于当前云会话的续聊面板，不用于普通聊天。")
-        OutlinedTextField(question,{question=it.take(MAX_SOURCE_QUESTION)},enabled=ready,
-            label={Text("续聊问题（最多 512 字符）")},modifier=Modifier.fillMaxWidth())
-        Row{
-            TextButton(enabled=ready&&validSourceQuestion(question),onClick={session.askContinuation(question);question=""}){Text("提交续聊问题")}
-            TextButton(enabled=ready,onClick={question="";session.revokeContinuation()}){Text("撤销续聊授权")}
-        }
+        Text("用主输入框写本轮纯文字，再点「本轮用已授权续聊」。普通发送不会使用这项授权。")
+        TextButton(enabled=ready,onClick=session::revokeContinuation){Text("撤销续聊授权")}
         state.continuationAnswer?.takeIf{it.grantId==selected.grantId}?.let { reply ->
-            Text("模型答复", style = MaterialTheme.typography.titleSmall)
+            Text("临时续聊答复 · 不写入聊天记录", style = MaterialTheme.typography.titleSmall)
             Text(reply.answer)
             Text(cloudContinuationCitationNotice(reply.source))
             continuationCitation(selected,reply)?.let { ref ->
