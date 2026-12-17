@@ -68,6 +68,8 @@ import cn.nabr.chatwithchat.util.getPlatformName
 import cn.nabr.chatwithchat.util.handleStates
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import cn.nabr.chatwithchat.data.cloud.MainCloudProfileStore
+import java.io.File
 import java.util.Collections
 import java.util.UUID
 import javax.inject.Inject
@@ -345,7 +347,10 @@ class ChatViewModel @Inject constructor(
     )
     private var messageEditSessionVersion = 0L
 
-    internal val cloudConversation = MainCloudConversation(viewModelScope)
+    internal val cloudConversation = MainCloudConversation(
+        viewModelScope,
+        MainCloudProfileStore(File(context.noBackupFilesDir, "cloud-profile-v1"))
+    )
 
     init {
         recoverInitialRequestIfNeeded()

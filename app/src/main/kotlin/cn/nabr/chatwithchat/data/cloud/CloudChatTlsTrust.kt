@@ -31,6 +31,26 @@ internal class CloudChatTlsTrust private constructor(private val leaf: X509Certi
         return value.replace(":","").equals(fingerprint.replace(":",""),ignoreCase = true)
     }
 
+    internal fun publicPem(): ByteArray = ("-----BEGIN CERTIFICATE-----\n" +
+        Base64.getMimeEncoder(64, byteArrayOf(10)).encodeToString(leaf.encoded) +
+        "\n-----END CERTIFICATE-----\n").toByteArray(Charsets.US_ASCII)
+
+    /** Pinned profiles require an exact SAN, independently of the TLS handshake verifier. */
+    internal fun isValidFor(origin: CloudChatOrigin): Boolean = try {
+        leaf.checkValidity()
+        leaf.subjectAlternativeNames?.any {
+            val name = it.getOrNull(1) as? String ?: return@any false
+            when (it.getOrNull(0)) {
+                2 -> !origin.host.contains(':') && !origin.host.matches(Regex("[0-9.]+")) && !name.contains('*') && name.equals(origin.host, ignoreCase = true)
+                7 -> {
+                    val authority = if (':' in name) "[$name]" else name
+                    CloudChatOrigin.parse("https://$authority").host == origin.host
+                }
+                else -> false
+            }
+        } == true
+    } catch (_: Exception) { false }
+
     internal fun socketTrust(): Pair<SSLSocketFactory,X509TrustManager> {
         try {
             leaf.checkValidity()

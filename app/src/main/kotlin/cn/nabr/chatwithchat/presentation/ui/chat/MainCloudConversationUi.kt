@@ -50,7 +50,9 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
             }
         }
         if (state.selected) {
-            Text("当前云端：${state.origin} · 仅纯文字 · 不发送本机历史、附件、技能或工具。", style = MaterialTheme.typography.bodySmall)
+            Text(if (state.profileInvalid) "云端连接设置无效，请先修复。" else
+                "当前云端：${state.origin} · 仅纯文字 · 不发送本机历史、附件、技能或工具。",
+                style = MaterialTheme.typography.bodySmall)
             when {
                 !state.connected -> Text("尚未登录私有云端，未改走直连。")
                 !state.conversation && state.createUnconfirmed -> Text("新建结果未确认，未再次创建。请退出后再处理。")
@@ -81,7 +83,7 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
     var password by remember(state.profileRevision) { mutableStateOf("") }
     var editing by remember { mutableStateOf(false) }
     var originInput by remember(state.profileRevision) { mutableStateOf(state.origin) }
-    var privateTrust by remember { mutableStateOf(false) }
+    var privateTrust by remember { mutableStateOf<Boolean?>(null) }
     var fingerprint by remember { mutableStateOf("") }
     var trust by remember { mutableStateOf<CloudChatTlsTrust?>(null) }
     var certNote by remember { mutableStateOf("") }
@@ -97,7 +99,7 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
     }
     val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         clearCertificate()
-        if (uri == null || !editing || !privateTrust) return@rememberLauncherForActivityResult
+        if (uri == null || !editing || privateTrust != true) return@rememberLauncherForActivityResult
         certificateRead = scope.launch {
             try {
                 val certificate = withContext(Dispatchers.IO) {
@@ -113,7 +115,7 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
                         CloudChatTlsTrust.parse(out.toByteArray())
                     } ?: throw IOException("No certificate")
                 }
-                if (editing && privateTrust) {
+                if (editing && privateTrust == true) {
                     trust = certificate
                     certNote = "已读取叶证书，请独立取得服务证书指纹。"
                 }
@@ -129,21 +131,26 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
         title = { Text("私有云端连接") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
-                Text("当前地址：${state.origin}")
-                Text(if (state.privateTrust) "使用已核验的叶证书" else "使用系统证书信任")
+                if (state.profileInvalid) {
+                    Text("已保存的连接设置损坏或证书失效。登录已停用，请重新选择地址和信任方式。")
+                } else {
+                    Text("当前地址：${state.origin}")
+                    Text(if (state.privateTrust) "使用已核验的叶证书" else "使用系统证书信任")
+                    if (state.restoredProfile) Text("本机只记住地址和证书设置，不记住账号或密码，也不会自动连接。")
+                }
                 Text("只连接明确应用的 HTTPS 主机和端口；不回退至 HTTP、直连或跳过校验。")
                 if (editing) {
                     OutlinedTextField(originInput, { originInput = it.take(512); clearCertificate(); formNote = "" },
                         label = { Text("HTTPS 地址（主机和可选端口）") }, singleLine = true)
                     Row {
                         TextButton(onClick = { privateTrust = false; clearCertificate() }) {
-                            Text(if (!privateTrust) "✓ 系统信任" else "系统信任")
+                            Text(if (privateTrust == false) "✓ 系统信任" else "系统信任")
                         }
                         TextButton(onClick = { privateTrust = true }) {
-                            Text(if (privateTrust) "✓ 显式核对叶证书" else "显式核对叶证书")
+                            Text(if (privateTrust == true) "✓ 显式核对叶证书" else "显式核对叶证书")
                         }
                     }
-                    if (privateTrust) {
+                    if (privateTrust == true) {
                         TextButton(onClick = { choose.launch(arrayOf("*/*")) }) { Text("选择公开叶证书") }
                         if (certNote.isNotBlank()) Text(certNote)
                         OutlinedTextField(fingerprint, { fingerprint = it.take(128); formNote = "" },
@@ -153,8 +160,8 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
                     if (formNote.isNotBlank()) Text(formNote)
                 } else {
                     TextButton(enabled = !state.busy, onClick = {
-                        originInput = state.origin
-                        privateTrust = false
+                        originInput = if (state.profileInvalid) "" else state.origin
+                        privateTrust = if (state.privateTrust || state.profileInvalid) null else false
                         clearCertificate()
                         email = ""
                         password = ""
@@ -162,7 +169,7 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
                         editing = true
                     }) { Text("更改地址或信任") }
                     if (state.connected) Text("已登录当前地址。退出不删除服务器数据。")
-                    else {
+                    else if (!state.profileInvalid) {
                         OutlinedTextField(email, { email = it.take(254) }, label = { Text("当前云端账号") }, singleLine = true)
                         OutlinedTextField(password, { password = it.take(128) }, label = { Text("当前云端密码") },
                             visualTransformation = PasswordVisualTransformation(), singleLine = true)
@@ -174,16 +181,16 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
             if (editing) {
                 val cert = trust
                 TextButton(enabled = !state.busy && originInput.isNotBlank() &&
-                    (!privateTrust || cert != null && fingerprint.isNotBlank()), onClick = {
-                    if (session.configureOrigin(originInput, if (privateTrust) cert else null,
-                            if (privateTrust) fingerprint else null)) {
+                    (privateTrust == false || privateTrust == true && cert != null && fingerprint.isNotBlank()), onClick = {
+                    if (session.configureOrigin(originInput, if (privateTrust == true) cert else null,
+                            if (privateTrust == true) fingerprint else null)) {
                         clearCertificate()
                         email = ""
                         password = ""
                         editing = false
                     } else formNote = session.state.value.note
                 }) { Text("应用连接设置") }
-            } else TextButton(enabled = !state.busy && (state.connected || email.isNotBlank() && password.isNotBlank()),
+            } else TextButton(enabled = !state.busy && !state.profileInvalid && (state.connected || email.isNotBlank() && password.isNotBlank()),
                 onClick = {
                     if (state.connected) session.disconnect() else session.connect(email, password)
                     email = ""

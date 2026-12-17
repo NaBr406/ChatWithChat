@@ -18,6 +18,8 @@ internal data class MainCloudState(
     val connected: Boolean = false,
     val origin: String = defaultCloudOrigin.canonical,
     val privateTrust: Boolean = false,
+    val profileInvalid: Boolean = false,
+    val restoredProfile: Boolean = false,
     val memoryAvailable: Boolean? = null,
     val deleteAvailable: Boolean? = null,
     val continuationAvailable: Boolean? = null,
@@ -86,19 +88,24 @@ internal inline fun routeMainComposer(cloudSelected:Boolean,text:String,hasAttac
 
 internal class MainCloudConversation(
     private val scope: CoroutineScope,
+    private val profileStore: MainCloudProfileStore? = null,
     private val authenticate: suspend (String, String, CloudChatOrigin, CloudChatTlsTrust?, String?) -> CloudChatClient =
         { email, password, origin, trust, fingerprint ->
             CloudChatClient.signInAccount(email, password, origin, trust, fingerprint)
         }
 ) {
-    private data class Profile(
-        val origin: CloudChatOrigin,
-        val trust: CloudChatTlsTrust? = null,
-        val fingerprint: String? = null
-    )
-    private var profile = Profile(defaultCloudOrigin)
+    private var profile = MainCloudProfile(defaultCloudOrigin)
+    private var profileInvalid = false
+    private var restoredProfile = false
+    init {
+        when (val saved = profileStore?.read()) {
+            is MainCloudProfileRead.Valid -> { profile = saved.profile; restoredProfile = true }
+            MainCloudProfileRead.Invalid -> profileInvalid = true
+            else -> Unit
+        }
+    }
     private var profileRevision = 0L
-    private val data=MutableStateFlow(MainCloudState())
+    private val data=MutableStateFlow(disconnectedState(false))
     val state=data.asStateFlow()
     private var api:CloudChatClient?=null
     private var remote:CloudChatThread?=null
@@ -118,14 +125,23 @@ internal class MainCloudConversation(
                 return false
             }
         if ((trust == null) != (expectedFingerprint == null) ||
-            trust != null && !trust.matchesFingerprint(expectedFingerprint.orEmpty())) {
-            explain("私有证书必须与可信渠道提供的指纹匹配，未更改连接。")
+            trust != null && (!trust.matchesFingerprint(expectedFingerprint.orEmpty()) || !trust.isValidFor(origin))) {
+            explain("私有证书需有效、匹配当前主机及可信渠道提供的指纹，未更改连接。")
             return false
         }
-        val pin = trust?.fingerprint
-        if (origin.canonical == profile.origin.canonical && pin == profile.fingerprint) return true
+        if (!profileInvalid && origin == profile.origin && trust?.fingerprint == profile.trust?.fingerprint &&
+            (restoredProfile || profileStore == null)) return true
+        val nextProfile = MainCloudProfile(origin, trust)
+        try {
+            profileStore?.write(nextProfile)
+        } catch (_: Exception) {
+            explain("无法保存云端连接设置，未更改当前连接。")
+            return false
+        }
         val previous = api
-        profile = Profile(origin, trust, pin)
+        profile = nextProfile
+        profileInvalid = false
+        restoredProfile = profileStore != null
         ++profileRevision
         clear()
         // Detach locally; switching origins is not a sign-out or retry to the old host.
@@ -136,10 +152,15 @@ internal class MainCloudConversation(
 
     fun connect(email: String, password: String) {
         if (state.value.busy || api != null || !state.value.selected) return
+        if (profileInvalid || profile.trust?.isValidFor(profile.origin) == false) {
+            profileInvalid = true
+            data.update { it.copy(profileInvalid = true, note = "已保存的证书无效或过期，请重新设置连接。") }
+            return
+        }
         val selectedProfile = profile
         action {
             val client = authenticate(email.trim(), password, selectedProfile.origin,
-                selectedProfile.trust, selectedProfile.fingerprint)
+                selectedProfile.trust, selectedProfile.trust?.fingerprint)
             if (current() && profile === selectedProfile) {
                 api = client
                 data.update { it.copy(connected = true, memoryAvailable = client.memoryAvailable, deleteAvailable = client.deleteAvailable,
@@ -153,10 +174,13 @@ internal class MainCloudConversation(
         if (!state.value.selected || state.value.busy || api != null) return
         if (configureOrigin(defaultCloudOrigin.canonical, trust, fingerprint)) connect(email, password)
     }
+    private fun disconnectedState(selected: Boolean) = MainCloudState(
+        selected = selected, origin = profile.origin.canonical, privateTrust = profile.trust != null,
+        profileInvalid = profileInvalid, restoredProfile = restoredProfile, profileRevision = profileRevision
+    )
     private fun clear(){
         serial++;panel++;work?.cancel();work=null;api=null;remote=null;draft=null;accepted=null
-        data.value = MainCloudState(selected = state.value.selected, origin = profile.origin.canonical,
-            privateTrust = profile.trust != null, profileRevision = profileRevision)
+        data.value = disconnectedState(state.value.selected)
     }
     fun close(){api?.clearSession();clear()}
     fun disconnect(){
