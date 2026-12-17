@@ -4680,6 +4680,57 @@ class ChatRepositoryImplTest {
     }
 
     @Test
+    fun m35DirectEntryNeverSendsLegacyMemoryAcrossProviderFamilies() = runBlocking {
+        val marker = "LEGACY_M35_NOT_ALLOWED"
+        providerMemoryGuardScenarios().forEach { scenario ->
+            scenario.repository.completeChat(
+                userMessages = listOf(MessageV2(content = "normal current input", platformType = null)),
+                assistantMessages = emptyList(),
+                platform = scenario.platform,
+                memoryPrompt = "Relevant legacy memories: $marker"
+            ).toList()
+            assertEquals(scenario.name, 1, scenario.requestCount())
+            assertFalse(scenario.name, scenario.systemPrompt().contains(marker))
+        }
+    }
+
+    @Test
+    fun m35RetainsRecentRawContextButNeverSynthesizesOmittedHistory() = runBlocking {
+        val platform = openRouterPlatform(systemPrompt = "keep platform instructions")
+        val api = RecordingOpenAIAPI()
+        val repository = createRepository(openAIAPI = api)
+        val users = (1..48).map { index ->
+            MessageV2(chatId = 1, id = index, platformType = null, content =
+                when (index) {
+                    1 -> "M35_OLD_FIRST_OMITTED"
+                    47 -> "M35_RECENT_USER"
+                    48 -> "M35_CURRENT_USER"
+                    else -> "ordinary previous turn $index"
+                })
+        }
+        val assistants = (1..48).map { index ->
+            if (index == 48) emptyList() else listOf(
+                MessageV2(chatId = 1, id = 100 + index, platformType = platform.uid,
+                    content = if (index == 47) "M35_RECENT_ASSISTANT" else "ordinary answer $index")
+            )
+        }
+
+        repeat(2) { // Initial and repeated/retry-shaped ordinary repository request.
+            repository.completeChat(users, assistants, platform, memoryPrompt = "M35_LEGACY_RECALL").toList()
+        }
+        assertEquals(2, api.chatCompletionRequests.size)
+        api.chatCompletionRequests.forEach { request ->
+            val modelInput = request.messages.toString()
+            assertTrue(modelInput.contains("M35_RECENT_USER"))
+            assertTrue(modelInput.contains("M35_RECENT_ASSISTANT"))
+            assertTrue(modelInput.contains("M35_CURRENT_USER"))
+            assertFalse(modelInput.contains("M35_OLD_FIRST_OMITTED"))
+            assertFalse(modelInput.contains("M35_LEGACY_RECALL"))
+            assertTrue(request.systemText().contains("keep platform instructions"))
+        }
+    }
+
+    @Test
     fun `unsafe memory prompt fails before every provider request`() {
         val scenarios = providerMemoryGuardScenarios()
         val unsafePrompts = listOf(

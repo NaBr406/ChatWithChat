@@ -27,17 +27,12 @@ import cn.nabr.chatwithchat.presentation.ui.chat.ChatViewModel
 import cn.nabr.chatwithchat.presentation.ui.chat.EmptyChatScreen
 import cn.nabr.chatwithchat.presentation.ui.chat.encodePendingTextSkillSelections
 import cn.nabr.chatwithchat.presentation.ui.debug.DeveloperDebugScreen
-import cn.nabr.chatwithchat.presentation.ui.debug.MemoryMaintenanceFailureResponseScreen
 import cn.nabr.chatwithchat.presentation.ui.debug.VisualAssetDebugScreen
 import cn.nabr.chatwithchat.presentation.ui.debug.PromptTraceScreen
 import cn.nabr.chatwithchat.presentation.ui.main.MainLaunchDestination
-import cn.nabr.chatwithchat.presentation.ui.memory.MemoryExportScreen
-import cn.nabr.chatwithchat.presentation.ui.memory.MemoryScreen
-import cn.nabr.chatwithchat.presentation.ui.memory.MemoryViewModel
 import cn.nabr.chatwithchat.presentation.ui.migrate.MigrateScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.AboutScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.AddPlatformScreen
-import cn.nabr.chatwithchat.presentation.ui.setting.ContextStrategyScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.LicenseScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.ModelManagementScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.PlatformHeadersScreen
@@ -114,7 +109,13 @@ fun NavGraphBuilder.setupNavigation(
             SetupPlatformListScreen(
                 setupViewModel = setupViewModel,
                 onAddPlatform = { navController.navigate(Route.SETUP_PLATFORM_TYPE) },
-                onComplete = { navController.navigate(Route.SETUP_COMPLETE) }
+                onComplete = { navController.navigate(Route.SETUP_COMPLETE) },
+                onBrowseWithoutProvider = {
+                    navController.navigate(Route.CHAT_LIST) {
+                        popUpTo(Route.SETUP_ROUTE) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                }
             )
         }
         composable(route = Route.SETUP_PLATFORM_TYPE) {
@@ -183,7 +184,10 @@ fun NavGraphBuilder.homeScreenNavigation(navController: NavHostController) {
                 onStartChat = { prompt, attachmentPaths, textSkills ->
                     startNewChat(prompt, attachmentPaths, textSkills, true)
                 },
-                onAddProvider = { navController.navigate(Route.ADD_PLATFORM) }
+                onAddProvider = { navController.navigate(Route.ADD_PLATFORM) },
+                onOpenPrivateCloud = {
+                    navController.navigateToChatRoom(chatRoomId = 0, enabledPlatforms = emptyList())
+                }
             )
         }
     }
@@ -378,35 +382,8 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
         composable(
             Route.PLATFORM_HEADERS,
             arguments = listOf(navArgument("platformUid") { type = NavType.StringType })
-        ) { entry ->
-            val platformUid = entry.arguments?.getString("platformUid").orEmpty()
-            val parentEntry = remember(entry) {
-                navController.getBackStackEntry(
-                    Route.PLATFORM_SETTINGS.replace("{platformUid}", platformUid)
-                )
-            }
-            PlatformHeadersScreen(
-                settingViewModel = hiltViewModel(parentEntry),
-                onNavigationClick = { navController.navigateUp() }
-            )
-        }
-        composable(
-            Route.CONTEXT_STRATEGY_SETTINGS,
-            arguments = listOf(navArgument("platformUid") { type = NavType.StringType })
-        ) { entry ->
-            // Scoped to the platform settings entry so both screens share one view model: the
-            // strategy page saves immediately, and the row on the parent page has to reflect that
-            // as soon as the user navigates back.
-            val platformUid = entry.arguments?.getString("platformUid").orEmpty()
-            val parentEntry = remember(entry) {
-                navController.getBackStackEntry(
-                    Route.PLATFORM_SETTINGS.replace("{platformUid}", platformUid)
-                )
-            }
-            ContextStrategyScreen(
-                settingViewModel = hiltViewModel(parentEntry),
-                onNavigationClick = { navController.navigateUp() }
-            )
+        ) {
+            RetiredLegacyAiDestination { navController.navigateUp() }
         }
         composable(Route.ABOUT_PAGE) {
             AboutScreen(
@@ -429,26 +406,16 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
             PromptTraceScreen(onNavigationClick = { navController.navigateUp() })
         }
         composable(Route.MEMORY_MAINTENANCE_FAILURES_DEBUG) {
-            MemoryMaintenanceFailureResponseScreen(onNavigationClick = { navController.navigateUp() })
+            RetiredLegacyAiDestination { navController.navigateUp() }
         }
         composable(Route.VISUAL_ASSET_DEBUG) {
             VisualAssetDebugScreen(onNavigationClick = { navController.navigateUp() })
         }
         composable(Route.MEMORY) {
-            MemoryScreen(
-                onNavigationClick = { navController.navigateUp() },
-                onNavigateToExport = { navController.navigate(Route.MEMORY_EXPORT) }
-            )
+            RetiredLegacyAiDestination { navController.navigateUp() }
         }
-        composable(Route.MEMORY_EXPORT) { entry ->
-            val parentEntry = remember(entry) {
-                navController.getBackStackEntry(Route.MEMORY)
-            }
-            val memoryViewModel: MemoryViewModel = hiltViewModel(parentEntry)
-            MemoryExportScreen(
-                memoryViewModel = memoryViewModel,
-                onNavigationClick = { navController.navigateUp() }
-            )
+        composable(Route.MEMORY_EXPORT) {
+            RetiredLegacyAiDestination { navController.navigateUp() }
         }
         composable(Route.STICKER_LIBRARY) {
             StickerLibraryScreen(onNavigationClick = { navController.navigateUp() })
@@ -470,4 +437,12 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
             LicenseScreen(onNavigationClick = { navController.navigateUp() })
         }
     }
+}
+
+
+// Preserve old route identifiers for navigation restores without launching a
+// view model that could read, recover, import or mutate the legacy corpus.
+@androidx.compose.runtime.Composable
+private fun RetiredLegacyAiDestination(onBack: () -> Unit) {
+    androidx.compose.runtime.LaunchedEffect(Unit) { onBack() }
 }

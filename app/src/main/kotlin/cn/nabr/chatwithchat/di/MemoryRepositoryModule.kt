@@ -6,7 +6,6 @@ import cn.nabr.chatwithchat.data.database.dao.MemoryLongTermConsolidationDao
 import cn.nabr.chatwithchat.data.database.dao.MemoryMaintenanceJobDao
 import cn.nabr.chatwithchat.data.database.dao.MemoryRecoveryDao
 import cn.nabr.chatwithchat.data.database.dao.MemoryTurnBatchDao
-import cn.nabr.chatwithchat.data.debug.PromptTraceStore
 import cn.nabr.chatwithchat.data.memory.FileMemoryMaintenanceFailureResponseStore
 import cn.nabr.chatwithchat.data.memory.HybridMemoryRetriever
 import cn.nabr.chatwithchat.data.memory.LlmMemoryIntelligence
@@ -58,15 +57,13 @@ import cn.nabr.chatwithchat.data.memory.embedding.MemoryEmbeddingArtifactInstall
 import cn.nabr.chatwithchat.data.memory.embedding.MemoryEmbeddingCapabilitySource
 import cn.nabr.chatwithchat.data.memory.embedding.MutableMemoryEmbeddingCapabilitySource
 import cn.nabr.chatwithchat.data.memory.embedding.ProductionMemoryEmbeddingProvisioner
-import cn.nabr.chatwithchat.data.history.ChatHistoryIndexCoordinator
-import cn.nabr.chatwithchat.data.history.ChatHistoryRetriever
 import cn.nabr.chatwithchat.data.memory.vector.MemoryVectorStore
 import cn.nabr.chatwithchat.data.memory.vector.MemoryVectorStoreFactory
 import cn.nabr.chatwithchat.data.network.AnthropicAPI
 import cn.nabr.chatwithchat.data.network.GoogleAPI
 import cn.nabr.chatwithchat.data.network.OpenAIAPI
 import cn.nabr.chatwithchat.data.repository.MemoryRepository
-import cn.nabr.chatwithchat.data.repository.MemoryRepositoryImpl
+import cn.nabr.chatwithchat.data.repository.RetiredLocalMemoryRepository
 import cn.nabr.chatwithchat.data.repository.SettingRepository
 import dagger.Module
 import dagger.Provides
@@ -536,31 +533,5 @@ object MemoryRepositoryModule {
 
     @Provides
     @Singleton
-    fun provideMemoryRepository(
-        memoryPromptBuilder: MemoryPromptBuilder,
-        memoryRetriever: MemoryRetriever,
-        memoryFileStore: MemoryFileStore,
-        memoryTurnBatchCoordinator: MemoryTurnBatchCoordinator,
-        memoryTurnBatchScheduler: MemoryTurnBatchScheduler,
-        memoryProposalStore: MemoryProposalStore,
-        memoryDailyDistillationScheduler: MemoryDailyDistillationScheduler,
-        memoryLongTermConsolidationScheduler: MemoryLongTermConsolidationScheduler,
-        promptTraceStore: PromptTraceStore,
-        memoryActivityLogger: MemoryActivityLogger,
-        chatHistoryRetriever: ChatHistoryRetriever,
-        chatHistoryIndexCoordinator: ChatHistoryIndexCoordinator
-    ): MemoryRepository = MemoryRepositoryImpl(
-        memoryPromptBuilder = memoryPromptBuilder,
-        memoryRetriever = memoryRetriever,
-        memoryFileStore = memoryFileStore,
-        memoryTurnBatchCoordinator = memoryTurnBatchCoordinator,
-        memoryTurnBatchScheduler = memoryTurnBatchScheduler,
-        memoryProposalStore = memoryProposalStore,
-        memoryDailyDistillationScheduler = memoryDailyDistillationScheduler,
-        memoryLongTermConsolidationScheduler = memoryLongTermConsolidationScheduler,
-        promptTraceStore = promptTraceStore,
-        activityLogger = memoryActivityLogger,
-        chatHistoryRetriever = chatHistoryRetriever,
-        chatHistoryIndexCoordinator = chatHistoryIndexCoordinator
-    )
+    fun provideMemoryRepository(): MemoryRepository = RetiredLocalMemoryRepository
 }

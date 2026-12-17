@@ -10,9 +10,6 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import cn.nabr.chatwithchat.R
-import cn.nabr.chatwithchat.data.context.ContextCheckpointRepository
-import cn.nabr.chatwithchat.data.context.ContextRange
-import cn.nabr.chatwithchat.data.context.ContextRangeCorrection
 import cn.nabr.chatwithchat.data.context.ContextStrategy
 import cn.nabr.chatwithchat.data.context.semanticAssistantContent
 import cn.nabr.chatwithchat.data.context.stripInternalStickerMarkers
@@ -106,7 +103,6 @@ class ChatViewModel @Inject constructor(
     private val attachmentUploadCoordinator: AttachmentUploadCoordinator,
     private val toolApprovalBroker: ToolApprovalBroker,
     private val askUserQuestionBroker: AskUserQuestionBroker,
-    private val contextCheckpointRepository: ContextCheckpointRepository,
     private val textSkillPackageRepository: TextSkillPackageRepository,
     private val textSkillInvocationCompiler: TextSkillInvocationCompiler,
     private val chatTurnCoordinator: ChatTurnCoordinator,
@@ -349,6 +345,8 @@ class ChatViewModel @Inject constructor(
     )
     private var messageEditSessionVersion = 0L
 
+    internal val cloudConversation = MainCloudConversation(viewModelScope)
+
     init {
         recoverInitialRequestIfNeeded()
         fetchChatRoom()
@@ -381,9 +379,31 @@ class ChatViewModel @Inject constructor(
         _indexStates.update { it + listOf(0) }
     }
 
+    internal fun selectCloudMode() {
+        if (isTurnInFlight() || chatTurnCoordinator.isLive(turnKey) || isInitialRequestInFlight) return
+        cloudConversation.selectCloud()
+    }
+
     fun askQuestion() {
         val questionText = question.text.toString()
         if (isTurnInFlight() || chatTurnCoordinator.isLive(turnKey)) return
+        routeMainComposer(
+            cloudSelected = cloudConversation.state.value.selected,
+            text = questionText,
+            hasAttachments = _pendingSelectedAttachmentBatches.value > 0 || _selectedAttachments.value.isNotEmpty(),
+            hasTextSkills = cloudConversation.state.value.selected && textSkillCandidates().isNotEmpty(),
+            direct = { askQuestionDirect(questionText) },
+            cloud = { text ->
+                if (cloudConversation.send(text)) question.clearText()
+                else cloudConversation.explain("请先登录并新建云会话；未确认的发送必须先核对。未改走直连。")
+            },
+            blockedCloud = {
+                cloudConversation.explain("云端预览只接受 4000 字符内的纯文字，不发送附件、技能或本地工具。请移除它们，或明确切回直连。")
+            }
+        )
+    }
+
+    private fun askQuestionDirect(questionText: String) {
         if (_pendingSelectedAttachmentBatches.value > 0) {
             pendingQuestionText = questionText
             question.clearText()
@@ -531,6 +551,7 @@ class ChatViewModel @Inject constructor(
      * they delete; everything else stays under the cache's own LRU bound.
      */
     override fun onCleared() {
+        cloudConversation.close()
         richInteractionHost.clear()
         val selectedDrafts = _selectedAttachments.value
         val editDrafts = _messageEditSession.value?.attachments.orEmpty()
@@ -611,18 +632,7 @@ class ChatViewModel @Inject constructor(
      * range and the fold status are two database reads, and making the menu wait for them would turn
      * a glance into a stall.
      */
-    fun openContextRangeSheet() {
-        val platform = currentContextPlatform() ?: return
-        _contextRangeSheet.update {
-            ContextRangeSheetState(
-                platformUid = platform.uid,
-                platformName = platform.name,
-                strategy = ContextStrategy.fromStorage(platform.contextStrategy),
-                isLoading = true
-            )
-        }
-        loadContextRangeSheet(platform)
-    }
+    fun openContextRangeSheet() = closeContextRangeSheet()
 
     fun closeContextRangeSheet() = _contextRangeSheet.update { null }
 
@@ -636,97 +646,9 @@ class ChatViewModel @Inject constructor(
      * follows is the same value, and a failed write simply leaves the previous range in place for
      * the next send to use.
      */
-    fun selectContextRangeStart(userMessageId: Int?) {
-        val sheet = _contextRangeSheet.value ?: return
-        if (!sheet.isRangeSelectable) return
-        if (userMessageId != null && sheet.turns.none { it.userMessageId == userMessageId }) return
+    fun selectContextRangeStart(@Suppress("UNUSED_PARAMETER") userMessageId: Int?) = closeContextRangeSheet()
 
-        _contextRangeSheet.update { current ->
-            current?.copy(
-                selectedStartUserMessageId = userMessageId,
-                correction = ContextRangeCorrection.NONE
-            )
-        }
-
-        val chatId = _chatRoom.value.id
-        if (chatId <= 0) return
-        val platformUid = sheet.platformUid
-        viewModelScope.launch {
-            readContextStore {
-                if (userMessageId == null) {
-                    contextCheckpointRepository.clearRange(chatId, platformUid)
-                } else {
-                    contextCheckpointRepository.saveRange(
-                        ContextRange(
-                            chatRoomId = chatId,
-                            platformUid = platformUid,
-                            startUserMessageId = userMessageId
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-    private fun loadContextRangeSheet(platform: PlatformV2) {
-        val chatId = _chatRoom.value.id
-        val grouped = _groupedMessages.value
-        viewModelScope.launch {
-            val turns = buildContextRangeTurns(grouped.userMessages)
-            val assistantMessageIds = grouped.assistantMessages
-                .flatten()
-                .mapTo(mutableSetOf()) { it.id }
-            val storedRange = if (chatId > 0) {
-                readContextStore { contextCheckpointRepository.loadRange(chatId, platform.uid) }
-            } else {
-                null
-            }
-            val resolution = resolveContextRangeAnchor(
-                storedStartUserMessageId = storedRange?.startUserMessageId,
-                turns = turns,
-                assistantMessageIds = assistantMessageIds
-            )
-            if (chatId > 0 && resolution.correction != ContextRangeCorrection.NONE) {
-                // Persist the widening now so the next send does not have to correct it again. The
-                // messages the stale anchor pointed at are untouched — only the range row goes.
-                readContextStore { contextCheckpointRepository.clearRange(chatId, platform.uid) }
-            }
-            val foldedThrough = if (chatId > 0) {
-                loadFoldedThroughUserMessageId(chatId, platform.uid)
-            } else {
-                null
-            }
-
-            _contextRangeSheet.update { current ->
-                // The user may have switched provider or dismissed the sheet while this was loading.
-                if (current == null || current.platformUid != platform.uid) {
-                    current
-                } else {
-                    current.copy(
-                        turns = turns,
-                        selectedStartUserMessageId = resolution.startUserMessageId,
-                        correction = resolution.correction,
-                        foldedTurnCount = countFoldedTurns(turns, foldedThrough),
-                        isLoading = false
-                    )
-                }
-            }
-            _isContextCompacted.update { foldedThrough != null }
-        }
-    }
-
-    private fun refreshContextCompactionNotice() {
-        val platform = currentContextPlatform()
-        val chatId = _chatRoom.value.id
-        if (platform == null || chatId <= 0) {
-            _isContextCompacted.update { false }
-            return
-        }
-        viewModelScope.launch {
-            val foldedThrough = loadFoldedThroughUserMessageId(chatId, platform.uid)
-            _isContextCompacted.update { foldedThrough != null }
-        }
-    }
+    private fun refreshContextCompactionNotice() { _isContextCompacted.value = false }
 
     /**
      * Re-reads everything keyed by `chatRoomId + platformUid` after the selection moved to another
@@ -738,38 +660,10 @@ class ChatViewModel @Inject constructor(
         if (_contextRangeSheet.value != null) openContextRangeSheet()
     }
 
-    private suspend fun loadFoldedThroughUserMessageId(chatId: Int, platformUid: String): Int? {
-        val chain = readContextStore { contextCheckpointRepository.loadChain(chatId, platformUid) }
-        chain?.foldedThroughUserMessageId?.let { return it }
-        val nativeState = readContextStore { contextCheckpointRepository.loadNativeState(chatId, platformUid) }
-        return nativeState?.takeIf { it.isUsable }?.boundaryUserMessageId
-    }
-
-    /**
-     * Context-store reads are advisory: a database hiccup degrades the sheet to "nothing folded, no
-     * range", which is the same conservative answer the request assembly falls back to. Cancellation
-     * is rethrown so a closed screen still tears its coroutines down.
-     */
-    private suspend fun <T> readContextStore(block: suspend () -> T): T? =
-        try {
-            block()
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (_: Throwable) {
-            null
-        }
-
-    private fun currentContextPlatform(): PlatformV2? {
-        val selectedUid = _lastSelectedModel.value?.platformUid
-            ?: enabledPlatformsInChat.firstOrNull()
-            ?: return null
-        return _enabledPlatformsInApp.value.firstOrNull { it.uid == selectedUid }
-            ?: _platformsInApp.value.firstOrNull { it.uid == selectedUid }
-    }
-
     fun generateDefaultChatTitle(): String? = chatRepository.generateDefaultChatTitle(_groupedMessages.value.userMessages)
 
     fun retryChat(turnIndex: Int, requestedPlatformIndex: Int) {
+        if (cloudConversation.state.value.selected) return
         // A retry while a turn runs would blank a slot the stream still writes to, and the refused start
         // below would then clear the loading state, so the screen looked idle with the answer streaming.
         if (isTurnInFlight() || chatTurnCoordinator.isLive(turnKey)) return
@@ -926,6 +820,7 @@ class ChatViewModel @Inject constructor(
      * there would abort the save, which is the one thing a stop must not do.
      */
     fun stopGeneration() {
+        if (cloudConversation.state.value.selected) { cloudConversation.stop(); return }
         if (_isPersistingCompletion.value) return
 
         val queuedQuestion = pendingQuestionText
@@ -1096,6 +991,7 @@ class ChatViewModel @Inject constructor(
         editedMessage: MessageV2,
         attachments: List<ChatAttachmentDraft>
     ): Boolean {
+        if (cloudConversation.state.value.selected) return false
         if (_isPersistingCompletion.value || _pendingMessageEditAttachmentBatches.value > 0) return false
         if (attachments.any { it.status != ChatAttachmentDraft.Status.Ready }) {
             _attachmentNotice.update { context.getString(R.string.wait_for_attachments_before_saving) }
@@ -2185,6 +2081,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private fun maybeSendInitialQuestion() {
+        if (cloudConversation.state.value.selected) return
         if (!initialRequestRecoveryComplete) return
         if (launchState.initialQuestionConsumed) return
         if (isInitialRequestInFlight) return

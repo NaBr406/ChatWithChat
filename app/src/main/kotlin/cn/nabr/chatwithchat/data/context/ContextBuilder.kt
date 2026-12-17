@@ -30,7 +30,8 @@ class ContextBuilder @Inject constructor() {
         userMessages: List<MessageV2>,
         assistantMessages: List<List<MessageV2>>,
         platform: PlatformV2,
-        policy: ProviderContextPolicy = ProviderContextPolicy.forClientType(platform.requestClientType)
+        policy: ProviderContextPolicy = ProviderContextPolicy.forClientType(platform.requestClientType),
+        includeOmittedSummary: Boolean = true
     ): ConversationContext {
         if (userMessages.isEmpty()) return ConversationContext()
 
@@ -65,6 +66,12 @@ class ContextBuilder @Inject constructor() {
         val selectedTurns = buildList {
             addAll(selectedHistoryTurns)
             currentTurn?.let { add(it) }
+        }
+        if (!includeOmittedSummary) {
+            return ConversationContext(
+                turns = selectedTurns,
+                estimatedTokens = tokenCounter.estimateTurns(selectedTurns)
+            )
         }
         val omittedTurns = historyTurns.dropLast(selectedHistoryTurns.size)
         val summary = buildSummaryForOmittedTurns(omittedTurns, selectedTurns, policy, tokenCounter)

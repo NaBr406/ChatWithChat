@@ -10,8 +10,7 @@ class MemoryRepairWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun doWork(): ListenableWorker.Result = runMemoryMaintenanceWorker {
-        memoryMaintenanceRepairer().repairAndEnqueue()
-        processAndReschedule(MemoryMaintenanceJobFamily.REPAIR)
-    }
+    // Stale scheduled work finishes without constructing the old graph or
+    // clearing its local database/files.
+    override suspend fun doWork(): ListenableWorker.Result = ListenableWorker.Result.success()
 }

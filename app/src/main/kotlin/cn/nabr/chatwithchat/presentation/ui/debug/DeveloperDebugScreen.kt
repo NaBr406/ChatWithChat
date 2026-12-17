@@ -64,19 +64,6 @@ fun DeveloperDebugScreen(
                     }
                 )
                 SettingItem(
-                    title = stringResource(R.string.developer_debug_memory_failures),
-                    description = stringResource(R.string.developer_debug_memory_failures_description),
-                    onItemClick = onNavigateToMemoryMaintenanceFailures,
-                    showTrailingIcon = true,
-                    showLeadingIcon = true,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.DataObject,
-                            contentDescription = null
-                        )
-                    }
-                )
-                SettingItem(
                     title = stringResource(R.string.developer_debug_visual_assets),
                     description = stringResource(R.string.developer_debug_visual_assets_description),
                     onItemClick = onNavigateToVisualAssets,

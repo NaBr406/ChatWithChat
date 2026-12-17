@@ -1,4 +1,4 @@
-package cn.nabr.chatwithchat.debug.cloud
+package cn.nabr.chatwithchat.data.cloud
 
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -14,11 +14,14 @@ import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
-internal class CloudLabTlsException : IOException("Cloud lab TLS certificate verification failed")
+internal class CloudChatTlsException : IOException("Cloud chat TLS certificate verification failed")
 
 /** The certificate and trust manager live only for this explicitly configured client. */
-internal class CloudLabTlsTrust private constructor(private val leaf: X509Certificate) {
+internal class CloudChatTlsTrust private constructor(private val leaf: X509Certificate) {
     private val digest = sha256(leaf.encoded)
+    internal val isLegacyLoopbackLeaf: Boolean = leaf.subjectAlternativeNames?.singleOrNull()?.let {
+        it.getOrNull(0) == 7 && it.getOrNull(1) == "127.0.0.1"
+    } == true
     val fingerprint: String = digest.joinToString(":") { "%02X".format(Locale.ROOT, it.toInt() and 0xff) }
 
     fun matchesFingerprint(text: String): Boolean {
@@ -40,7 +43,7 @@ internal class CloudLabTlsTrust private constructor(private val leaf: X509Certif
             val manager = object : X509TrustManager {
                 override fun getAcceptedIssuers(): Array<X509Certificate> = delegate.acceptedIssuers
                 override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
-                    throw CertificateException("Cloud lab does not authenticate client certificates")
+                    throw CertificateException("Cloud chat does not authenticate client certificates")
                 }
                 override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
                     if (chain.size != 1 || !MessageDigest.isEqual(digest,sha256(chain[0].encoded))) {
@@ -53,7 +56,7 @@ internal class CloudLabTlsTrust private constructor(private val leaf: X509Certif
             val ssl = SSLContext.getInstance("TLS").apply { init(null,arrayOf(manager),null) }
             return ssl.socketFactory to manager
         } catch (_: Exception) {
-            throw CloudLabTlsException()
+            throw CloudChatTlsException()
         }
     }
 
@@ -64,7 +67,7 @@ internal class CloudLabTlsTrust private constructor(private val leaf: X509Certif
         private val fingerprintPrefix = Regex("^sha256 Fingerprint=[ \\t]*",RegexOption.IGNORE_CASE)
         private fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
 
-        fun parse(pem: ByteArray): CloudLabTlsTrust {
+        fun parse(pem: ByteArray): CloudChatTlsTrust {
             try {
                 require(pem.size in 1..8192 && pem.all { it.toInt() in 1..127 })
                 val encoded = pemRegex.matchEntire(pem.toString(Charsets.US_ASCII).trim())!!.groupValues[1]
@@ -78,11 +81,13 @@ internal class CloudLabTlsTrust private constructor(private val leaf: X509Certif
                 require(leaf.subjectX500Principal == leaf.issuerX500Principal && leaf.basicConstraints == -1)
                 leaf.verify(leaf.publicKey)
                 require(leaf.extendedKeyUsage?.contains("1.3.6.1.5.5.7.3.1") == true)
-                val san = leaf.subjectAlternativeNames?.singleOrNull()
-                require(san?.getOrNull(0) == 7 && san.getOrNull(1) == "127.0.0.1")
-                return CloudLabTlsTrust(leaf)
+                // OkHttp still checks the selected server's hostname/IP against the SAN.
+                require(leaf.subjectAlternativeNames?.any {
+                    it.getOrNull(0) in setOf(2, 7) && !(it.getOrNull(1) as? String).isNullOrBlank()
+                } == true)
+                return CloudChatTlsTrust(leaf)
             } catch (_: Exception) {
-                throw CloudLabTlsException()
+                throw CloudChatTlsException()
             }
         }
     }

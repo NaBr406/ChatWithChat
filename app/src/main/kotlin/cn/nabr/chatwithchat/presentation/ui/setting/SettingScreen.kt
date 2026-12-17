@@ -75,7 +75,6 @@ import cn.nabr.chatwithchat.presentation.common.AppleRed
 import cn.nabr.chatwithchat.presentation.common.AppleTeal
 import cn.nabr.chatwithchat.presentation.common.AppleYellow
 import cn.nabr.chatwithchat.presentation.common.HigActionDialog
-import cn.nabr.chatwithchat.presentation.common.LocalNotificationPermissionRequester
 import cn.nabr.chatwithchat.presentation.common.LocalThemeViewModel
 import cn.nabr.chatwithchat.presentation.common.LocalToolPermissionRequester
 import cn.nabr.chatwithchat.presentation.common.SettingsHelpTooltipIcon
@@ -106,9 +105,6 @@ fun SettingScreen(
 ) {
     val platformState by settingViewModel.platformState.collectAsStateWithLifecycle()
     val dialogState by settingViewModel.dialogState.collectAsStateWithLifecycle()
-    val memoryEnabled by settingViewModel.memoryEnabled.collectAsStateWithLifecycle()
-    val memoryMaintenanceNotificationsEnabled by settingViewModel.memoryMaintenanceNotificationsEnabled.collectAsStateWithLifecycle()
-    val notificationPermissionRequester = LocalNotificationPermissionRequester.current
     val scrollState = rememberScrollState()
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -116,8 +112,6 @@ fun SettingScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 settingViewModel.fetchPlatforms()
-                settingViewModel.fetchMemoryEnabled()
-                settingViewModel.fetchMemoryMaintenanceNotificationsEnabled()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -168,25 +162,6 @@ fun SettingScreen(
             }
 
             SettingsSection(title = stringResource(R.string.settings_section_personalization)) {
-                MemoryEnabledItem(
-                    memoryEnabled = memoryEnabled,
-                    onCheckedChange = settingViewModel::updateMemoryEnabled
-                )
-                MemoryMaintenanceNotificationsItem(
-                    enabled = memoryMaintenanceNotificationsEnabled,
-                    onCheckedChange = { enabled ->
-                        settingViewModel.updateMemoryMaintenanceNotificationsEnabled(enabled)
-                        if (enabled) {
-                            notificationPermissionRequester.requestPostNotificationsPermission()
-                        }
-                    }
-                )
-                SettingsRow(
-                    title = stringResource(R.string.memory),
-                    leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_memory),
-                    leadingIconTint = ApplePink,
-                    onClick = onNavigateToMemory
-                )
                 SettingsRow(
                     title = stringResource(R.string.sticker_library),
                     leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_sticker),

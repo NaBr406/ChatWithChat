@@ -42,7 +42,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
-import cn.nabr.chatwithchat.data.context.ContextStrategy
 import cn.nabr.chatwithchat.presentation.common.OverflowMenuButton
 import cn.nabr.chatwithchat.presentation.common.OverflowMenuDivider
 import cn.nabr.chatwithchat.presentation.common.OverflowMenuItem
@@ -54,7 +53,6 @@ import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsSwitchColors
-import cn.nabr.chatwithchat.presentation.common.titleRes
 import cn.nabr.chatwithchat.util.formatPlatformTimeout
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -229,22 +227,7 @@ fun PlatformSettingScreen(
                             )
                         }
                     )
-                    val contextStrategy = ContextStrategy.fromStorage(platformData.contextStrategy)
-                    SettingItem(
-                        modifier = Modifier.height(64.dp),
-                        title = stringResource(R.string.context_strategy),
-                        description = stringResource(contextStrategy.titleRes()),
-                        enabled = platformData.enabled,
-                        onItemClick = { onNavigateToContextStrategy(platformData.uid) },
-                        showTrailingIcon = true,
-                        showLeadingIcon = true,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Tune,
-                                contentDescription = stringResource(R.string.context_strategy_icon)
-                            )
-                        }
-                    )
+
                 }
 
                 PlatformNameDialog(dialogState, platformData.name, settingViewModel)

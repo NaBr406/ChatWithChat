@@ -14,38 +14,7 @@ class ChatHistoryIndexWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
-    override suspend fun doWork(): ListenableWorker.Result {
-        val entryPoint = try {
-            EntryPointAccessors.fromApplication(applicationContext, ChatHistoryWorkerEntryPoint::class.java)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (_: Throwable) {
-            return ListenableWorker.Result.retry()
-        }
-        return try {
-            val coordinator = entryPoint.chatHistoryIndexCoordinator()
-            var hasMore = true
-            var disabled = false
-            var pass = 0
-            while (hasMore && !disabled && pass < MAX_PASSES) {
-                val result = coordinator.processWork()
-                disabled = result.disabled
-                hasMore = result.hasMore
-                pass++
-            }
-            if (disabled || !hasMore) {
-                ListenableWorker.Result.success()
-            } else {
-                ListenableWorker.Result.retry()
-            }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (_: IllegalArgumentException) {
-            ListenableWorker.Result.failure()
-        } catch (_: Throwable) {
-            ListenableWorker.Result.retry()
-        }
-    }
+    override suspend fun doWork(): ListenableWorker.Result = ListenableWorker.Result.success()
 
     private companion object {
         const val MAX_PASSES = 32

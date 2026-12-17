@@ -11,21 +11,7 @@ class MemoryMaintenanceWakeWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun doWork(): ListenableWorker.Result {
-        val family = inputData.getString(INPUT_FAMILY)
-            ?.takeIf { candidate -> candidate in MemoryMaintenanceJobFamily.ALL }
-            ?: return ListenableWorker.Result.failure()
-        return executeMemoryMaintenanceWorkerInvocation(
-            entryPointProvider = {
-                EntryPointAccessors.fromApplication(
-                    applicationContext,
-                    MemoryMaintenanceWorkerEntryPoint::class.java
-                )
-            }
-        ) {
-            memoryMaintenanceWorkEnqueuer().enqueueWork(family)
-        }.toWakeWorkerResult()
-    }
+    override suspend fun doWork(): ListenableWorker.Result = ListenableWorker.Result.success()
 
     companion object {
         internal const val INPUT_FAMILY = "memory_maintenance_family"

@@ -17,6 +17,24 @@ plugins {
     alias(libs.plugins.objectbox)
 }
 
+// A parallel debug build of the original app. Keep namespace, source sets,
+// activities, Room schema and navigation identical to the ordinary app.
+val mainValidation = providers.gradleProperty("cwcMainValidation").orElse("false").get().let {
+    require(it == "true" || it == "false") { "cwcMainValidation must be true or false" }
+    it == "true"
+}
+val mainValidationVersion = providers.gradleProperty("cwcMainValidationVersion").orNull?.let {
+    require(mainValidation) { "cwcMainValidationVersion requires cwcMainValidation=true" }
+    require(it.matches(Regex("[1-9][0-9]{2}"))) { "Validation version must be 100 to 999" }
+    it.toInt()
+}
+
+androidComponents {
+    beforeVariants(selector().withBuildType("release")) {
+        if (mainValidation) it.enable = false
+    }
+}
+
 val memoryTestBuildType = providers.gradleProperty("memoryTestBuildType").orElse("debug").get()
 require(memoryTestBuildType == "debug" || memoryTestBuildType == "release") {
     "memoryTestBuildType must be either debug or release"
@@ -32,10 +50,6 @@ val memoryTestInstrumentationRunner = providers.gradleProperty("memoryTestInstru
 require(memoryTestInstrumentationRunner.isNotBlank()) {
     "memoryTestInstrumentationRunner must not be blank"
 }
-val cloudLabParallel = providers.gradleProperty("cwcCloudLabParallel")
-    .orElse("false")
-    .map(String::toBooleanStrict)
-    .get()
 val supportedApkAbis = setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 val apkAbi = providers.gradleProperty("chatWithChatApkAbi").orNull
     ?.trim()
@@ -92,9 +106,8 @@ val verifyProductionMemoryModelArtifacts by tasks.registering {
     }
 }
 
-tasks.matching { task -> task.name == "preReleaseBuild" }.configureEach {
-    dependsOn(verifyProductionMemoryModelArtifacts)
-}
+// Kept as an explicit legacy diagnostic; ordinary builds no longer require
+// provisioning the retired local AI memory model.
 
 extensions.configure<ApplicationExtension> {
     namespace = "cn.nabr.chatwithchat"
@@ -104,7 +117,7 @@ extensions.configure<ApplicationExtension> {
         applicationId = "cn.nabr.chatwithchat"
         minSdk = 31
         targetSdk = 36
-        versionCode = 24
+        versionCode = mainValidationVersion ?: 24
         versionName = "1.2.0"
 
         resValue("string", "xiaomi_super_island_app_id", providers.gradleProperty("xiaomiSuperIslandAppId").orElse("").get())
@@ -127,10 +140,11 @@ extensions.configure<ApplicationExtension> {
 
     buildTypes {
         debug {
-            if (cloudLabParallel) {
-                applicationIdSuffix = ".cloudlab"
-            }
             manifestPlaceholders["xiaomiSuperIslandDebug"] = "true"
+            if (mainValidation) {
+                applicationIdSuffix = ".mainproof"
+                versionNameSuffix = "-mainproof"
+            }
         }
         release {
             isMinifyEnabled = true
@@ -166,9 +180,6 @@ extensions.configure<ApplicationExtension> {
         }
     }
     sourceSets {
-        if (cloudLabParallel) {
-            getByName("debug").manifest.srcFile("src/cloudLabParallel/AndroidManifest.xml")
-        }
         getByName("androidTest").assets.directories.add("$projectDir/schemas")
     }
 }

@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,7 +59,8 @@ fun EmptyChatScreen(
     homeViewModel: HomeViewModel,
     onOpenDrawer: () -> Unit,
     onStartChat: (String, List<String>, List<PendingTextSkillSelection>) -> Boolean,
-    onAddProvider: () -> Unit
+    onAddProvider: () -> Unit,
+    onOpenPrivateCloud: (() -> Unit)? = null
 ) {
     val lastSelectedModel by homeViewModel.lastSelectedModel.collectAsStateWithLifecycle()
     val homeModelsState by homeViewModel.homeModelsState.collectAsStateWithLifecycle()
@@ -124,6 +126,11 @@ fun EmptyChatScreen(
                             }
 
                             else -> Unit
+                        }
+                    },
+                    actions = {
+                        onOpenPrivateCloud?.let { open ->
+                            TextButton(onClick = open) { Text("私有云端") }
                         }
                     },
                     navigationIcon = {
