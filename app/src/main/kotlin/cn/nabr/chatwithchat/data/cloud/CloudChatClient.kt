@@ -1,0 +1,616 @@
+package cn.nabr.chatwithchat.data.cloud
+
+import java.io.IOException
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.Dispatcher
+import okhttp3.ConnectionPool
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.BufferedSource
+
+@Serializable
+internal data class CloudChatSourceRef(val threadId: String, val runId: String, val role: String, val revision: Int)
+
+@Serializable
+internal data class CloudChatSourceQuote(val source: CloudChatSourceRef, val text: String)
+
+@Serializable
+internal data class CloudMemorySelection(val grantId: String, val sourceThreadId: String)
+
+@Serializable
+internal data class CloudMemoryQuestionAnswer(val grantId: String, val answer: String, val source: CloudChatSourceRef?)
+
+internal const val MAX_SOURCE_QUESTION = 512
+internal fun validSourceQuestion(question: String): Boolean =
+    question.isNotBlank() && question.length <= MAX_SOURCE_QUESTION &&
+        0.toChar() !in question && Charsets.UTF_8.newEncoder().canEncode(question)
+
+@Serializable private data class SourceList(val sources: List<CloudChatSourceRef>)
+@Serializable private data class SourcePick(val expectedRevision: Int, val sourceThreadId: String, val sourceRevision: Int, val sourceRunId: String, val role: String)
+@Serializable private data class SelectionRead(val selection: CloudMemorySelection?)
+@Serializable private data class SelectionPick(val expectedRevision: Int, val sourceThreadId: String, val sourceRevision: Int)
+@Serializable private data class GrantReply(val grantId: String)
+@Serializable private data class GrantRevoke(val grantId: String)
+@Serializable private data class GrantRevoked(val revoked: Boolean)
+@Serializable private data class GrantQuestion(val expectedRevision: Int, val grantId: String, val question: String)
+@Serializable private data class DeleteThread(val expectedRevision: Int)
+@Serializable private data class DeleteReply(val deleted: Boolean)
+
+@Serializable
+internal data class CloudChatThread(
+    val id: String,
+    val title: String,
+    val revision: Int,
+    val archived: Boolean = false,
+    val memoryEnabled: Boolean? = null
+)
+
+@Serializable
+internal data class CloudChatRun(
+    val id: String,
+    val clientTurnId: String,
+    val status: String,
+    val input: String,
+    val text: String,
+    val lastSeq: Int,
+    val memoryState: String? = null,
+    // Deliberately live SSE-only until the server defines a persisted success receipt.
+    @kotlinx.serialization.Transient val accountMemoryUsed: Boolean? = null
+)
+
+@Serializable
+internal data class CloudChatDraft(val clientTurnId: String, val expectedRevision: Int, val input: String)
+
+@Serializable
+internal data class CloudChatSnapshot(val thread: CloudChatThread, val runs: List<CloudChatRun>)
+
+@Serializable
+internal data class CloudChatStart(val run: CloudChatRun, val revision: Int)
+
+@Serializable
+internal data class CloudChatEvent(val runId: String, val seq: Int, val type: String, val payload: JsonObject)
+
+// The decision is an optional status field. Later deltas, terminal status
+// and a cancel reply may omit it; they do not undo the earlier decision.
+internal fun CloudChatRun.applyEvent(event: CloudChatEvent): CloudChatRun {
+    check(id == event.runId && event.seq == lastSeq + 1)
+    return when (event.type) {
+        "delta" -> copy(
+            text = text + (event.payload["text"] as JsonPrimitive).content,
+            lastSeq = event.seq
+        )
+        "status" -> copy(
+            status = (event.payload["status"] as JsonPrimitive).content,
+            lastSeq = event.seq,
+            memoryState = (event.payload["memoryState"] as? JsonPrimitive)
+                ?.takeIf { it.isString }?.content ?: memoryState,
+            accountMemoryUsed = when (event.payload["accountMemoryUsed"]) {
+                JsonPrimitive(true) -> true
+                JsonPrimitive(false) -> false
+                else -> accountMemoryUsed
+            }
+        )
+        else -> throw IOException("Invalid cloud stream event")
+    }
+}
+
+internal fun CloudChatRun.applyCancellation(reply: CloudChatRun): CloudChatRun =
+    if (id == reply.id && reply.lastSeq >= lastSeq) reply.copy(memoryState = reply.memoryState ?: memoryState, accountMemoryUsed = accountMemoryUsed)
+    else this
+
+internal class CloudChatHttpException(val status: Int, val code: String? = null) : IOException("Cloud chat HTTP " + status)
+
+private val knownCloudErrors = setOf(
+    "account_changed", "revision_conflict", "archived_thread", "idempotency_conflict", "active_run", "not_found"
+)
+
+private fun cloudHttpFailure(response: Response): CloudChatHttpException {
+    val code = runCatching {
+        val reader = response.body.source()
+        if (reader.request(4097)) null else
+            (cloudJson.decodeFromString<JsonObject>(reader.readUtf8())["error"] as? JsonPrimitive)?.contentOrNull
+    }.getOrNull()?.takeIf { it in knownCloudErrors }
+    return CloudChatHttpException(response.code, code)
+}
+
+@Serializable
+private data class ThreadList(val threads: List<CloudChatThread>, val accountScope: String? = null)
+
+@Serializable
+private data class AuthMode(
+    val mode: String,
+    val memoryAvailable: Boolean? = null, val deleteAvailable: Boolean? = null,
+    val continuationAvailable: Boolean? = null, val accountRecallAvailable: Boolean? = null,
+    val runInputMaxUtf8Bytes: JsonElement? = null
+)
+
+@Serializable
+internal data class CloudAccountRecall(val enabled: Boolean, val revision: Int)
+
+@Serializable
+private data class AccountRecallUpdate(val enabled: Boolean, val expectedRevision: Int)
+
+@Serializable
+private class AccountLogin(val email: String, val password: String)
+
+@Serializable
+private data class AuthReply(val ok: Boolean)
+
+private const val PRIVATE_ACCOUNT_ORIGIN = "https://127.0.0.1:8787"
+private val fixtureEmail = Regex("[a-z0-9][a-z0-9._-]{0,62}@example\\.invalid")
+private val accountScopeFormat = Regex("account:[A-Za-z0-9_-]{1,128}")
+
+@Serializable
+private data class ThreadReply(val thread: CloudChatThread)
+
+@Serializable
+private data class RunReply(val run: CloudChatRun)
+
+@Serializable
+private data class NewThread(val title: String)
+
+@Serializable
+private data class MemoryChange(val expectedRevision: Int, val enabled: Boolean)
+
+
+private val cloudJson = Json { ignoreUnknownKeys = true }
+
+internal fun negotiatedRunInputLimit(value: JsonElement?): Int? =
+    (value as? JsonPrimitive)?.takeUnless { it.isString }?.content?.takeIf { it.length == 5 && it.all { ch -> ch in '0'..'9' } }?.toIntOrNull()
+        ?.takeIf { it in 16_000..20_000 }
+
+internal fun cloudRunInputFits(input: String, maxUtf8Bytes: Int?): Boolean =
+    input.isNotBlank() && '\u0000' !in input && Charsets.UTF_8.newEncoder().canEncode(input) &&
+        if (maxUtf8Bytes != null && maxUtf8Bytes in 16_000..20_000) input.toByteArray(Charsets.UTF_8).size <= maxUtf8Bytes
+        else input.length <= 4_000
+
+internal fun encodeCloudRunDraft(draft: CloudChatDraft, maxUtf8Bytes: Int?): String? {
+    if (!cloudRunInputFits(draft.input, maxUtf8Bytes)) return null
+    val encoded = cloudJson.encodeToString(draft)
+    return encoded.takeUnless { maxUtf8Bytes != null && maxUtf8Bytes in 16_000..20_000 && it.toByteArray(Charsets.UTF_8).size > 24_576 }
+}
+private val tokenFormat = Regex("[A-Za-z0-9_-]{32,128}")
+private val idFormat = Regex("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+private val serverClientTurnFormat = Regex("[A-Za-z0-9_-]{1,80}")
+private const val FRAME_LIMIT = 256 * 1024L
+private const val SNAPSHOT_LIMIT = 2 * 1024 * 1024L
+private fun CloudChatSourceRef.validFor(destination: String): Boolean =
+    threadId != destination && threadId.matches(idFormat) && runId.matches(idFormat) &&
+        revision >= 0 && (role == "user" || role == "assistant")
+
+private fun CloudMemorySelection.validFor(destination: String): Boolean =
+    grantId.matches(idFormat) && sourceThreadId.matches(idFormat) && sourceThreadId != destination
+
+private fun validThread(thread: CloudChatThread): Boolean =
+    thread.id.matches(idFormat) && thread.revision >= 0
+
+private fun pathId(id: String): String {
+    require(id.matches(idFormat)) { "Invalid cloud ID" }
+    return id
+}
+
+internal fun checkedMemoryChange(before: CloudChatThread, enabled: Boolean, reply: CloudChatThread): CloudChatThread {
+    val expected = before.revision.toLong() + if (before.memoryEnabled == enabled) 0L else 1L
+    if (before.archived || before.memoryEnabled == null || reply.archived ||
+        reply.id != before.id || reply.memoryEnabled != enabled || reply.revision.toLong() != expected
+    ) throw IOException("Cloud memory acknowledgement did not match")
+    return reply
+}
+
+internal fun checkedCloudStart(draft: CloudChatDraft, result: CloudChatStart): CloudChatStart {
+    if (!result.run.id.matches(idFormat) || result.run.clientTurnId != draft.clientTurnId ||
+        result.run.input != draft.input || result.revision <= draft.expectedRevision ||
+        result.run.lastSeq < 1 || result.run.status !in setOf("queued", "running", "succeeded", "cancelled", "interrupted")
+    ) throw IOException("Cloud run acknowledgement did not match the explicit draft")
+    return result
+}
+
+internal class CloudChatSessionJar(private val origin: CloudChatOrigin) : CookieJar {
+    private var session: Cookie? = null
+    private var closed = false
+
+    @Synchronized
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (closed || !isAccountOrigin(url)) return
+        if (url.encodedPath != "/api/auth/sign-in/email" && url.encodedPath != "/api/auth/sign-out") return
+        val current = cookies.singleOrNull {
+            (it.name == "__Secure-cwc_auth_lab.session_token" ||
+                it.name == "__Secure-cwc_private_owner.session_token") &&
+                it.hostOnly &&
+                it.domain == origin.host &&
+                it.path == "/" &&
+                it.httpOnly &&
+                it.secure
+        }
+        if (current != null && (session == null || session?.name == current.name))
+            session = current.takeIf { it.expiresAt > System.currentTimeMillis() }
+    }
+
+    @Synchronized
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        if (closed || !isAccountOrigin(url)) return emptyList()
+        val current = session ?: return emptyList()
+        if (current.expiresAt <= System.currentTimeMillis()) {
+            session = null
+            return emptyList()
+        }
+        return listOf(current)
+    }
+
+    @Synchronized
+    fun clear() {
+        closed = true
+        session = null
+    }
+
+    private fun isAccountOrigin(url: HttpUrl): Boolean =
+        origin.matches(url)
+}
+
+internal class CloudChatClient private constructor(
+    private val cloudOrigin: CloudChatOrigin, trust: CloudChatTlsTrust?
+) {
+    private val session = CloudChatSessionJar(cloudOrigin)
+    @Volatile private var closed = false
+    private val origin = cloudOrigin.canonical
+    private val network = baseNetwork.newBuilder().cookieJar(session).apply {
+        if (trust != null) {
+            val (sockets, manager) = trust.socketTrust()
+            sslSocketFactory(sockets, manager)
+        }
+        addInterceptor { flow ->
+            if (!cloudOrigin.matches(flow.request().url)) throw IOException("Unexpected cloud origin")
+            flow.proceed(flow.request())
+        }
+        dispatcher(Dispatcher())
+        connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+    }.build()
+    @Volatile private var accountScope: String? = null
+    var deleteAvailable: Boolean? = null
+        private set
+    var memoryAvailable: Boolean? = null
+        private set
+    var continuationAvailable: Boolean? = null
+        private set
+
+    var accountRecallAvailable: Boolean = false
+        private set
+
+    suspend fun getAccountRecall(): CloudAccountRecall {
+        require(accountRecallAvailable)
+        return json<CloudAccountRecall>("/v1/account-memory", expectedStatus = 200).also {
+            if (it.revision < 0) throw IOException("Invalid account recall revision")
+        }
+    }
+
+    suspend fun setAccountRecall(previous: CloudAccountRecall, enabled: Boolean): CloudAccountRecall {
+        require(accountRecallAvailable && previous.revision in 0 until Int.MAX_VALUE && previous.enabled != enabled)
+        return json<CloudAccountRecall>("/v1/account-memory",
+            cloudJson.encodeToString(AccountRecallUpdate(enabled, previous.revision)), 200).also {
+            if (it.enabled != enabled || it.revision != previous.revision + 1)
+                throw IOException("Invalid account recall acknowledgement")
+        }
+    }
+
+    var runInputMaxUtf8Bytes: Int? = null
+        private set
+
+    fun clearSession() {
+        runInputMaxUtf8Bytes = null
+        closed = true
+        session.clear()
+        accountScope = null
+        network.dispatcher.cancelAll()
+        network.connectionPool.evictAll()
+    }
+
+    suspend fun signOut() {
+        if (closed) return
+        try {
+            if (!json<AuthReply>("/api/auth/sign-out", "{}").ok) throw IOException("Cloud sign-out failed")
+        } finally {
+            clearSession()
+        }
+    }
+
+    suspend fun listThreads(): List<CloudChatThread> {
+        val expected = accountScope ?: throw CloudChatHttpException(401)
+        val result = json<ThreadList>("/v1/threads", expectedStatus = 200)
+        if (accountScope != expected || result.accountScope != expected ||
+            result.threads.any { !validThread(it) } || result.threads.distinctBy { it.id }.size != result.threads.size
+        ) throw IOException("Cloud thread list did not match the signed-in account")
+        return result.threads
+    }
+
+    suspend fun createThread(title: String): CloudChatThread =
+        json<ThreadReply>("/v1/threads", cloudJson.encodeToString(NewThread(title))).thread
+
+    suspend fun getThread(id: String): CloudChatSnapshot {
+        val result = json<CloudChatSnapshot>("/v1/threads/" + pathId(id))
+        if (result.thread.id != id || !validThread(result.thread) ||
+            result.runs.any { !it.id.matches(idFormat) || !it.clientTurnId.matches(serverClientTurnFormat) || it.lastSeq < 0 } ||
+            result.runs.distinctBy { it.id }.size != result.runs.size
+        ) throw IOException("Cloud thread snapshot did not match")
+        return result
+    }
+
+    /** An explicit caller opt-in/out, against the last server-confirmed thread. */
+    suspend fun changeMemory(thread: CloudChatThread, enabled: Boolean): CloudChatThread {
+        require(!thread.archived && thread.memoryEnabled != null && thread.revision >= 0)
+        val payload = cloudJson.encodeToString(MemoryChange(thread.revision, enabled))
+        val result = json<ThreadReply>("/v1/threads/" + pathId(thread.id) + "/memory", payload, expectedStatus = 200)
+        return checkedMemoryChange(thread, enabled, result.thread)
+    }
+
+    suspend fun listMemorySources(threadId: String, expectedRevision: Int): List<CloudChatSourceRef> {
+        require(expectedRevision >= 0)
+        val refs = json<SourceList>("/v1/threads/" + pathId(threadId) +
+            "/memory-sources?expectedRevision=" + expectedRevision, expectedStatus = 200).sources
+        if (refs.size > 12 || refs.any { !it.validFor(threadId) } ||
+            refs.distinctBy { Triple(it.threadId, it.runId, it.role) }.size != refs.size
+        ) throw IOException("Invalid cloud source list")
+        return refs
+    }
+
+    suspend fun getMemorySource(threadId: String, expectedRevision: Int, ref: CloudChatSourceRef): CloudChatSourceQuote {
+        require(expectedRevision >= 0 && ref.validFor(threadId))
+        val reply = json<CloudChatSourceQuote>("/v1/threads/" + pathId(threadId) + "/memory-source",
+            cloudJson.encodeToString(SourcePick(expectedRevision, ref.threadId, ref.revision, ref.runId, ref.role)), 200)
+        if (reply.source != ref || reply.text.toByteArray(Charsets.UTF_8).size !in 1..16384 ||
+            !Charsets.UTF_8.newEncoder().canEncode(reply.text)
+        ) throw IOException("Cloud quote did not match the verified source")
+        return reply
+    }
+
+    suspend fun getMemorySelection(threadId: String): CloudMemorySelection? {
+        val reply = json<SelectionRead>("/v1/threads/" + pathId(threadId) + "/memory-selection", expectedStatus = 200)
+        if (reply.selection?.validFor(threadId) == false) throw IOException("Invalid cloud memory selection")
+        return reply.selection
+    }
+
+    suspend fun grantMemorySelection(threadId: String, expectedRevision: Int, ref: CloudChatSourceRef): CloudMemorySelection {
+        require(expectedRevision >= 0 && ref.validFor(threadId))
+        val reply = json<GrantReply>("/v1/threads/" + pathId(threadId) + "/memory-selection",
+            cloudJson.encodeToString(SelectionPick(expectedRevision, ref.threadId, ref.revision)), 200)
+        val selected = CloudMemorySelection(reply.grantId, ref.threadId)
+        if (!selected.validFor(threadId)) throw IOException("Invalid cloud memory grant acknowledgement")
+        return selected
+    }
+
+    suspend fun revokeMemorySelection(threadId: String, selection: CloudMemorySelection) {
+        require(selection.validFor(threadId))
+        val reply = json<GrantRevoked>("/v1/threads/" + pathId(threadId) + "/memory-selection/revoke",
+            cloudJson.encodeToString(GrantRevoke(selection.grantId)), 200)
+        if (!reply.revoked) throw IOException("Invalid cloud memory revocation acknowledgement")
+    }
+
+    suspend fun askMemoryContinuation(threadId: String, expectedRevision: Int,
+                                      selection: CloudMemorySelection, question: String): CloudMemoryQuestionAnswer {
+        require(expectedRevision >= 0 && selection.validFor(threadId) && validSourceQuestion(question))
+        val reply = json<CloudMemoryQuestionAnswer>("/v1/threads/" + pathId(threadId) + "/memory-question",
+            cloudJson.encodeToString(GrantQuestion(expectedRevision, selection.grantId, question.trim())), 200)
+        if (reply.grantId != selection.grantId || reply.answer.isBlank() ||
+            reply.answer.toByteArray(Charsets.UTF_8).size > 16384 || !Charsets.UTF_8.newEncoder().canEncode(reply.answer) ||
+            reply.source?.let { !it.validFor(threadId) || it.threadId != selection.sourceThreadId || it.role != "user" } == true
+        ) throw IOException("Cloud answer did not match the granted source")
+        return reply
+    }
+
+    suspend fun deleteThread(thread: CloudChatThread) {
+        require(validThread(thread))
+        val reply = json<DeleteReply>("/v1/threads/" + pathId(thread.id) + "/delete",
+            cloudJson.encodeToString(DeleteThread(thread.revision)), 200)
+        if (!reply.deleted) throw IOException("Invalid cloud deletion acknowledgement")
+    }
+
+    /** Caller owns this immutable draft; never generate a replacement ID or revision on a failed attempt. */
+    suspend fun createRun(threadId: String, draft: CloudChatDraft): CloudChatStart {
+        require(draft.clientTurnId.matches(idFormat) && draft.expectedRevision >= 0)
+        val payload = requireNotNull(encodeCloudRunDraft(draft, runInputMaxUtf8Bytes))
+        val reply = json<CloudChatStart>("/v1/threads/" + pathId(threadId) + "/runs",
+            payload, expectedStatus = 202)
+        return checkedCloudStart(draft, reply)
+    }
+
+    suspend fun cancelRun(id: String): CloudChatRun {
+        val result = json<RunReply>("/v1/runs/" + pathId(id) + "/cancel", "").run
+        if (result.id != id) throw IOException("Cloud cancel acknowledgement did not match")
+        return result
+    }
+
+    suspend fun followRun(id: String, after: Int, onEvent: (CloudChatEvent) -> Unit) {
+        require(after >= 0) { "Invalid cloud cursor" }
+        val request = request("/v1/runs/" + pathId(id) + "/events")
+            .header("Accept", "text/event-stream")
+            .header("Last-Event-ID", after.toString())
+            .build()
+        execute(request) { response, active ->
+            if (response.body.contentType()?.let { it.type == "text" && it.subtype == "event-stream" } != true) {
+                throw IOException("Invalid cloud stream")
+            }
+            readCloudChatEvents(response.body.source(), id, after) { event ->
+                if (active()) onEvent(event)
+            }
+        }
+    }
+
+    private fun request(path: String): Request.Builder {
+        if (closed) throw CloudChatHttpException(401)
+        return Request.Builder().url(origin + path).apply {
+            accountScope?.let { header("X-CWC-Account-Scope", it) }
+        }
+    }
+
+    private suspend inline fun <reified T> json(
+        path: String, payload: String? = null, expectedStatus: Int? = null
+    ): T {
+        val builder = request(path).header("Accept", "application/json")
+        if (payload != null) {
+            builder.header("Origin", origin)
+            builder.post(payload.toRequestBody("application/json".toMediaType()))
+        }
+        return execute(builder.build()) { response, _ ->
+            if (expectedStatus != null && response.code != expectedStatus) throw IOException("Unexpected cloud response status")
+            val source = response.body.source()
+            if (source.request(SNAPSHOT_LIMIT + 1)) throw IOException("Cloud response too large")
+            cloudJson.decodeFromString<T>(source.readUtf8())
+        }
+    }
+
+    private suspend fun <T> execute(request: Request, read: (Response, () -> Boolean) -> T): T =
+        suspendCancellableCoroutine { continuation ->
+            val call = network.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(
+                            if (e is SSLHandshakeException || e is SSLPeerUnverifiedException) CloudChatTlsException()
+                            else IOException("Cloud connection failed")
+                        )
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val result = response.use {
+                            if (!it.isSuccessful) throw cloudHttpFailure(it)
+                            read(it) { continuation.isActive }
+                        }
+                        if (continuation.isActive) continuation.resume(result)
+                    } catch (error: Exception) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(
+                                if (error is CloudChatHttpException) error
+                                else IOException("Cloud response interrupted")
+                            )
+                        }
+                    }
+                }
+            })
+        }
+
+    companion object {
+        suspend fun signInPrivateAccount(
+            email: String, password: String, trust: CloudChatTlsTrust, expectedFingerprint: String
+        ): CloudChatClient {
+            require(email.matches(fixtureEmail) && password.length in 16..100) {
+                "Invalid synthetic account credentials"
+            }
+            if (!trust.isLegacyLoopbackLeaf) throw CloudChatTlsException()
+            return signInAccount(email, password, CloudChatOrigin.parse(PRIVATE_ACCOUNT_ORIGIN), trust, expectedFingerprint)
+        }
+
+        suspend fun signInAccount(
+            email: String, password: String, origin: CloudChatOrigin,
+            trust: CloudChatTlsTrust? = null, expectedFingerprint: String? = null
+        ): CloudChatClient {
+            require(email.length in 3..254 && email.count { it == '@' } == 1 &&
+                email.none { it.isWhitespace() || it.isISOControl() } &&
+                email.substringBefore('@').isNotEmpty() && email.substringAfter('@').isNotEmpty() &&
+                password.isNotEmpty() && password.length <= 1024 && 0.toChar() !in password &&
+                Charsets.UTF_8.newEncoder().canEncode(email) && Charsets.UTF_8.newEncoder().canEncode(password)) {
+                "Invalid cloud account credentials"
+            }
+            if ((trust == null) != (expectedFingerprint == null) ||
+                (trust != null && !trust.matchesFingerprint(checkNotNull(expectedFingerprint)))) {
+                throw CloudChatTlsException()
+            }
+            val client = CloudChatClient(origin, trust)
+            var connected = false
+            try {
+                val mode = client.json<AuthMode>("/auth-mode")
+                if (mode.mode != "account") {
+                    throw IOException("Cloud chat account mode is unavailable")
+                }
+                val login = cloudJson.encodeToString(AccountLogin(email, password))
+                if (!client.json<AuthReply>("/api/auth/sign-in/email", login).ok) {
+                    throw IOException("Cloud sign-in failed")
+                }
+                val scope = client.json<ThreadList>("/v1/threads").accountScope
+                if (scope == null || !scope.matches(accountScopeFormat)) {
+                    throw IOException("Invalid cloud account scope")
+                }
+                client.accountScope = scope
+                client.runInputMaxUtf8Bytes = negotiatedRunInputLimit(mode.runInputMaxUtf8Bytes)
+                client.accountRecallAvailable = mode.accountRecallAvailable == true
+                client.memoryAvailable = mode.memoryAvailable
+                client.deleteAvailable = mode.deleteAvailable
+                client.continuationAvailable = mode.continuationAvailable
+                connected = true
+                return client
+            } finally {
+                if (!connected) client.clearSession()
+            }
+        }
+
+        private val baseNetwork = OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+}
+
+internal fun readCloudChatEvents(
+    source: BufferedSource,
+    runId: String,
+    after: Int,
+    emit: (CloudChatEvent) -> Unit
+) {
+    var cursor = after
+    var frameSize = 0L
+    var wireId: Int? = null
+    val data = ArrayList<String>()
+    while (!source.exhausted()) {
+        val line = source.readUtf8LineStrict(FRAME_LIMIT)
+        if (line.isEmpty()) {
+            if (data.isNotEmpty()) {
+                val msg = cloudJson.decodeFromString<CloudChatEvent>(data.joinToString("\n"))
+                if (wireId != msg.seq ||
+                    msg.runId != runId ||
+                    msg.seq != cursor + 1 ||
+                    msg.type !in setOf("delta", "status")
+                ) {
+                    throw IOException("Invalid cloud stream event")
+                }
+                cursor = msg.seq
+                emit(msg)
+            }
+            data.clear()
+            wireId = null
+            frameSize = 0
+        } else {
+            frameSize += line.length + 1L
+            if (frameSize > FRAME_LIMIT) throw IOException("Cloud stream event too large")
+            if (line.startsWith("data:")) data.add(line.substring(5).removePrefix(" "))
+            if (line.startsWith("id:")) wireId = line.substring(3).trim().toIntOrNull()
+        }
+    }
+    if (data.isNotEmpty()) throw IOException("Incomplete cloud stream event")
+}

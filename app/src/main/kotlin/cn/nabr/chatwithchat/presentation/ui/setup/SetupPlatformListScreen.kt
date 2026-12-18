@@ -24,6 +24,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -44,7 +45,8 @@ fun SetupPlatformListScreen(
     modifier: Modifier = Modifier,
     setupViewModel: SetupViewModelV2 = hiltViewModel(),
     onAddPlatform: () -> Unit,
-    onComplete: () -> Unit
+    onComplete: () -> Unit,
+    onBrowseWithoutProvider: (() -> Unit)? = null
 ) {
     val platforms by setupViewModel.platforms.collectAsStateWithLifecycle()
 
@@ -75,6 +77,12 @@ fun SetupPlatformListScreen(
                 )
             }
 
+            if (platforms.isEmpty() && onBrowseWithoutProvider != null) {
+                TextButton(
+                    onClick = onBrowseWithoutProvider,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) { Text(stringResource(R.string.setup_browse_without_direct_provider)) }
+            }
             // Next button
             PrimaryLongButton(
                 enabled = platforms.isNotEmpty(),

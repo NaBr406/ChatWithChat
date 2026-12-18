@@ -1,14 +1,9 @@
 package cn.nabr.chatwithchat.di
 
 import android.content.Context
-import cn.nabr.chatwithchat.data.database.dao.ChatRoomV2Dao
 import cn.nabr.chatwithchat.data.database.dao.MemoryProposalDao
-import cn.nabr.chatwithchat.data.database.dao.MessageV2Dao
-import cn.nabr.chatwithchat.data.memory.MarkdownLexicalRetriever
-import cn.nabr.chatwithchat.data.memory.MemoryCorpusSnapshotter
 import cn.nabr.chatwithchat.data.memory.MemoryProposalStore
 import cn.nabr.chatwithchat.data.memory.RoomMemoryProposalStore
-import cn.nabr.chatwithchat.data.repository.SettingRepository
 import cn.nabr.chatwithchat.data.schedule.ChatTaskStore
 import cn.nabr.chatwithchat.data.sticker.StickerRepository
 import cn.nabr.chatwithchat.data.tool.AndroidAlarmLauncher
@@ -21,7 +16,6 @@ import cn.nabr.chatwithchat.data.tool.ChatTaskAction
 import cn.nabr.chatwithchat.data.tool.ChatTaskToolProvider
 import cn.nabr.chatwithchat.data.tool.JsonToolCallParser
 import cn.nabr.chatwithchat.data.tool.NoOpToolAuditSink
-import cn.nabr.chatwithchat.data.tool.SearchMemoryToolProvider
 import cn.nabr.chatwithchat.data.tool.ToolApprovalAuthority
 import cn.nabr.chatwithchat.data.tool.ToolApprovalBroker
 import cn.nabr.chatwithchat.data.tool.ToolApprovalCoordinator
@@ -54,14 +48,8 @@ object ToolModule {
         webSearchRepository: WebSearchRepository,
         webPageExtractor: WebPageExtractor,
         stickerRepository: StickerRepository,
-        memoryProposalStore: MemoryProposalStore,
         visualAssetRepository: VisualAssetRepository,
         askUserQuestionBroker: AskUserQuestionBroker,
-        chatRoomDao: ChatRoomV2Dao,
-        messageDao: MessageV2Dao,
-        memoryCorpusSnapshotter: MemoryCorpusSnapshotter,
-        markdownLexicalRetriever: MarkdownLexicalRetriever,
-        settingRepository: SettingRepository,
         chatTaskStore: ChatTaskStore,
         @ApplicationContext context: Context
     ): List<ToolProvider> = BuiltInTools(
@@ -71,13 +59,10 @@ object ToolModule {
         AndroidScheduleEventLauncher(context),
         AndroidAlarmLauncher(context),
         stickerRepository,
-        memoryProposalStore,
-        visualAssetRepository,
-        askUserQuestionBroker,
-        chatRoomDao,
-        messageDao
+        visualAssetRepository = visualAssetRepository,
+        askUserQuestionBroker = askUserQuestionBroker,
+        includeMemoryProposalTool = false
     ).providers() +
-        SearchMemoryToolProvider(memoryCorpusSnapshotter, markdownLexicalRetriever, settingRepository::fetchMemoryEnabled) +
         ChatTaskAction.entries.map { ChatTaskToolProvider(it, chatTaskStore) }
 
     @Provides

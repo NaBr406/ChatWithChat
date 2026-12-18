@@ -3,6 +3,8 @@ package cn.nabr.chatwithchat.data.repository
 import android.content.ContextWrapper
 import android.net.Uri
 import cn.nabr.chatwithchat.data.context.ContextBuilder
+import cn.nabr.chatwithchat.data.textskill.ChatRequestContext
+import cn.nabr.chatwithchat.data.textskill.TextSkillInvocationSnapshot
 import cn.nabr.chatwithchat.data.database.dao.ChatRoomV2Dao
 import cn.nabr.chatwithchat.data.database.dao.MemoryMaintenanceJobDao
 import cn.nabr.chatwithchat.data.database.dao.MemoryTurnBatchDao
@@ -1773,7 +1775,7 @@ class ChatRepositoryImplTest {
     }
 
     @Test
-    fun `old conversation turns are summarized into system prompt`() = runBlocking {
+    fun `older turns are omitted while exact bounded recent raw history remains`() = runBlocking {
         val openAIAPI = RecordingOpenAIAPI()
         val repository = createRepository(openAIAPI = openAIAPI)
         val customPlatform = customPlatform()
@@ -1798,19 +1800,16 @@ class ChatRepositoryImplTest {
             platform = customPlatform.copy(systemPrompt = "Base system prompt")
         ).toList()
 
-        val request = openAIAPI.lastChatCompletionRequest
-        val systemText = request
-            ?.messages
-            ?.firstOrNull()
-            ?.content
-            ?.filterIsInstance<OpenAITextContent>()
-            ?.firstOrNull()
-            ?.text
-            .orEmpty()
-
-        assertTrue(systemText.contains("Base system prompt"))
-        assertTrue(systemText.contains("较早对话摘要"))
-        assertTrue(systemText.contains("topic-1"))
+        val request = checkNotNull(openAIAPI.lastChatCompletionRequest)
+        assertTrue(request.systemText().contains("Base system prompt"))
+        assertFalse(request.allSystemText().contains("较早对话摘要"))
+        val raw = request.messages.drop(1).flatMap { message ->
+            message.content.filterIsInstance<OpenAITextContent>().map { it.text }
+        }
+        // This replay fixture supplies both roles for turn 8; preserve its raw pair too.
+        assertEquals((2..8).flatMap { index ->
+            listOf("topic-$index user detail", "topic-$index assistant detail")
+        }, raw)
     }
 
     @Test
@@ -3112,8 +3111,10 @@ class ChatRepositoryImplTest {
     }
 
     @Test
-    fun `json tool rounds schedule omitted context compaction only once`() = runBlocking {
+    fun `json tool rounds do not enqueue retired context compaction`() = runBlocking {
         var compactionChecks = 0
+        var enqueuedWork = 0
+        val executions = intArrayOf(0)
         val settings = settingRepository(
             webSearchMode = WebSearchMode.Off,
             toolCallingMode = ToolCallingMode.Auto,
@@ -3125,7 +3126,7 @@ class ChatRepositoryImplTest {
             maintenanceJobDao = jobDao,
             maintenanceScheduler = MemoryMaintenanceScheduler(jobDao),
             workEnqueuer = object : MemoryMaintenanceWorkEnqueuer {
-                override fun enqueueWork(family: String, delaySeconds: Long) = Unit
+                override fun enqueueWork(family: String, delaySeconds: Long) { enqueuedWork += 1 }
             },
             settingRepository = settings
         )
@@ -3163,10 +3164,10 @@ class ChatRepositoryImplTest {
             }
         }
 
-        createRepository(
+        val states = createRepository(
             openAIAPI = openAIAPI,
             settingRepository = settings,
-            toolLoopOrchestrator = baselineStickerToolLoop(intArrayOf(0)),
+            toolLoopOrchestrator = baselineStickerToolLoop(executions),
             memoryTurnBatchScheduler = memoryScheduler
         ).completeChat(
             userMessages = userMessages,
@@ -3175,7 +3176,19 @@ class ChatRepositoryImplTest {
         ).toList()
 
         assertEquals(3, openAIAPI.chatCompletionRequests.size)
-        assertEquals(1, compactionChecks)
+        assertEquals(0, compactionChecks)
+        assertEquals(0, enqueuedWork)
+        assertEquals(2, executions.single())
+        assertEquals(1, states.filterIsInstance<ApiState.StickerAdded>().size)
+        assertTrue(states.none { it is ApiState.Error })
+        openAIAPI.chatCompletionRequests.forEach { request ->
+            val payload = request.messages.toString()
+            assertFalse(payload.contains("history user 1"))
+            assertFalse(payload.contains("较早对话摘要"))
+            assertTrue(payload.contains("history user 7"))
+            assertTrue(payload.contains("history assistant 7"))
+            assertTrue(payload.contains("Send a sticker"))
+        }
     }
 
     @Test
@@ -4680,8 +4693,58 @@ class ChatRepositoryImplTest {
     }
 
     @Test
-    fun `unsafe memory prompt fails before every provider request`() {
-        val scenarios = providerMemoryGuardScenarios()
+    fun m35DirectEntryNeverSendsLegacyMemoryAcrossProviderFamilies() = runBlocking {
+        val marker = "LEGACY_M35_NOT_ALLOWED"
+        providerMemoryGuardScenarios().forEach { scenario ->
+            scenario.repository.completeChat(
+                userMessages = listOf(MessageV2(content = "normal current input", platformType = null)),
+                assistantMessages = emptyList(),
+                platform = scenario.platform,
+                memoryPrompt = "Relevant legacy memories: $marker"
+            ).toList()
+            assertEquals(scenario.name, 1, scenario.requestCount())
+            assertFalse(scenario.name, scenario.systemPrompt().contains(marker))
+        }
+    }
+
+    @Test
+    fun m35RetainsRecentRawContextButNeverSynthesizesOmittedHistory() = runBlocking {
+        val platform = openRouterPlatform(systemPrompt = "keep platform instructions")
+        val api = RecordingOpenAIAPI()
+        val repository = createRepository(openAIAPI = api)
+        val users = (1..48).map { index ->
+            MessageV2(chatId = 1, id = index, platformType = null, content =
+                when (index) {
+                    1 -> "M35_OLD_FIRST_OMITTED"
+                    47 -> "M35_RECENT_USER"
+                    48 -> "M35_CURRENT_USER"
+                    else -> "ordinary previous turn $index"
+                })
+        }
+        val assistants = (1..48).map { index ->
+            if (index == 48) emptyList() else listOf(
+                MessageV2(chatId = 1, id = 100 + index, platformType = platform.uid,
+                    content = if (index == 47) "M35_RECENT_ASSISTANT" else "ordinary answer $index")
+            )
+        }
+
+        repeat(2) { // Initial and repeated/retry-shaped ordinary repository request.
+            repository.completeChat(users, assistants, platform, memoryPrompt = "M35_LEGACY_RECALL").toList()
+        }
+        assertEquals(2, api.chatCompletionRequests.size)
+        api.chatCompletionRequests.forEach { request ->
+            val modelInput = request.messages.toString()
+            assertTrue(modelInput.contains("M35_RECENT_USER"))
+            assertTrue(modelInput.contains("M35_RECENT_ASSISTANT"))
+            assertTrue(modelInput.contains("M35_CURRENT_USER"))
+            assertFalse(modelInput.contains("M35_OLD_FIRST_OMITTED"))
+            assertFalse(modelInput.contains("M35_LEGACY_RECALL"))
+            assertTrue(request.systemText().contains("keep platform instructions"))
+        }
+    }
+
+    @Test
+    fun `retired unsafe memory metadata never enters normal provider requests`() {
         val unsafePrompts = listOf(
             "Relevant user memories:\n<!-- memory:type=profile\n- The user prefers concise answers.",
             "Relevant user memories:\nentryId: mem_internal_42\n- The user prefers concise answers.",
@@ -4697,31 +4760,35 @@ class ChatRepositoryImplTest {
             "Relevant user memories:\nembeddingContentHash: ${"a".repeat(64)}\n- The user prefers concise answers."
         )
 
-        scenarios.forEach { scenario ->
-            unsafePrompts.forEach { memoryPrompt ->
-                val error = assertThrows(IllegalArgumentException::class.java) {
-                    runBlocking {
-                        scenario.repository.completeChat(
-                            userMessages = listOf(MessageV2(content = "Hello", platformType = null)),
-                            assistantMessages = emptyList(),
-                            platform = scenario.platform,
-                            memoryPrompt = memoryPrompt
-                        ).toList()
-                    }
+        unsafePrompts.forEach { memoryPrompt ->
+            // New clients per unsafe input: each API DTO must be an ordinary successful request.
+            providerMemoryGuardScenarios().forEach { scenario ->
+                val states = runBlocking {
+                    scenario.repository.completeChat(
+                        userMessages = listOf(MessageV2(content = "Hello", platformType = null)),
+                        assistantMessages = emptyList(),
+                        platform = scenario.platform,
+                        memoryPrompt = memoryPrompt
+                    ).toList()
                 }
-                assertEquals(
-                    "${scenario.name} returned an unstable guard error",
-                    "Memory prompt contains internal metadata and cannot be sent to a provider.",
-                    error.message
-                )
+                assertEquals(scenario.name, 1, scenario.requestCount())
+                assertTrue(scenario.name, states.none { it is ApiState.Error })
+                val body = scenario.requestBody()
+                assertTrue(scenario.name, body.contains("Hello"))
+                memoryPrompt.lineSequence().filter { it.isNotBlank() }.forEach { marker ->
+                    assertFalse("RETIRED memory marker in ${scenario.name}: $marker", body.contains(marker))
+                }
+                listOf("mem_internal_42", "memory/2026-07-29.md", "identity.preferred_address",
+                    "chat_projection_parse_failed", "lexical_fallback", "job_42", "checkpoint_7",
+                    "opaque_1", "abcdef123456", "a".repeat(64)).forEach { marker ->
+                    assertFalse("RETIRED memory value in ${scenario.name}: $marker", body.contains(marker))
+                }
             }
-
-            assertEquals("${scenario.name} reached the network API", 0, scenario.requestCount())
         }
     }
 
     @Test
-    fun `natural language memory prompt reaches every provider`() = runBlocking {
+    fun `retired natural language memory is absent from every provider DTO`() = runBlocking {
         val memoryPrompt =
             "Relevant user memories:\n" +
                 "- The user prefers concise answers.\n" +
@@ -4737,12 +4804,16 @@ class ChatRepositoryImplTest {
             ).toList()
 
             assertEquals("${scenario.name} did not reach the network API", 1, scenario.requestCount())
-            assertTrue("${scenario.name} lost the natural-language memory prompt", scenario.systemPrompt().contains(memoryPrompt))
+            val body = scenario.requestBody()
+            assertTrue(scenario.name, body.contains("Hello"))
+            memoryPrompt.lineSequence().filter { it.isNotBlank() }.forEach { marker ->
+                assertFalse(scenario.name + " injected retired recall: $marker", body.contains(marker))
+            }
         }
     }
 
     @Test
-    fun `openai responses final request merges memory exactly once with all prompt sections`() = runBlocking {
+    fun `openai responses final request preserves supported prompt sections without retired memory`() = runBlocking {
         val harness = providerPromptHarness()
         val platform = openAIPlatform(systemPrompt = PROVIDER_BASE_SYSTEM_MARKER)
 
@@ -4755,7 +4826,7 @@ class ChatRepositoryImplTest {
     }
 
     @Test
-    fun `prompt trace captures exact final instructions sent to provider`() = runBlocking {
+    fun `prompt trace captures exact final instructions without retired memory`() = runBlocking {
         val harness = providerPromptHarness()
         val platform = openAIPlatform(systemPrompt = PROVIDER_BASE_SYSTEM_MARKER)
 
@@ -4820,7 +4891,7 @@ class ChatRepositoryImplTest {
     }
 
     @Test
-    fun `openrouter chat final request merges memory exactly once with all prompt sections`() = runBlocking {
+    fun `openrouter chat final request preserves supported prompt sections without retired memory`() = runBlocking {
         val harness = providerPromptHarness()
         val platform = openRouterPlatform(systemPrompt = PROVIDER_BASE_SYSTEM_MARKER)
 
@@ -4833,7 +4904,7 @@ class ChatRepositoryImplTest {
     }
 
     @Test
-    fun `ollama chat final request merges memory exactly once with all prompt sections`() = runBlocking {
+    fun `ollama chat final request preserves supported prompt sections without retired memory`() = runBlocking {
         val harness = providerPromptHarness()
         val platform = ollamaPlatform(systemPrompt = PROVIDER_BASE_SYSTEM_MARKER)
 
@@ -4846,7 +4917,7 @@ class ChatRepositoryImplTest {
     }
 
     @Test
-    fun `groq final request merges memory exactly once with all prompt sections`() = runBlocking {
+    fun `groq final request preserves supported prompt sections without retired memory`() = runBlocking {
         val harness = providerPromptHarness()
         val platform = groqPlatform(reasoning = false, model = "llama-3.3-70b-versatile")
             .copy(systemPrompt = PROVIDER_BASE_SYSTEM_MARKER)
@@ -4861,7 +4932,7 @@ class ChatRepositoryImplTest {
     }
 
     @Test
-    fun `anthropic final request merges memory exactly once with all prompt sections`() = runBlocking {
+    fun `anthropic final request preserves supported prompt sections without retired memory`() = runBlocking {
         val harness = providerPromptHarness()
         val platform = anthropicPlatform(systemPrompt = PROVIDER_BASE_SYSTEM_MARKER)
 
@@ -4874,7 +4945,7 @@ class ChatRepositoryImplTest {
     }
 
     @Test
-    fun `google final request merges memory exactly once with all prompt sections`() = runBlocking {
+    fun `google final request preserves supported prompt sections without retired memory`() = runBlocking {
         val harness = providerPromptHarness()
         val platform = googlePlatform(systemPrompt = PROVIDER_BASE_SYSTEM_MARKER)
 
@@ -5360,6 +5431,7 @@ class ChatRepositoryImplTest {
                 repository = createRepository(openAIAPI = openAIResponsesAPI),
                 platform = openAIPlatform(),
                 requestCount = { openAIResponsesAPI.streamResponsesCalls },
+                requestBody = { NetworkClient.openAIJson.encodeToString(openAIResponsesAPI.responsesRequests.single()) },
                 systemPrompt = { openAIResponsesAPI.responsesRequests.single().instructions.orEmpty() }
             ),
             ProviderMemoryGuardScenario(
@@ -5367,6 +5439,7 @@ class ChatRepositoryImplTest {
                 repository = createRepository(openAIAPI = openAIChatAPI),
                 platform = openRouterPlatform(),
                 requestCount = { openAIChatAPI.streamChatCompletionCalls },
+                requestBody = { NetworkClient.openAIJson.encodeToString(openAIChatAPI.chatCompletionRequests.single()) },
                 systemPrompt = { openAIChatAPI.chatCompletionRequests.single().systemText() }
             ),
             ProviderMemoryGuardScenario(
@@ -5374,6 +5447,7 @@ class ChatRepositoryImplTest {
                 repository = createRepository(openAIAPI = customAPI),
                 platform = customPlatform(),
                 requestCount = { customAPI.streamChatCompletionCalls },
+                requestBody = { NetworkClient.openAIJson.encodeToString(customAPI.chatCompletionRequests.single()) },
                 systemPrompt = { customAPI.chatCompletionRequests.single().systemText() }
             ),
             ProviderMemoryGuardScenario(
@@ -5381,6 +5455,7 @@ class ChatRepositoryImplTest {
                 repository = createRepository(openAIAPI = ollamaAPI),
                 platform = ollamaPlatform(),
                 requestCount = { ollamaAPI.streamChatCompletionCalls },
+                requestBody = { NetworkClient.openAIJson.encodeToString(ollamaAPI.chatCompletionRequests.single()) },
                 systemPrompt = { ollamaAPI.chatCompletionRequests.single().systemText() }
             ),
             ProviderMemoryGuardScenario(
@@ -5388,6 +5463,7 @@ class ChatRepositoryImplTest {
                 repository = createRepository(groqAPI = groqAPI),
                 platform = groqPlatform(reasoning = false, model = "llama-3.3-70b-versatile"),
                 requestCount = { groqAPI.streamCalls },
+                requestBody = { NetworkClient.openAIJson.encodeToString(checkNotNull(groqAPI.lastRequest)) },
                 systemPrompt = { checkNotNull(groqAPI.lastRequest).messages.systemText() }
             ),
             ProviderMemoryGuardScenario(
@@ -5395,6 +5471,7 @@ class ChatRepositoryImplTest {
                 repository = createRepository(anthropicAPI = anthropicAPI),
                 platform = anthropicPlatform(),
                 requestCount = { anthropicAPI.streamCalls },
+                requestBody = { NetworkClient.openAIJson.encodeToString(anthropicAPI.requests.single()) },
                 systemPrompt = { anthropicAPI.requests.single().systemPrompt.orEmpty() }
             ),
             ProviderMemoryGuardScenario(
@@ -5402,6 +5479,7 @@ class ChatRepositoryImplTest {
                 repository = createRepository(googleAPI = googleAPI),
                 platform = googlePlatform(),
                 requestCount = { googleAPI.streamCalls },
+                requestBody = { NetworkClient.openAIJson.encodeToString(googleAPI.requests.single()) },
                 systemPrompt = {
                     googleAPI.requests.single().systemInstruction
                         ?.parts
@@ -5418,7 +5496,15 @@ class ChatRepositoryImplTest {
             userMessages = userMessages,
             assistantMessages = assistantMessages,
             platform = platform,
-            memoryPrompt = "Relevant long-term user memories:\n- $PROVIDER_MEMORY_MARKER"
+            requestContext = ChatRequestContext(
+                memoryPrompt = "Relevant long-term user memories:\n- $PROVIDER_MEMORY_MARKER",
+                textSkillInvocation = TextSkillInvocationSnapshot(
+                    skills = emptyList(),
+                    prompt = PROVIDER_SKILL_MARKER,
+                    promptHash = "synthetic-prompt-hash",
+                    estimatedTokens = 8
+                )
+            )
         ).toList()
     }
 
@@ -5456,8 +5542,8 @@ class ChatRepositoryImplTest {
 
     private fun assertProviderPromptSections(provider: String, prompt: String) {
         assertEquals(
-            "$provider memory marker count",
-            1,
+            "$provider retired memory marker count",
+            0,
             Regex(Regex.escape(PROVIDER_MEMORY_MARKER)).findAll(prompt).count()
         )
         assertTrue("$provider lost core system prompt", prompt.startsWith(CoreSystemPrompt.TEXT))
@@ -5471,14 +5557,21 @@ class ChatRepositoryImplTest {
         if (richCatalogIndex >= 0) {
             assertTrue(
                 "$provider placed the static rich catalog after per-turn sections, outside the cache prefix",
-                richCatalogIndex < baseSystemIndex && richCatalogIndex < prompt.indexOf(PROVIDER_MEMORY_MARKER)
+                richCatalogIndex < baseSystemIndex
             )
         }
-        assertTrue("$provider lost runtime context", prompt.contains("运行时上下文："))
-        assertTrue("$provider lost context summary", prompt.contains("较早对话摘要："))
-        assertTrue("$provider lost omitted context", prompt.contains("provider-topic-1"))
-        assertTrue("$provider lost tool result prompt", prompt.contains("已有针对用户最新请求的工具结果"))
-        assertTrue("$provider lost search evidence", prompt.contains("https://example.com/source"))
+        val skillIndex = prompt.indexOf(PROVIDER_SKILL_MARKER)
+        val runtimeIndex = prompt.indexOf("运行时上下文：")
+        val resultIndex = prompt.indexOf("已有针对用户最新请求的工具结果")
+        val evidenceIndex = prompt.indexOf("https://example.com/source")
+        assertTrue("$provider lost or reordered explicit Skill", skillIndex > baseSystemIndex)
+        assertEquals("$provider explicit Skill count", 1, prompt.split(PROVIDER_SKILL_MARKER).size - 1)
+        assertTrue("$provider lost or reordered runtime context", runtimeIndex > skillIndex)
+        assertTrue("$provider lost or reordered tool result prompt", resultIndex > runtimeIndex)
+        assertTrue("$provider lost or reordered search evidence", evidenceIndex > resultIndex)
+        assertFalse("$provider injected retired memory header", prompt.contains("Relevant long-term user memories:"))
+        assertFalse("$provider generated a retired context summary", prompt.contains("较早对话摘要："))
+        assertFalse("$provider injected omitted history into system instructions", prompt.contains("provider-topic-1 user detail"))
     }
 
     private fun ProviderPromptHarness.assertTracedProviderPrompt(provider: String, prompt: String) {
@@ -5508,12 +5601,14 @@ class ChatRepositoryImplTest {
         val repository: ChatRepositoryImpl,
         val platform: PlatformV2,
         val requestCount: () -> Int,
+        val requestBody: () -> String,
         val systemPrompt: () -> String
     )
 
     private companion object {
         const val PROVIDER_BASE_SYSTEM_MARKER = "__PROVIDER_BASE_SYSTEM_5CFA__"
-        const val PROVIDER_MEMORY_MARKER = "__PROVIDER_MEMORY_EXACTLY_ONCE_7E31__"
+        const val PROVIDER_MEMORY_MARKER = "__RETIRED_PROVIDER_MEMORY_7E31__"
+        const val PROVIDER_SKILL_MARKER = "__PROVIDER_EXPLICIT_SKILL_AF72__"
         const val PROVIDER_CHAT_ID = 73
         const val BASELINE_STICKER_ID = "builtin.reactions.crying_cat"
         const val BASELINE_MEMORY_PROMPT = "Relevant memory: user prefers concise Chinese replies."
@@ -5534,13 +5629,13 @@ class ChatRepositoryImplTest {
         val EXPECTED_STICKER_BASELINE_ROWS = listOf(
             // Raw serialized requests include the core prompt and the rich catalog in every round that
             // can answer the user, with content-scoped JSON instructions in the fallback protocol.
-            "sticker-request-baseline|custom_json|3|2|42867,42927,42180|14788,14699,14374|41336,41384,40670|67,67,67|54,54,54|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|ollama_json|3|2|42863,42923,42176|14791,14702,14377|41336,41384,40670|67,67,67|54,54,54|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|groq_json|3|2|42918,42978,42231|14805,14716,14391|41336,41384,40670|67,67,67|54,54,54|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|openai_responses|3|2|42615,42762,42633|13652,13654,13646|40376,40436,40527|42,42,42|54,54,54|803,361,330|0,479,334|2,1,2|2|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|openrouter_native|3|2|42758,42898,42830|14964,14942,14966|40376,40435,40526|67,67,67|54,54,54|829,374,356|0,509,366|2,1,2|2|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|anthropic_native|3|2|42611,42766,42655|14937,14917,14933|40376,40436,40527|67,67,67|54,54,54|742,331,270|0,502,359|2,1,2|2|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|google_native|3|2|42583,42735,42610|14926,14904,14919|40376,40435,40526|51,51,51|54,54,54|707,327,235|0,460,334|2,1,2|2|30/3/33|60/6/66|3|1"
+            "sticker-request-baseline|custom_json|3|2|42312,42372,41625|14310,14221,13896|40794,40842,40128|67,67,67|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|ollama_json|3|2|42308,42368,41621|14313,14224,13899|40794,40842,40128|67,67,67|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|groq_json|3|2|42363,42423,41676|14327,14238,13913|40794,40842,40128|67,67,67|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|openai_responses|3|2|42060,42207,42078|13311,13313,13305|39834,39894,39985|42,42,42|0,0,0|803,361,330|0,479,334|2,1,2|2|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|openrouter_native|3|2|42203,42343,42275|14486,14464,14488|39834,39893,39984|67,67,67|0,0,0|829,374,356|0,509,366|2,1,2|2|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|anthropic_native|3|2|42056,42211,42100|14459,14439,14455|39834,39894,39985|67,67,67|0,0,0|742,331,270|0,502,359|2,1,2|2|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|google_native|3|2|42028,42180,42055|14448,14426,14441|39834,39893,39984|51,51,51|0,0,0|707,327,235|0,460,334|2,1,2|2|30/3/33|60/6/66|3|1"
         )
 
         /**
@@ -5551,16 +5646,16 @@ class ChatRepositoryImplTest {
          * over the measured totals so unrelated prompt growth still fails.
          */
         val JSON_STICKER_TOKEN_CEILINGS = mapOf(
-            "custom_json" to 43_910,
-            "ollama_json" to 43_920,
-            "groq_json" to 43_960
+            "custom_json" to 42_476,
+            "ollama_json" to 42_486,
+            "groq_json" to 42_526
         )
 
         val NATIVE_STICKER_TOKEN_CEILINGS = mapOf(
-            "openai_responses" to 41_004,
-            "openrouter_native" to 44_922,
-            "anthropic_native" to 44_842,
-            "google_native" to 44_802
+            "openai_responses" to 39_981,
+            "openrouter_native" to 43_488,
+            "anthropic_native" to 43_408,
+            "google_native" to 43_368
         )
     }
 

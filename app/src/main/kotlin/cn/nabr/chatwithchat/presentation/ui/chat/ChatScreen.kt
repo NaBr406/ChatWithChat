@@ -143,6 +143,7 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val navigationDescription = navigationIconContentDescription ?: stringResource(R.string.go_back)
 
+    val cloud by chatViewModel.cloudConversation.state.collectAsStateWithLifecycle()
     val chatRoom by chatViewModel.chatRoom.collectAsStateWithLifecycle()
     val groupedMessages by chatViewModel.groupedMessages.collectAsStateWithLifecycle()
     val indexStates by chatViewModel.indexStates.collectAsStateWithLifecycle()
@@ -174,8 +175,9 @@ fun ChatScreen(
     val availableChatModels by chatViewModel.availableChatModels.collectAsStateWithLifecycle()
     val currentReasoningMode by chatViewModel.currentReasoningMode.collectAsStateWithLifecycle()
     val enabledPlatformLookup = remember(platformsInApp) { platformsInApp.associateBy { it.uid } }
-    val isIdle = loadingStates.all { it == ChatViewModel.LoadingState.Idle }
-    val canSubmitOrEdit = isIdle && !isPersistingCompletion
+    val directIdle = loadingStates.all { it == ChatViewModel.LoadingState.Idle }
+    val isIdle = directIdle && !cloud.generating
+    val canSubmitOrEdit = isIdle && !isPersistingCompletion && (!cloud.selected || !cloud.busy)
     val currentModelOptions = remember(availableChatModels, lastSelectedModel) {
         buildModelSelectionOptions(
             models = availableChatModels,
@@ -214,7 +216,10 @@ fun ChatScreen(
             loadingStates = loadingStates,
             thinkingSlots = thinkingSlots,
             enabledPlatformLookup = enabledPlatformLookup,
-            canUseChat = canUseChat,
+            canUseChat = if (cloud.selected) cloud.connected && cloud.conversation && cloud.snapshotFresh && !cloud.unresolved && !cloud.archived && !cloud.peerRunActive && !cloud.deleteUnconfirmed else canUseChat,
+            cloudMode = cloud.selected,
+            cloudControls = { MainCloudConversationControls(chatViewModel, cloud, directIdle && !isPersistingCompletion) },
+            cloudTranscript = { MainCloudTranscript(cloud, chatViewModel.cloudConversation) },
             isIdle = isIdle,
             canSubmitOrEdit = canSubmitOrEdit,
             isAttachmentImportInProgress = pendingSelectedAttachmentBatches > 0,
@@ -419,7 +424,10 @@ internal fun ChatContent(
     onStopButtonClick: () -> Unit,
     onSendButtonClick: () -> Unit,
     navigationIcon: ImageVector,
-    navigationIconContentDescription: String
+    navigationIconContentDescription: String,
+    cloudMode: Boolean = false,
+    cloudControls: @Composable () -> Unit = {},
+    cloudTranscript: @Composable () -> Unit = {}
 ) {
     val containerSize = LocalWindowInfo.current.containerSize
     val screenWidthDp = with(LocalDensity.current) { containerSize.width.toDp() }
@@ -436,7 +444,7 @@ internal fun ChatContent(
     var composerHeight by remember { mutableStateOf(68.dp) }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val lastMessageIndex = groupedMessages.userMessages.lastIndex
-    val bottomItemIndex = groupedMessages.userMessages.size
+    val bottomItemIndex = groupedMessages.userMessages.size + if (cloudMode) 1 else 0
     var isRoundNavigatorOpen by remember { mutableStateOf(false) }
     val roundCount = groupedMessages.userMessages.size
     // Built only while the navigator is open: rebuilding it for the whole chat on every token was wasted
@@ -810,9 +818,9 @@ internal fun ChatContent(
                             loadingStates = loadingStates,
                             thinkingSlots = thinkingSlots,
                             enabledPlatformLookup = enabledPlatformLookup,
-                            canUseChat = canUseChat,
+                            canUseChat = canUseChat && !cloudMode,
                             isIdle = isIdle,
-                            canSubmitOrEdit = canSubmitOrEdit,
+                            canSubmitOrEdit = canSubmitOrEdit && !cloudMode,
                             isActiveMessage = isLastTurn,
                             showMetadata = !isLastTurn || !showStreamingMetadataFooter,
                             maximumUserChatBubbleWidth = maximumUserChatBubbleWidth,
@@ -834,6 +842,7 @@ internal fun ChatContent(
                         )
                     }
 
+                    if (cloudMode) item(key = "private-cloud-transcript") { cloudTranscript() }
                     item(key = CHAT_BOTTOM_KEY) {
                         Spacer(modifier = Modifier.height(1.dp))
                     }
@@ -898,6 +907,7 @@ internal fun ChatContent(
                     .fillMaxWidth()
                     .onSizeChanged { composerHeight = with(composerDensity) { it.height.toDp() } }
             ) {
+                cloudControls()
                 if (showStreamingMetadataFooter) {
                     StreamingAssistantMetadataFooter(
                         tokenUsage = activeTokenUsage,
@@ -1391,15 +1401,6 @@ fun ChatDropdownMenu(
         OverflowMenuItem(R.string.update_chat_title, Icons.Outlined.Edit, enabled = isMenuItemEnabled) {
             onDismissRequest()
             onChatTitleItemClick()
-        }
-        OverflowMenuItem(
-            label = R.string.context_range,
-            icon = Icons.Outlined.Tune,
-            enabled = isMenuItemEnabled,
-            supportingText = if (isContextCompacted) stringResource(R.string.context_range_compacted_notice) else null
-        ) {
-            onDismissRequest()
-            onContextRangeItemClick()
         }
         OverflowMenuDivider()
         OverflowMenuItem(R.string.export_chat, Icons.Outlined.IosShare, enabled = isMenuItemEnabled) {

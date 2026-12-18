@@ -20,7 +20,8 @@ class BuiltInTools(
     private val visualAssetRepository: VisualAssetRepository? = null,
     private val askUserQuestionBroker: AskUserQuestionBroker = AskUserQuestionBroker(),
     private val chatRoomDao: ChatRoomV2Dao? = null,
-    private val messageDao: MessageV2Dao? = null
+    private val messageDao: MessageV2Dao? = null,
+    private val includeMemoryProposalTool: Boolean = true
 ) {
     fun providers(): List<ToolProvider> = buildList {
         add(WebSearchToolProvider(webSearchRepository))
@@ -29,7 +30,7 @@ class BuiltInTools(
         add(DeviceLocationToolProvider(deviceLocationReader))
         add(AddScheduleToolProvider(scheduleEventLauncher))
         add(SetAlarmToolProvider(alarmLauncher))
-        add(ProposeMemoryChangeToolProvider(memoryProposalStore))
+        if (includeMemoryProposalTool) add(ProposeMemoryChangeToolProvider(memoryProposalStore))
         add(AskUserQuestionToolProvider(askUserQuestionBroker))
         if (chatRoomDao != null && messageDao != null) {
             add(SearchConversationsToolProvider(chatRoomDao))

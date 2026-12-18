@@ -4,15 +4,10 @@ import android.content.Context
 import androidx.room.withTransaction
 import cn.nabr.chatwithchat.data.attachment.DocumentPromptComposer
 import cn.nabr.chatwithchat.data.attachment.DocumentTextExtractor
-import cn.nabr.chatwithchat.data.context.CheckpointChainView
-import cn.nabr.chatwithchat.data.context.ContextAssemblyRequest
-import cn.nabr.chatwithchat.data.context.ContextBudget
 import cn.nabr.chatwithchat.data.context.ContextBuildResult
 import cn.nabr.chatwithchat.data.context.ContextBuilder
 import cn.nabr.chatwithchat.data.context.ContextCheckpointRepository
 import cn.nabr.chatwithchat.data.context.ContextFoldScheduler
-import cn.nabr.chatwithchat.data.context.ContextRange
-import cn.nabr.chatwithchat.data.context.ContextStrategy
 import cn.nabr.chatwithchat.data.context.ContextWindowResolver
 import cn.nabr.chatwithchat.data.context.ConversationContext
 import cn.nabr.chatwithchat.data.context.ConversationTurn
@@ -234,28 +229,12 @@ class ChatRepositoryImpl @Inject constructor(
     private val chatDatabaseV2: ChatDatabaseV2? = null,
     private val promptTraceStore: PromptTraceStore = PromptTraceStore(),
     private val chatHistoryIndexCoordinator: ChatHistoryIndexCoordinator? = null,
-    /**
-     * The context-management stack. Nullable and defaulted purely so the existing repository tests —
-     * which construct this class directly and care about provider request shapes, not about
-     * checkpoints — keep compiling. Hilt always supplies all three, so in the app the managed path is
-     * the only path; a null here degrades to the legacy single-shot [ContextBuilder.buildContext]
-     * assembly rather than sending an empty context.
-     */
+    // Nullable legacy constructor options kept compatible with historical tests.
+    // The app's Hilt graph does not provide them; ordinary context stays raw/recent.
     private val contextCheckpointRepository: ContextCheckpointRepository? = null,
     private val contextWindowResolver: ContextWindowResolver? = null,
     private val contextFoldScheduler: ContextFoldScheduler? = null,
-    /**
-     * Used only to enqueue background folds. It must outlive the request that discovered the fold was
-     * needed, which is exactly why the enqueue is not simply launched on the caller's scope: a user
-     * who navigates away mid-send would otherwise cancel the fold and the next request would rebuild
-     * the same oversized context.
-     */
     @param:ApplicationScope private val applicationScope: CoroutineScope? = null,
-    /**
-     * Only the official OpenAI Responses paths consult this. Null degrades those paths to ordinary
-     * requests without `context_management`, which is exactly what every other provider already
-     * sends — never to a broken request.
-     */
     private val openAINativeCompactionService: OpenAINativeCompactionService? = null,
     private val textSkillDao: TextSkillDao? = null,
     private val visualAssetRepository: VisualAssetRepository? = null,
@@ -342,11 +321,9 @@ class ChatRepositoryImpl @Inject constructor(
         requestContext: ChatRequestContext,
         reasoningMode: ReasoningMode
     ): Flow<ApiState> {
-        val memoryPrompt = requestContext.memoryPrompt
-        validateProviderMemoryPrompt(memoryPrompt)
         val providerContextPrompt = textSkillPromptEnvelope(
             textSkillPrompt = requestContext.textSkillInvocation?.prompt,
-            memoryPrompt = memoryPrompt
+            memoryPrompt = null
         )
         val toolCallingMode = runCatching { settingRepository.fetchToolCallingMode() }
             .getOrNull()
@@ -430,7 +407,7 @@ class ChatRepositoryImpl @Inject constructor(
             catalog = if (scheduledExecution) catalog.filter { it.availableForScheduledRead } else catalog,
             overrides = toolEnablementOverrides,
             automaticStickerRepliesEnabled = automaticStickerRepliesEnabled,
-            memoryEnabled = runCatching { settingRepository.fetchMemoryEnabled() }.getOrDefault(false)
+            memoryEnabled = false
         )
         val automaticStickerToolNames = toolLoopOrchestrator.toolCatalog
             .asSequence()
@@ -3202,15 +3179,11 @@ class ChatRepositoryImpl @Inject constructor(
         userMessages: List<MessageV2>,
         assistantMessages: List<List<MessageV2>>,
         platform: PlatformV2,
-        managed: ContextBuildResult?
     ): ConversationContext {
         val policy = ProviderContextPolicy.forClientType(platform.requestClientType)
-        val conversationContext = managed?.toConversationContext()
-            ?: contextBuilder.buildContext(userMessages, assistantMessages, platform, policy)
-        // No-op on the managed path, where `omittedTurns` is always empty and the memory trigger has
-        // moved to the moment a fold actually lands. Kept for the legacy fallback so that path does
-        // not silently stop feeding long-term memory.
-        scheduleMemoryConsolidationForCompactionIfNeeded(conversationContext)
+        val conversationContext = contextBuilder.buildContext(
+            userMessages, assistantMessages, platform, policy, includeOmittedSummary = false
+        )
         if (!policy.preferProviderFileRefs || conversationContext.turns.isEmpty()) {
             return conversationContext
         }
@@ -3221,9 +3194,8 @@ class ChatRepositoryImpl @Inject constructor(
     }
 
     /**
-     * The single entry point every provider family goes through, and therefore the only place the
-     * strategy and range decision is made. Adding a provider path that assembles history some other
-     * way would reintroduce exactly the per-provider divergence this funnel exists to prevent.
+     * All ordinary/direct providers use this raw-recent snapshot. No checkpoint, summary,
+     * compaction request or local AI memory can enter it.
      */
     private suspend fun buildProviderConversationSnapshot(
         userMessages: List<MessageV2>,
@@ -3231,12 +3203,10 @@ class ChatRepositoryImpl @Inject constructor(
         platform: PlatformV2
     ): ProviderConversationSnapshot {
         indexVisualAssetsForMessages(userMessages + assistantMessages.flatten())
-        val managed = buildManagedContextResult(userMessages, assistantMessages, platform)
-        enqueueBackgroundFoldIfNeeded(userMessages, platform, managed)
         return ProviderConversationSnapshot(
-            context = buildConversationContext(userMessages, assistantMessages, platform, managed),
+            context = buildConversationContext(userMessages, assistantMessages, platform),
             runtimeContextPrompt = currentRuntimeContextPrompt(),
-            managedContext = managed
+            managedContext = null
         )
     }
 
@@ -3262,55 +3232,6 @@ class ChatRepositoryImpl @Inject constructor(
         checkpointRepository = contextCheckpointRepository,
         memoryTurnBatchScheduler = memoryTurnBatchScheduler
     )
-
-    /**
-     * Loads the stored context state and asks [ContextBuilder] how this request should be assembled.
-     *
-     * Every read is failure-tolerant: a database hiccup degrades to "nothing was ever folded", which
-     * assembles a correct — merely longer — request, whereas propagating the failure would abort a
-     * send the user has already committed to.
-     *
-     * @return null when the context stack is not wired (tests only), meaning the caller should use
-     *   the legacy assembly.
-     */
-    private suspend fun buildManagedContextResult(
-        userMessages: List<MessageV2>,
-        assistantMessages: List<List<MessageV2>>,
-        platform: PlatformV2
-    ): ContextBuildResult? {
-        val checkpointRepository = contextCheckpointRepository ?: return null
-        val chatRoomId = userMessages.lastOrNull()?.chatId ?: return null
-        if (chatRoomId <= 0) return null
-
-        val policy = ProviderContextPolicy.forClientType(platform.requestClientType)
-        val modelContextWindow = contextWindowResolver
-            ?.let { resolver -> runCatching { resolver.resolve(platform) }.getOrNull() }
-            ?: policy.fallbackModelContextWindow
-        val strategy = ContextStrategy.fromStorage(platform.contextStrategy)
-
-        return contextBuilder.buildManagedContext(
-            ContextAssemblyRequest(
-                platform = platform,
-                strategy = strategy,
-                userMessages = userMessages,
-                assistantMessages = assistantMessages,
-                // The tier travels with the strategy: one persisted column decides both how history is
-                // organised and how much of the window one request may spend.
-                budget = ContextBudget.of(modelContextWindow, policy, strategy.budgetTier),
-                range = runCatching { checkpointRepository.loadRange(chatRoomId, platform.uid) }
-                    .getOrNull()
-                    ?: ContextRange.fullHistory(chatRoomId, platform.uid),
-                chain = runCatching { checkpointRepository.loadChain(chatRoomId, platform.uid) }
-                    .getOrDefault(CheckpointChainView()),
-                nativeState = runCatching { checkpointRepository.loadNativeState(chatRoomId, platform.uid) }
-                    .getOrNull(),
-                policy = policy,
-                visualAssets = runCatching {
-                    visualAssetRepository?.listAssets(chatId = chatRoomId, limit = VISUAL_ASSET_CATALOG_LIMIT)
-                }.getOrNull().orEmpty()
-            )
-        )
-    }
 
     private suspend fun indexVisualAssetsForMessages(messages: List<MessageV2>) {
         val repository = visualAssetRepository ?: return
@@ -3371,63 +3292,6 @@ class ChatRepositoryImpl @Inject constructor(
             platformType = null
         )
         return listOf(visualMessage)
-    }
-
-    /**
-     * Fires the background fold and returns immediately.
-     *
-     * Deliberately not awaited: enqueuing touches the database, and the whole point of folding in the
-     * background is that the user never waits for compaction. A failure here is silent by design —
-     * the fold is an optimisation, and the request being assembled right now is already within budget
-     * without it.
-     */
-    private fun enqueueBackgroundFoldIfNeeded(
-        userMessages: List<MessageV2>,
-        platform: PlatformV2,
-        managed: ContextBuildResult?
-    ) {
-        val result = managed ?: return
-        if (!result.shouldEnqueueBackgroundFold) return
-        val scheduler = contextFoldScheduler ?: return
-        val scope = applicationScope ?: return
-        val chatRoomId = userMessages.lastOrNull()?.chatId ?: return
-
-        scope.launch {
-            try {
-                scheduler.enqueueFoldIfNeeded(chatRoomId, platform, result)
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Throwable) {
-                // Best effort by contract — see the KDoc. The next request re-evaluates and, if the
-                // context is still over the line, enqueues again under the same idempotency key.
-            }
-        }
-    }
-
-    private fun ContextBuildResult.toConversationContext(): ConversationContext = ConversationContext(
-        turns = turns,
-        // The checkpoint travels in the same slot the legacy extractive summary used, so every
-        // provider path picks it up unchanged. Framing lives in `contextPromptBlock`.
-        summary = contextPromptBlock,
-        estimatedTokens = estimatedTokens,
-        // Always empty: under this plan a turn is either sent raw or represented by the checkpoint,
-        // so there is no third "dropped" category left to report.
-        omittedTurns = emptyList()
-    )
-
-    private suspend fun scheduleMemoryConsolidationForCompactionIfNeeded(
-        conversationContext: ConversationContext
-    ) {
-        val scheduler = memoryTurnBatchScheduler ?: return
-        if (conversationContext.omittedTurns.isEmpty()) return
-        val memoryEnabled = runCatching { settingRepository.fetchMemoryEnabled() }.getOrDefault(false)
-        if (!memoryEnabled) return
-
-        val lastOmittedTurn = conversationContext.omittedTurns.last()
-        val chatId = lastOmittedTurn.userMessage.chatId
-        val lastUserMessageId = lastOmittedTurn.userMessage.id
-        if (chatId <= 0 || lastUserMessageId <= 0) return
-        scheduler.markCompactionUrgent(chatId, lastUserMessageId)
     }
 
     private suspend fun ensureProviderReferencesForTurns(

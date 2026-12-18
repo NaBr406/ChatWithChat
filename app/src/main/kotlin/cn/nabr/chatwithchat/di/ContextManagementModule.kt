@@ -2,7 +2,7 @@ package cn.nabr.chatwithchat.di
 
 import cn.nabr.chatwithchat.data.context.ContextBuilder
 import cn.nabr.chatwithchat.data.context.ContextCheckpointRepository
-import cn.nabr.chatwithchat.data.context.ContextCheckpointRepositoryImpl
+import cn.nabr.chatwithchat.data.context.RetiredContextCheckpointRepository
 import cn.nabr.chatwithchat.data.context.ContextCompactionModelClient
 import cn.nabr.chatwithchat.data.context.ContextCompactionService
 import cn.nabr.chatwithchat.data.context.ContextFoldDegradationRegistry
@@ -11,7 +11,6 @@ import cn.nabr.chatwithchat.data.context.ContextFoldService
 import cn.nabr.chatwithchat.data.context.ContextWindowResolver
 import cn.nabr.chatwithchat.data.context.OpenAINativeCompactionService
 import cn.nabr.chatwithchat.data.context.ProviderContextCompactionModelClient
-import cn.nabr.chatwithchat.data.database.dao.ContextManagementDao
 import cn.nabr.chatwithchat.data.database.dao.MessageV2Dao
 import cn.nabr.chatwithchat.data.database.dao.PlatformV2Dao
 import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceScheduler
@@ -42,9 +41,7 @@ object ContextManagementModule {
 
     @Provides
     @Singleton
-    fun provideContextCheckpointRepository(
-        contextManagementDao: ContextManagementDao
-    ): ContextCheckpointRepository = ContextCheckpointRepositoryImpl(contextManagementDao)
+    fun provideContextCheckpointRepository(): ContextCheckpointRepository = RetiredContextCheckpointRepository
 
     @Provides
     @Singleton
