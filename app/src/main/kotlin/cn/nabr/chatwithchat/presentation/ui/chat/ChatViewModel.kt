@@ -414,12 +414,17 @@ class ChatViewModel @Inject constructor(
             hasTextSkills = cloudConversation.state.value.selected && textSkillCandidates().isNotEmpty(),
             direct = { askQuestionDirect(questionText) },
             cloud = { text ->
-                if (cloudConversation.send(text)) question.clearText()
+                if (!cloudConversation.draftFitsCurrentWire(text))
+                    cloudConversation.explain("这条消息编码后超过云端请求上限。请缩短文字；未发送。")
+                else if (cloudConversation.send(text)) question.clearText()
                 else cloudConversation.explain("请先登录并新建云会话；未确认的发送必须先核对。未改走直连。")
             },
             blockedCloud = {
-                cloudConversation.explain("云端预览只接受 4000 字符内的纯文字，不发送附件、技能或本地工具。请移除它们，或明确切回直连。")
-            }
+                val limit = cloudConversation.state.value.runInputMaxUtf8Bytes
+                val budget = limit?.let { "UTF-8 不超过 $it 字节" } ?: "4000 字符内"
+                cloudConversation.explain("云端只接受${budget}的纯文字，不发送附件、技能或本地工具。未发送。")
+            },
+            maxUtf8Bytes = cloudConversation.state.value.runInputMaxUtf8Bytes
         )
     }
 

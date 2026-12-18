@@ -39,6 +39,9 @@ import kotlinx.coroutines.withContext
 internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudState, directIdle: Boolean) {
     val session = vm.cloudConversation
     var settings by remember { mutableStateOf(false) }
+    var recallConfirmation by remember(state.selected, state.connected, state.profileRevision, state.accountRecall) {
+        mutableStateOf<AccountRecallConfirmation?>(null)
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         Row {
             TextButton(enabled = directIdle && !state.busy, onClick = {
@@ -67,6 +70,22 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
             if (state.connected && state.memoryAvailable == false) {
                 Text("该云端未开放 AI 记忆。文字聊天可用，不会切回旧手机记忆。")
             }
+            if (state.connected && state.accountRecallAvailable) {
+                val confirmed = state.accountRecall
+                Text(when (confirmed?.enabled) {
+                    true -> "账号云端召回：上次核对为开启"
+                    false -> "账号云端召回：上次核对为关闭"
+                    null -> "账号云端召回：状态未确认"
+                })
+                Row {
+                    TextButton(enabled = !state.busy, onClick = session::refreshAccountRecall) { Text("核对召回状态") }
+                    if (confirmed != null) TextButton(enabled = !state.busy, onClick = {
+                        session.accountRecallConfirmation()?.let {
+                            if (it.previous.enabled) session.changeAccountRecall(it) else recallConfirmation = it
+                        }
+                    }) { Text(if (confirmed.enabled) "关闭账号召回" else "开启账号召回") }
+                }
+            }
             if (state.connected && state.deleteUnconfirmed) Text("删除结果未确认，请刷新云会话。")
             state.composerContinuation?.let { grant ->
                 state.conversationId?.let { target ->
@@ -78,6 +97,18 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
             }
         }
         if (state.selected && state.note.isNotBlank()) Text(state.note, style = MaterialTheme.typography.bodySmall)
+    }
+    recallConfirmation?.let { confirmation ->
+        AlertDialog(onDismissRequest = { recallConfirmation = null },
+            title = { Text("开启此账号的云端召回？") },
+            text = { Text("开启后，普通云端文字发送可使用在开启后获准的同账号云会话记忆，并可能发给服务器配置的回答模型。不上传本机聊天记录。随时可关闭；会话自身的记忆开关与原文查阅授权不变。") },
+            confirmButton = {
+                TextButton(enabled = !state.busy, onClick = {
+                    recallConfirmation = null
+                    session.changeAccountRecall(confirmation)
+                }) { Text("确认开启") }
+            },
+            dismissButton = { TextButton(onClick = { recallConfirmation = null }) { Text("取消") } })
     }
     if (settings && state.selected) MainCloudProfileDialog(state, session) { settings = false }
 }
@@ -254,7 +285,7 @@ internal fun MainCloudTranscript(state: MainCloudState, session: MainCloudConver
                 }
                 if(enabled&&!state.archived && state.allowsContinuation)MainCloudContinuationPanel(state,session,ready)
                 if (!state.archived && state.continuationAvailable == false) {
-                    Text("该云端仅支持本会话记忆，不支持跨会话续聊。")
+                    Text("该云端不支持手动授权续聊。")
                 }
             }
         }
@@ -262,11 +293,7 @@ internal fun MainCloudTranscript(state: MainCloudState, session: MainCloudConver
             Text("你：${run.input}")
             val label=when(run.status){"queued"->"排队";"running"->"生成中";"succeeded"->"完成";"cancelled"->"停止";else->"中断"}
             Text("云端助手 · $label")
-            if (state.memoryAvailable != false) when(run.memoryState){
-                "observed"->Text("本轮收到云端观察上下文")
-                "recent"->Text("本轮使用此会话近期原文")
-                "off"->Text("本轮云端记忆未开启")
-            }
+            cloudRunMemoryLabel(run, state.memoryAvailable)?.let { Text(it) }
             if(run.text.isNotEmpty())Text(run.text)
         }
     }

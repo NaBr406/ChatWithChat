@@ -23,6 +23,9 @@ internal data class MainCloudState(
     val memoryAvailable: Boolean? = null,
     val deleteAvailable: Boolean? = null,
     val continuationAvailable: Boolean? = null,
+    val runInputMaxUtf8Bytes: Int? = null,
+    val accountRecallAvailable: Boolean = false,
+    val accountRecall: CloudAccountRecall? = null,
     val profileRevision: Long = 0,
     val busy: Boolean = false,
     val generating: Boolean = false,
@@ -55,6 +58,10 @@ internal data class MainCloudState(
             snapshotFresh && !busy && !unresolved && !archived && !peerRunActive && !deleteUnconfirmed }
 }
 
+internal class AccountRecallConfirmation internal constructor(
+    val previous: CloudAccountRecall, val operationEpoch: Long
+)
+
 internal class CloudMemoryEnableConfirmation(
     val threadId: String, val revision: Int, val operationEpoch: Long, val profileRevision: Long
 )
@@ -81,13 +88,25 @@ internal fun checkedMainCloudSnapshot(id:String, before:CloudChatThread?, snapsh
         throw IOException("Invalid or stale cloud snapshot")
     return snapshot
 }
-internal fun supportsMainCloudDraft(text:String,hasAttachments:Boolean,hasTextSkills:Boolean):Boolean =
-    !hasAttachments && !hasTextSkills && text.isNotBlank() && text.trim().length<=4000 &&
-        '\u0000' !in text && Charsets.UTF_8.newEncoder().canEncode(text)
+internal fun cloudRunMemoryLabel(run: CloudChatRun, memoryAvailable: Boolean?): String? {
+    if (run.accountMemoryUsed == true) {
+        return "本轮已提供账号记忆".takeIf { run.status == "succeeded" }
+    }
+    if (memoryAvailable == false) return null
+    return when (run.memoryState) {
+        "observed" -> "本轮收到云端观察上下文"
+        "recent" -> "本轮使用此会话近期原文"
+        "off" -> "本轮云端记忆未开启"
+        else -> null
+    }
+}
+
+internal fun supportsMainCloudDraft(text:String,hasAttachments:Boolean,hasTextSkills:Boolean,maxUtf8Bytes:Int?=null):Boolean =
+    !hasAttachments && !hasTextSkills && '\u0000' !in text && cloudRunInputFits(text.trim(),maxUtf8Bytes)
 internal inline fun routeMainComposer(cloudSelected:Boolean,text:String,hasAttachments:Boolean,hasTextSkills:Boolean,
-    direct:()->Unit,cloud:(String)->Unit,blockedCloud:()->Unit) {
+    direct:()->Unit,cloud:(String)->Unit,blockedCloud:()->Unit,maxUtf8Bytes:Int?=null) {
     if(!cloudSelected) direct()
-    else if(supportsMainCloudDraft(text,hasAttachments,hasTextSkills)) cloud(text)
+    else if(supportsMainCloudDraft(text,hasAttachments,hasTextSkills,maxUtf8Bytes)) cloud(text)
     else blockedCloud()
 }
 
@@ -130,6 +149,7 @@ internal class MainCloudConversation(
     private var work:Job?=null
     @Volatile private var serial=0L
     private var panel=0L
+    private var accountRecallFloor: CloudAccountRecall? = null
     fun selectCloud(){ if(!state.value.busy) data.update{it.copy(selected=true)} }
     fun selectDirect(){ if(!state.value.busy){dismissContinuation();data.update{it.copy(selected=false)}} }
     fun explain(note:String){data.update{it.copy(note=note)}}
@@ -180,7 +200,13 @@ internal class MainCloudConversation(
             if (current() && profile === selectedProfile) {
                 api = client
                 data.update { it.copy(connected = true, memoryAvailable = client.memoryAvailable, deleteAvailable = client.deleteAvailable,
-                    continuationAvailable = client.continuationAvailable, note = "已登录当前 HTTPS 云端。") }
+                    continuationAvailable = client.continuationAvailable, accountRecallAvailable = client.accountRecallAvailable,
+                    runInputMaxUtf8Bytes = client.runInputMaxUtf8Bytes,
+                    note = "已登录当前 HTTPS 云端。") }
+                if (client.accountRecallAvailable) {
+                    val preference = client.getAccountRecall()
+                    if (current() && api === client) publishAccountRecall(preference)
+                }
             } else client.clearSession()
         }
     }
@@ -190,12 +216,58 @@ internal class MainCloudConversation(
         if (!state.value.selected || state.value.busy || api != null) return
         if (configureOrigin(defaultCloudOrigin.canonical, trust, fingerprint)) connect(email, password)
     }
+    private fun publishAccountRecall(preference: CloudAccountRecall) {
+        val floor = accountRecallFloor
+        if (floor != null && (floor.revision > preference.revision ||
+                floor.revision == preference.revision && floor.enabled != preference.enabled))
+            throw IOException("Stale account recall state")
+        accountRecallFloor = preference
+        data.update { it.copy(accountRecall = preference) }
+    }
+
+    fun refreshAccountRecall() {
+        val client = api?.takeIf { it.accountRecallAvailable } ?: return
+        if (!state.value.selected) return
+        action {
+            data.update { it.copy(accountRecall = null) }
+            val refreshed = client.getAccountRecall()
+            if (current() && api === client) publishAccountRecall(refreshed)
+        }
+    }
+
+    fun accountRecallConfirmation(): AccountRecallConfirmation? =
+        state.value.takeIf { it.selected && it.connected && !it.busy && it.accountRecallAvailable }
+            ?.accountRecall?.let { AccountRecallConfirmation(it, serial) }
+
+    fun changeAccountRecall(confirmation: AccountRecallConfirmation) {
+        val client = api?.takeIf { it.accountRecallAvailable } ?: return
+        val now = accountRecallConfirmation() ?: return
+        if (now.operationEpoch != confirmation.operationEpoch || now.previous != confirmation.previous) return
+        action {
+            data.update { it.copy(accountRecall = null) }
+            val updated = try {
+                client.setAccountRecall(confirmation.previous, !confirmation.previous.enabled)
+            } catch (conflict: CloudChatHttpException) {
+                if (conflict.status != 409 || conflict.code == "account_changed") throw conflict
+                if (!current() || api !== client) return@action
+                val refreshed = client.getAccountRecall()
+                if (current() && api === client) {
+                    publishAccountRecall(refreshed)
+                    explain("已重新核对账号召回状态，未重试更改。")
+                }
+                return@action
+            }
+            if (current() && api === client) publishAccountRecall(updated)
+        }
+    }
+
     private fun disconnectedState(selected: Boolean) = MainCloudState(
         selected = selected, origin = profile.origin.canonical, privateTrust = profile.trust != null,
         profileInvalid = profileInvalid, restoredProfile = restoredProfile, profileRevision = profileRevision
     )
     private fun clear(){
         serial++;panel++;work?.cancel();work=null;api=null;remote=null;draft=null;accepted=null
+        accountRecallFloor = null
         data.value = disconnectedState(state.value.selected)
     }
     fun close(){api?.clearSession();clear()}
@@ -303,11 +375,19 @@ internal class MainCloudConversation(
             }
         }
     }
+    fun draftFitsCurrentWire(text: String): Boolean {
+        val revision = remote?.revision ?: Int.MAX_VALUE
+        val draft = CloudChatDraft("00000000-0000-0000-0000-000000000000", revision, text.trim())
+        return encodeCloudRunDraft(draft, api?.runInputMaxUtf8Bytes) != null
+    }
+
     fun send(text:String):Boolean{
         val client=api?:return false;val t=remote?:return false
-        if(!mutableTarget()||!supportsMainCloudDraft(text,false,false))return false
+        if(!mutableTarget()||!supportsMainCloudDraft(text,false,false,client.runInputMaxUtf8Bytes))return false
+        val body=CloudChatDraft(UUID.randomUUID().toString(),t.revision,text.trim())
+        if (encodeCloudRunDraft(body,client.runInputMaxUtf8Bytes)==null) return false
         dismissContinuation()
-        val body=CloudChatDraft(UUID.randomUUID().toString(),t.revision,text.trim());draft=body
+        draft=body
         data.update{it.copy(unresolved=true)}
         action(generating=true){submit(client,t,body)};return true
     }
@@ -467,6 +547,7 @@ internal class MainCloudConversation(
                     val status=failure?.status
                     if(status==401||failure?.code=="account_changed"){api?.clearSession();clear();explain("云端会话已失效，请重新登录。")}
                     else{
+                        data.update{it.copy(accountRecall=null)}
                         if(status==404&&failure.code=="not_found"&&missing!=null){
                             if(remote?.id==missing){draft=null;accepted=null;deactivate()}
                             data.update{it.copy(unresolved=draft!=null,threads=it.threads.filterNot{t->t.id==missing})}

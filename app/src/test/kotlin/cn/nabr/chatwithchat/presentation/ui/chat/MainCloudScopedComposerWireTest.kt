@@ -2,6 +2,8 @@ package cn.nabr.chatwithchat.presentation.ui.chat
 
 import cn.nabr.chatwithchat.data.cloud.CloudChatTlsTrust
 import cn.nabr.chatwithchat.data.cloud.CloudMemorySelection
+import cn.nabr.chatwithchat.data.cloud.applyCancellation
+import cn.nabr.chatwithchat.data.cloud.applyEvent
 import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
 import java.io.File
@@ -25,6 +27,49 @@ import org.junit.rules.TemporaryFolder
 
 class MainCloudScopedComposerWireTest {
     @get:Rule val temp = TemporaryFolder()
+
+    @Test fun negotiatedRunInputHonorsStrictCapabilityAndEncodedBody() {
+        fun limit(raw: String) = cn.nabr.chatwithchat.data.cloud.negotiatedRunInputLimit(Json.parseToJsonElement(raw))
+        for (invalid in listOf("null","true","{}","[]","15999","20001","20000.0",JsonPrimitive("20000").toString())) {
+            assertNull(limit(invalid))
+        }
+        assertEquals(20_000, limit("20000"))
+        assertFalse(supportsMainCloudDraft("字".repeat(4001),false,false))
+        assertTrue(supportsMainCloudDraft("字".repeat(6666),false,false,20_000))
+        assertFalse(supportsMainCloudDraft("字".repeat(6667),false,false,20_000))
+        assertTrue(supportsMainCloudDraft("😀".repeat(5000),false,false,20_000))
+        assertFalse(supportsMainCloudDraft("😀".repeat(5001),false,false,20_000))
+        assertFalse(supportsMainCloudDraft("a\u0000",false,false,20_000))
+        assertFalse(supportsMainCloudDraft("a\uD800",false,false,20_000))
+        val draft = cn.nabr.chatwithchat.data.cloud.CloudChatDraft(
+            "00000000-0000-0000-0000-000000000000", 20, "字".repeat(6666))
+        assertNotNull(cn.nabr.chatwithchat.data.cloud.encodeCloudRunDraft(draft,20_000))
+        assertNull(cn.nabr.chatwithchat.data.cloud.encodeCloudRunDraft(draft.copy(input=34.toChar().toString().repeat(13_000)),20_000))
+    }
+
+    @Test fun liveServerEvidenceLabelsOnlyTheSuccessfulMatchingRun() {
+        val run = cn.nabr.chatwithchat.data.cloud.CloudChatRun("same","turn","queued","question","",1)
+        fun status(seq: Int, value: String, decision: JsonPrimitive? = null, id: String = "same") =
+            cn.nabr.chatwithchat.data.cloud.CloudChatEvent(id,seq,"status",
+                JsonObject(buildMap {
+                    put("status",JsonPrimitive(value))
+                    put("memoryState",JsonPrimitive("recent"))
+                    decision?.let { put("accountMemoryUsed",it) }
+                }))
+        val running = run.applyEvent(status(2,"running",JsonPrimitive(true)))
+        assertNull(cloudRunMemoryLabel(running,true))
+        assertEquals("本轮已提供账号记忆",cloudRunMemoryLabel(running.applyEvent(status(3,"succeeded")),true))
+        assertNull(cloudRunMemoryLabel(running.applyEvent(status(3,"cancelled")),true))
+        assertNull(cloudRunMemoryLabel(running.applyEvent(status(3,"interrupted")),true))
+        assertNull(cloudRunMemoryLabel(running.applyCancellation(run.copy(status="cancelled",lastSeq=3)),true))
+        for (missing in listOf(null,JsonPrimitive(false),JsonPrimitive("true"))) {
+            assertEquals("本轮使用此会话近期原文",cloudRunMemoryLabel(run.applyEvent(status(2,"succeeded",missing)),true))
+        }
+        assertThrows(IllegalStateException::class.java) { run.applyEvent(status(2,"succeeded",JsonPrimitive(true),"other")) }
+        val cold = Json { ignoreUnknownKeys = true }.decodeFromString<cn.nabr.chatwithchat.data.cloud.CloudChatRun>(
+            """{"id":"same","clientTurnId":"turn","status":"succeeded","input":"question","text":"answer","lastSeq":3,"accountMemoryUsed":true}""")
+        assertNull(cloudRunMemoryLabel(cold,true))
+    }
 
     @Test fun explicitActionRejectsUnsupportedOrStaleDraftAndLeavesOrdinarySendIndependent() {
         val grant = CloudMemorySelection("grant", "source")
@@ -87,6 +132,11 @@ class MainCloudScopedComposerWireTest {
         var enabled=false
         var granted=false
         var signins=0
+        var recallRevision=0
+        var recallEnabled=false
+        val recallAvailable=java.util.concurrent.atomic.AtomicBoolean(true)
+        val dropRecallRead=java.util.concurrent.atomic.AtomicBoolean(false)
+        fun recall() = """{"enabled":$recallEnabled,"revision":$recallRevision}"""
         fun target()="""{"id":"$dest","title":"合成目标","revision":$revision,"memoryEnabled":$enabled}"""
         val net=HttpsServer.create(InetSocketAddress("127.0.0.1",0),5).apply{
             httpsConfigurator=HttpsConfigurator(tls)
@@ -97,18 +147,31 @@ class MainCloudScopedComposerWireTest {
                     val text=exchange.requestBody.use{it.readBytes().toString(Charsets.UTF_8)}
                     val body=text.takeIf{it.isNotEmpty()}?.let{Json.parseToJsonElement(it) as JsonObject}
                     val cookie=exchange.requestHeaders.getFirst("Cookie")
-                    val side=when(cookie){"$cookieName=session1"->"A";"$cookieName=session2"->"B";else->"unsigned"}
+                    val side=when(cookie){"$cookieName=session1"->"A";"$cookieName=session2"->"B";"$cookieName=session3"->"A-relogin";else->"unsigned"}
                     requests.add("$side $route")
                     if(exchange.requestURI.path.startsWith("/v1"))check(side!="unsigned")
                     fun field(k:String,v:Any)=body?.get(k)==when(v){
                         is Int->JsonPrimitive(v);is Boolean->JsonPrimitive(v);else->JsonPrimitive(v.toString())
                     }
                     when(route){
-                        "GET /auth-mode" -> """{"mode":"account","memoryAvailable":true,"continuationAvailable":true}"""
+                        "GET /auth-mode" -> """{"mode":"account","memoryAvailable":true,"continuationAvailable":true,"accountRecallAvailable":${recallAvailable.get()},"runInputMaxUtf8Bytes":${if(recallAvailable.get()) "20000" else "null"}}"""
                         "POST /api/auth/sign-in/email" -> {
                             check(field("email","synthetic@example.invalid"))
                             exchange.responseHeaders.add("Set-Cookie","$cookieName=session"+(++signins)+"; Path=/; Secure; HttpOnly")
                             """{"ok":true}"""
+                        }
+                        "GET /v1/account-memory" -> {
+                            check(body==null && recallAvailable.get())
+                            if(dropRecallRead.get()){status=503;"""{"error":"memory_unavailable"}"""} else recall()
+                        }
+                        "POST /v1/account-memory" -> {
+                            check(recallAvailable.get() && body?.keys==setOf("enabled","expectedRevision"))
+                            if (!field("expectedRevision",recallRevision)) {
+                                status=409;"""{"error":"revision_conflict"}"""
+                            } else {
+                                check(field("enabled",!recallEnabled))
+                                recallEnabled=!recallEnabled;recallRevision++;recall()
+                            }
                         }
                         "GET /v1/threads" -> """{"threads":["""+target()+""",$sourceThread],"accountScope":"account:synthetic"}"""
                         "GET /v1/threads/$dest" -> """{"thread":"""+target()+""","runs":[]}"""
@@ -164,7 +227,6 @@ class MainCloudScopedComposerWireTest {
         suspend fun MainCloudConversation.login(){
             val origin="https://127.0.0.1:"+net.address.port
             assertTrue(configureOrigin(origin,trust,trust.fingerprint))
-            assertFalse(state.value.selected)
             selectCloud();connect("synthetic@example.invalid","no-live-credentials");assertTrue(settled().connected)
             refreshThreadList();assertTrue(settled().threadsLoaded)
         }
@@ -209,6 +271,38 @@ class MainCloudScopedComposerWireTest {
             assertEquals(2,requests.count{it.endsWith("/memory-source")})
             assertEquals(1,requests.count{it.endsWith("/memory-selection/revoke")})
             assertTrue(requests.none{it.contains("/runs")})
+            assertEquals(20_000,controller.state.value.runInputMaxUtf8Bytes)
+            assertEquals(false,controller.state.value.accountRecall?.enabled)
+            assertEquals(false,peer.state.value.accountRecall?.enabled)
+            val enable=checkNotNull(controller.accountRecallConfirmation())
+            controller.changeAccountRecall(enable);assertEquals(true,controller.settled().accountRecall?.enabled)
+            val afterEnable=requests.size
+            controller.changeAccountRecall(enable)
+            assertEquals(afterEnable,requests.size)
+            peer.changeAccountRecall(checkNotNull(peer.accountRecallConfirmation()))
+            assertEquals(true,peer.settled().accountRecall?.enabled)
+            assertEquals(listOf("B POST /v1/account-memory","B GET /v1/account-memory"),requests.drop(afterEnable))
+            dropRecallRead.set(true);peer.refreshAccountRecall()
+            assertNull(peer.settled().accountRecall);assertNull(peer.accountRecallConfirmation())
+            dropRecallRead.set(false);peer.refreshAccountRecall()
+            assertEquals(true,peer.settled().accountRecall?.enabled)
+            peer.changeAccountRecall(checkNotNull(peer.accountRecallConfirmation()))
+            assertEquals(false,peer.settled().accountRecall?.enabled)
+            controller.refreshAccountRecall();assertEquals(false,controller.settled().accountRecall?.enabled)
+            val stale=checkNotNull(controller.accountRecallConfirmation())
+            controller.close()
+            val reads=requests.count{it.endsWith("GET /v1/account-memory")}
+            recallAvailable.set(false)
+            controller.login()
+            assertFalse(controller.state.value.accountRecallAvailable)
+            assertNull(controller.state.value.runInputMaxUtf8Bytes)
+            assertTrue(controller.configureOrigin("https://127.0.0.1:65530",trust,trust.fingerprint))
+            assertNull(controller.state.value.runInputMaxUtf8Bytes)
+            assertNull(controller.state.value.accountRecall)
+            controller.changeAccountRecall(stale)
+            assertEquals(reads,requests.count{it.endsWith("GET /v1/account-memory")})
+            assertEquals(3,requests.count{it.endsWith("POST /v1/account-memory")})
+            assertTrue(errors.toString(),errors.isEmpty())
         }finally{controller.close();peer.close();net.stop(0)}
     }
 }

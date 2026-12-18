@@ -11,6 +11,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -73,7 +74,9 @@ internal data class CloudChatRun(
     val input: String,
     val text: String,
     val lastSeq: Int,
-    val memoryState: String? = null
+    val memoryState: String? = null,
+    // Deliberately live SSE-only until the server defines a persisted success receipt.
+    @kotlinx.serialization.Transient val accountMemoryUsed: Boolean? = null
 )
 
 @Serializable
@@ -101,14 +104,19 @@ internal fun CloudChatRun.applyEvent(event: CloudChatEvent): CloudChatRun {
             status = (event.payload["status"] as JsonPrimitive).content,
             lastSeq = event.seq,
             memoryState = (event.payload["memoryState"] as? JsonPrimitive)
-                ?.takeIf { it.isString }?.content ?: memoryState
+                ?.takeIf { it.isString }?.content ?: memoryState,
+            accountMemoryUsed = when (event.payload["accountMemoryUsed"]) {
+                JsonPrimitive(true) -> true
+                JsonPrimitive(false) -> false
+                else -> accountMemoryUsed
+            }
         )
         else -> throw IOException("Invalid cloud stream event")
     }
 }
 
 internal fun CloudChatRun.applyCancellation(reply: CloudChatRun): CloudChatRun =
-    if (id == reply.id && reply.lastSeq >= lastSeq) reply.copy(memoryState = reply.memoryState ?: memoryState)
+    if (id == reply.id && reply.lastSeq >= lastSeq) reply.copy(memoryState = reply.memoryState ?: memoryState, accountMemoryUsed = accountMemoryUsed)
     else this
 
 internal class CloudChatHttpException(val status: Int, val code: String? = null) : IOException("Cloud chat HTTP " + status)
@@ -133,8 +141,15 @@ private data class ThreadList(val threads: List<CloudChatThread>, val accountSco
 private data class AuthMode(
     val mode: String,
     val memoryAvailable: Boolean? = null, val deleteAvailable: Boolean? = null,
-    val continuationAvailable: Boolean? = null
+    val continuationAvailable: Boolean? = null, val accountRecallAvailable: Boolean? = null,
+    val runInputMaxUtf8Bytes: JsonElement? = null
 )
+
+@Serializable
+internal data class CloudAccountRecall(val enabled: Boolean, val revision: Int)
+
+@Serializable
+private data class AccountRecallUpdate(val enabled: Boolean, val expectedRevision: Int)
 
 @Serializable
 private class AccountLogin(val email: String, val password: String)
@@ -160,6 +175,21 @@ private data class MemoryChange(val expectedRevision: Int, val enabled: Boolean)
 
 
 private val cloudJson = Json { ignoreUnknownKeys = true }
+
+internal fun negotiatedRunInputLimit(value: JsonElement?): Int? =
+    (value as? JsonPrimitive)?.takeUnless { it.isString }?.content?.takeIf { it.length == 5 && it.all { ch -> ch in '0'..'9' } }?.toIntOrNull()
+        ?.takeIf { it in 16_000..20_000 }
+
+internal fun cloudRunInputFits(input: String, maxUtf8Bytes: Int?): Boolean =
+    input.isNotBlank() && '\u0000' !in input && Charsets.UTF_8.newEncoder().canEncode(input) &&
+        if (maxUtf8Bytes != null && maxUtf8Bytes in 16_000..20_000) input.toByteArray(Charsets.UTF_8).size <= maxUtf8Bytes
+        else input.length <= 4_000
+
+internal fun encodeCloudRunDraft(draft: CloudChatDraft, maxUtf8Bytes: Int?): String? {
+    if (!cloudRunInputFits(draft.input, maxUtf8Bytes)) return null
+    val encoded = cloudJson.encodeToString(draft)
+    return encoded.takeUnless { maxUtf8Bytes != null && maxUtf8Bytes in 16_000..20_000 && it.toByteArray(Charsets.UTF_8).size > 24_576 }
+}
 private val tokenFormat = Regex("[A-Za-z0-9_-]{32,128}")
 private val idFormat = Regex("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 private val serverClientTurnFormat = Regex("[A-Za-z0-9_-]{1,80}")
@@ -264,7 +294,30 @@ internal class CloudChatClient private constructor(
     var continuationAvailable: Boolean? = null
         private set
 
+    var accountRecallAvailable: Boolean = false
+        private set
+
+    suspend fun getAccountRecall(): CloudAccountRecall {
+        require(accountRecallAvailable)
+        return json<CloudAccountRecall>("/v1/account-memory", expectedStatus = 200).also {
+            if (it.revision < 0) throw IOException("Invalid account recall revision")
+        }
+    }
+
+    suspend fun setAccountRecall(previous: CloudAccountRecall, enabled: Boolean): CloudAccountRecall {
+        require(accountRecallAvailable && previous.revision in 0 until Int.MAX_VALUE && previous.enabled != enabled)
+        return json<CloudAccountRecall>("/v1/account-memory",
+            cloudJson.encodeToString(AccountRecallUpdate(enabled, previous.revision)), 200).also {
+            if (it.enabled != enabled || it.revision != previous.revision + 1)
+                throw IOException("Invalid account recall acknowledgement")
+        }
+    }
+
+    var runInputMaxUtf8Bytes: Int? = null
+        private set
+
     fun clearSession() {
+        runInputMaxUtf8Bytes = null
         closed = true
         session.clear()
         accountScope = null
@@ -373,11 +426,10 @@ internal class CloudChatClient private constructor(
 
     /** Caller owns this immutable draft; never generate a replacement ID or revision on a failed attempt. */
     suspend fun createRun(threadId: String, draft: CloudChatDraft): CloudChatStart {
-        require(draft.clientTurnId.matches(idFormat) && draft.expectedRevision >= 0 &&
-            draft.input.length in 1..4000 && draft.input.isNotBlank() && '\u0000' !in draft.input &&
-            Charsets.UTF_8.newEncoder().canEncode(draft.input))
+        require(draft.clientTurnId.matches(idFormat) && draft.expectedRevision >= 0)
+        val payload = requireNotNull(encodeCloudRunDraft(draft, runInputMaxUtf8Bytes))
         val reply = json<CloudChatStart>("/v1/threads/" + pathId(threadId) + "/runs",
-            cloudJson.encodeToString(draft), expectedStatus = 202)
+            payload, expectedStatus = 202)
         return checkedCloudStart(draft, reply)
     }
 
@@ -501,6 +553,8 @@ internal class CloudChatClient private constructor(
                     throw IOException("Invalid cloud account scope")
                 }
                 client.accountScope = scope
+                client.runInputMaxUtf8Bytes = negotiatedRunInputLimit(mode.runInputMaxUtf8Bytes)
+                client.accountRecallAvailable = mode.accountRecallAvailable == true
                 client.memoryAvailable = mode.memoryAvailable
                 client.deleteAvailable = mode.deleteAvailable
                 client.continuationAvailable = mode.continuationAvailable
