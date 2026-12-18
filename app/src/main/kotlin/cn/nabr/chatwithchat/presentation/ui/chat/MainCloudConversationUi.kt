@@ -39,6 +39,9 @@ import kotlinx.coroutines.withContext
 internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudState, directIdle: Boolean) {
     val session = vm.cloudConversation
     var settings by remember { mutableStateOf(false) }
+    var clearConfirmation by remember(state.selected, state.connected, state.profileRevision, state.accountRecall) {
+        mutableStateOf<AccountRecallConfirmation?>(null)
+    }
     var recallConfirmation by remember(state.selected, state.connected, state.profileRevision, state.accountRecall) {
         mutableStateOf<AccountRecallConfirmation?>(null)
     }
@@ -83,7 +86,22 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
                         session.accountRecallConfirmation()?.let {
                             if (it.previous.enabled) session.changeAccountRecall(it) else recallConfirmation = it
                         }
-                    }) { Text(if (confirmed.enabled) "关闭账号召回" else "开启账号召回") }
+                    }) {
+                        Text(when {
+                            !confirmed.enabled -> "开启账号召回"
+                            state.accountMemoryControls -> "暂停账号记忆"
+                            else -> "关闭账号召回"
+                        })
+                    }
+                }
+                if (state.accountMemoryControls) {
+                    Row {
+                        TextButton(enabled = !state.busy && !state.unresolved && !state.createUnconfirmed && !state.deleteUnconfirmed,
+                            onClick = session::createTemporary) { Text("新建临时云会话") }
+                        TextButton(enabled = !state.busy && confirmed != null, onClick = {
+                            clearConfirmation = session.accountRecallConfirmation()
+                        }) { Text("清空账号记忆", color = MaterialTheme.colorScheme.error) }
+                    }
                 }
             }
             if (state.connected && state.deleteUnconfirmed) Text("删除结果未确认，请刷新云会话。")
@@ -98,10 +116,30 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
         }
         if (state.selected && state.note.isNotBlank()) Text(state.note, style = MaterialTheme.typography.bodySmall)
     }
+    clearConfirmation?.let { confirmation ->
+        AlertDialog(
+            onDismissRequest = { clearConfirmation = null },
+            title = { Text("清空账号记忆并停止召回？") },
+            text = { Text("将删除自动纳入的会话摘要和用户画像。云端聊天记录和单独开启的会话记忆保留。重新开启后不会回填旧记录。") },
+            confirmButton = {
+                TextButton(enabled = !state.busy, onClick = {
+                    clearConfirmation = null
+                    session.changeAccountRecall(confirmation, clear = true)
+                }) { Text("清空账号记忆", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { clearConfirmation = null }) { Text("取消") } }
+        )
+    }
     recallConfirmation?.let { confirmation ->
         AlertDialog(onDismissRequest = { recallConfirmation = null },
             title = { Text("开启此账号的云端召回？") },
-            text = { Text("开启后，普通云端文字发送可使用在开启后获准的同账号云会话记忆，并可能发给服务器配置的回答模型。不上传本机聊天记录。随时可关闭；会话自身的记忆开关与原文查阅授权不变。") },
+            text = {
+                Text(if (state.accountMemoryControls) {
+                    "普通云端聊天会查找同账号已授权会话的相关原文和长期偏好，发送给云端模型。暂停期间不读写账号记忆，恢复后不会补录。不会上传本机聊天记录。"
+                } else {
+                    "开启后，云端模型可使用此后获得授权的账号记忆。不会上传本机聊天记录。"
+                })
+            },
             confirmButton = {
                 TextButton(enabled = !state.busy, onClick = {
                     recallConfirmation = null

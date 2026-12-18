@@ -56,6 +56,9 @@ class MainCloudScopedComposerWireTest {
                     put("memoryState",JsonPrimitive("recent"))
                     decision?.let { put("accountMemoryUsed",it) }
                 }))
+        assertEquals("本轮上下文已按模型窗口节选", cloudRunMemoryLabel(run.copy(memoryState = "partial"), true))
+        assertEquals("记忆整理暂不可用，本轮优先使用近期原文", cloudRunMemoryLabel(run.copy(memoryState = "degraded"), true))
+        assertFalse(MainCloudState().accountMemoryControls)
         val running = run.applyEvent(status(2,"running",JsonPrimitive(true)))
         assertNull(cloudRunMemoryLabel(running,true))
         assertEquals("本轮已提供账号记忆",cloudRunMemoryLabel(running.applyEvent(status(3,"succeeded")),true))

@@ -25,6 +25,7 @@ internal data class MainCloudState(
     val continuationAvailable: Boolean? = null,
     val runInputMaxUtf8Bytes: Int? = null,
     val accountRecallAvailable: Boolean = false,
+    val accountMemoryControls: Boolean = false,
     val accountRecall: CloudAccountRecall? = null,
     val profileRevision: Long = 0,
     val busy: Boolean = false,
@@ -96,6 +97,8 @@ internal fun cloudRunMemoryLabel(run: CloudChatRun, memoryAvailable: Boolean?): 
     return when (run.memoryState) {
         "observed" -> "本轮收到云端观察上下文"
         "recent" -> "本轮使用此会话近期原文"
+        "partial" -> "本轮上下文已按模型窗口节选"
+        "degraded" -> "记忆整理暂不可用，本轮优先使用近期原文"
         "off" -> "本轮云端记忆未开启"
         else -> null
     }
@@ -201,6 +204,7 @@ internal class MainCloudConversation(
                 api = client
                 data.update { it.copy(connected = true, memoryAvailable = client.memoryAvailable, deleteAvailable = client.deleteAvailable,
                     continuationAvailable = client.continuationAvailable, accountRecallAvailable = client.accountRecallAvailable,
+                    accountMemoryControls = client.accountMemoryControls,
                     runInputMaxUtf8Bytes = client.runInputMaxUtf8Bytes,
                     note = "已登录当前 HTTPS 云端。") }
                 if (client.accountRecallAvailable) {
@@ -239,14 +243,14 @@ internal class MainCloudConversation(
         state.value.takeIf { it.selected && it.connected && !it.busy && it.accountRecallAvailable }
             ?.accountRecall?.let { AccountRecallConfirmation(it, serial) }
 
-    fun changeAccountRecall(confirmation: AccountRecallConfirmation) {
+    fun changeAccountRecall(confirmation: AccountRecallConfirmation, clear: Boolean = false) {
         val client = api?.takeIf { it.accountRecallAvailable } ?: return
         val now = accountRecallConfirmation() ?: return
         if (now.operationEpoch != confirmation.operationEpoch || now.previous != confirmation.previous) return
         action {
             data.update { it.copy(accountRecall = null) }
             val updated = try {
-                client.setAccountRecall(confirmation.previous, !confirmation.previous.enabled)
+                client.setAccountRecall(confirmation.previous, !clear && !confirmation.previous.enabled, clear)
             } catch (conflict: CloudChatHttpException) {
                 if (conflict.status != 409 || conflict.code == "account_changed") throw conflict
                 if (!current() || api !== client) return@action
@@ -257,7 +261,13 @@ internal class MainCloudConversation(
                 }
                 return@action
             }
-            if (current() && api === client) publishAccountRecall(updated)
+            if (current() && api === client) {
+                publishAccountRecall(updated)
+                if (clear) {
+                    dismissContinuation()
+                    data.update { it.copy(snapshotFresh = false, note = "账号记忆已清空，聊天记录仍保留。请刷新当前会话。") }
+                }
+            }
         }
     }
 
@@ -288,16 +298,22 @@ internal class MainCloudConversation(
             snapshotFresh=true,deleteUnconfirmed=false,runs=runs.takeLast(50),
             threads=if(!row.threadsLoaded)row.threads else listOf(t)+row.threads.filterNot{it.id==t.id})}
     }
-    fun create(){
+    fun create() = createThread(false)
+
+    fun createTemporary() = createThread(true)
+
+    private fun createThread(temporary: Boolean) {
         val client=api?:return;val v=state.value
         if(!v.selected||v.busy||draft!=null||v.createUnconfirmed||v.deleteUnconfirmed)return
         deactivate();data.update{it.copy(createUnconfirmed=true)}
         action{
-            val t=client.createThread("Android 云端会话")
+            val created = client.createThread(if (temporary) "临时云会话" else "Android 云端会话")
+            // Do not open the composer until the server has confirmed exclusion.
+            val t = if (temporary) client.changeMemory(created, false) else created
             if(current()&&api===client){
                 checkedMainCloudSnapshot(t.id,null,CloudChatSnapshot(t,emptyList()))
                 if(!t.id.matches(remoteUuid))throw IOException("Invalid conversation")
-                activate(t,emptyList());data.update{it.copy(createUnconfirmed=false,note="已创建独立云会话，未上传本机聊天。")}
+                activate(t,emptyList());data.update{it.copy(createUnconfirmed=false,note = if (temporary) "此会话不参与长期记忆。聊天记录仍保存在云端，可手动删除。" else "已创建独立云会话，未上传本机聊天。")}
             }
         }
     }

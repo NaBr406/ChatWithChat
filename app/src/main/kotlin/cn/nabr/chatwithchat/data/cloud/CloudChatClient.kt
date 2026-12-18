@@ -141,7 +141,7 @@ private data class ThreadList(val threads: List<CloudChatThread>, val accountSco
 private data class AuthMode(
     val mode: String,
     val memoryAvailable: Boolean? = null, val deleteAvailable: Boolean? = null,
-    val continuationAvailable: Boolean? = null, val accountRecallAvailable: Boolean? = null,
+    val continuationAvailable: Boolean? = null, val accountRecallAvailable: Boolean? = null, val accountMemoryControls: Boolean? = null,
     val runInputMaxUtf8Bytes: JsonElement? = null
 )
 
@@ -297,6 +297,9 @@ internal class CloudChatClient private constructor(
     var accountRecallAvailable: Boolean = false
         private set
 
+    var accountMemoryControls: Boolean = false
+        private set
+
     suspend fun getAccountRecall(): CloudAccountRecall {
         require(accountRecallAvailable)
         return json<CloudAccountRecall>("/v1/account-memory", expectedStatus = 200).also {
@@ -304,9 +307,11 @@ internal class CloudChatClient private constructor(
         }
     }
 
-    suspend fun setAccountRecall(previous: CloudAccountRecall, enabled: Boolean): CloudAccountRecall {
-        require(accountRecallAvailable && previous.revision in 0 until Int.MAX_VALUE && previous.enabled != enabled)
-        return json<CloudAccountRecall>("/v1/account-memory",
+    suspend fun setAccountRecall(previous: CloudAccountRecall, enabled: Boolean, clear: Boolean = false): CloudAccountRecall {
+        require(accountRecallAvailable && previous.revision in 0 until Int.MAX_VALUE)
+        require(if (clear) accountMemoryControls && !enabled else previous.enabled != enabled)
+        val endpoint = if (clear) "/v1/account-memory/clear" else "/v1/account-memory"
+        return json<CloudAccountRecall>(endpoint,
             cloudJson.encodeToString(AccountRecallUpdate(enabled, previous.revision)), 200).also {
             if (it.enabled != enabled || it.revision != previous.revision + 1)
                 throw IOException("Invalid account recall acknowledgement")
@@ -555,6 +560,7 @@ internal class CloudChatClient private constructor(
                 client.accountScope = scope
                 client.runInputMaxUtf8Bytes = negotiatedRunInputLimit(mode.runInputMaxUtf8Bytes)
                 client.accountRecallAvailable = mode.accountRecallAvailable == true
+                client.accountMemoryControls = client.accountRecallAvailable && mode.accountMemoryControls == true
                 client.memoryAvailable = mode.memoryAvailable
                 client.deleteAvailable = mode.deleteAvailable
                 client.continuationAvailable = mode.continuationAvailable

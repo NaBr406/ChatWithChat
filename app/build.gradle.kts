@@ -23,6 +23,10 @@ val mainValidation = providers.gradleProperty("cwcMainValidation").orElse("false
     require(it == "true" || it == "false") { "cwcMainValidation must be true or false" }
     it == "true"
 }
+// Side-by-side installs when a prior preview came from a different signing host.
+val mainValidationSuffix = providers.gradleProperty("cwcMainValidationSuffix").orElse("mainproof").get().also {
+    require(it.matches(Regex("[a-z][a-z0-9_]*"))) { "Invalid preview package suffix" }
+}
 val mainValidationVersion = providers.gradleProperty("cwcMainValidationVersion").orNull?.let {
     require(mainValidation) { "cwcMainValidationVersion requires cwcMainValidation=true" }
     require(it.matches(Regex("[1-9][0-9]{2}"))) { "Validation version must be 100 to 999" }
@@ -142,7 +146,7 @@ extensions.configure<ApplicationExtension> {
         debug {
             manifestPlaceholders["xiaomiSuperIslandDebug"] = "true"
             if (mainValidation) {
-                applicationIdSuffix = ".mainproof"
+                applicationIdSuffix = ".$mainValidationSuffix"
                 versionNameSuffix = "-mainproof"
             }
         }
