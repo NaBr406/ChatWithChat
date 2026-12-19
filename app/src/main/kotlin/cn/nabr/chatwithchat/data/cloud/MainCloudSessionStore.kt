@@ -22,7 +22,19 @@ internal const val CLOUD_SESSION_COOKIE_NAME = "__Secure-cwc_account.session_tok
 internal val cloudAccountScopePattern = Regex("account:[A-Za-z0-9_-]{1,128}")
 
 /** Contains only the session bearer and its proven account. Never print or serialize this to logs. */
-internal class MainCloudSavedSession(val accountScope: String, val cookie: Cookie)
+internal class MainCloudSavedSession(val accountScope: String, val cookie: Cookie,
+    val modelLinks: List<CloudModelLink> = emptyList())
+
+/** Explicit consent to rotate exactly this device provider's model, bound to this encrypted account. */
+internal data class CloudModelLink(val platformUid: String, val ref: CloudModelRef) {
+    fun valid(): Boolean = platformUid.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && ref.valid()
+}
+
+private const val MAX_LINKS = 12
+private class CloudSessionBytes : ByteArrayOutputStream() {
+    fun erase() { buf.fill(0); reset() }
+}
+
 
 internal fun isCloudSessionCookie(cookie: Cookie, origin: CloudChatOrigin): Boolean =
     cookie.name in setOf(
@@ -35,7 +47,7 @@ internal fun isCloudSessionCookie(cookie: Cookie, origin: CloudChatOrigin): Bool
 private const val SESSION_VERSION = 1
 private const val IV_BYTES = 12
 private const val GCM_TAG_BITS = 128
-private const val MAX_BYTES = 4608
+private const val MAX_BYTES = 16384
 
 internal interface CloudSessionKeyStore {
     fun key(create: Boolean): SecretKey?
@@ -121,9 +133,16 @@ internal class MainCloudSessionStore(
             DataInputStream(ByteArrayInputStream(plain)).use { input ->
                 val accountScope = input.readUTF()
                 val cookie = Cookie.parse(profile.origin.cookieUrl, input.readUTF())
+                val count = if (input.available() > 0) input.readUnsignedByte() else 0
+                require(count <= MAX_LINKS)
+                val links = List(count) {
+                    CloudModelLink(input.readUTF(), CloudModelRef(
+                        input.readUTF(), input.readUTF(), input.readUTF(), input.readInt(), input.readUTF(), input.readUTF()))
+                }
+                require(links.all(CloudModelLink::valid) && links.distinctBy { it.ref.id }.size == links.size)
                 if (input.read() != -1 || !accountScope.matches(cloudAccountScopePattern) || cookie == null ||
                     !cookie.persistent || cookie.expiresAt <= now() || !isCloudSessionCookie(cookie, profile.origin)
-                ) MainCloudSessionRead.Invalid else MainCloudSessionRead.Valid(MainCloudSavedSession(accountScope, cookie))
+                ) MainCloudSessionRead.Invalid else MainCloudSessionRead.Valid(MainCloudSavedSession(accountScope, cookie, links))
             }
         } catch (_: Exception) {
             MainCloudSessionRead.Invalid
@@ -137,12 +156,26 @@ internal class MainCloudSessionStore(
         require(session.accountScope.matches(cloudAccountScopePattern))
         require(session.cookie.persistent && session.cookie.expiresAt > now() &&
             isCloudSessionCookie(session.cookie, profile.origin))
-        val bytes = ByteArrayOutputStream()
-        DataOutputStream(bytes).use { out ->
-            out.writeUTF(session.accountScope)
-            out.writeUTF(session.cookie.toString())
-        }
-        val plain = bytes.toByteArray()
+        require(session.modelLinks.size <= MAX_LINKS && session.modelLinks.all(CloudModelLink::valid) &&
+            session.modelLinks.distinctBy { it.ref.id }.size == session.modelLinks.size)
+        val bytes = CloudSessionBytes()
+        val plain = try {
+            DataOutputStream(bytes).use { out ->
+                out.writeUTF(session.accountScope)
+                out.writeUTF(session.cookie.toString())
+                out.writeByte(session.modelLinks.size)
+                session.modelLinks.forEach { link ->
+                    out.writeUTF(link.platformUid)
+                    out.writeUTF(link.ref.id)
+                    out.writeUTF(link.ref.label)
+                    out.writeUTF(link.ref.upstreamModel)
+                    out.writeInt(link.ref.revision)
+                    out.writeUTF(link.ref.baseUrl)
+                    out.writeUTF(link.ref.protocol)
+                }
+            }
+            bytes.toByteArray()
+        } finally { bytes.erase() }
         try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, checkNotNull(keys.key(create = true)))
@@ -164,7 +197,6 @@ internal class MainCloudSessionStore(
             }
         } finally {
             plain.fill(0)
-            bytes.reset()
         }
     }
 

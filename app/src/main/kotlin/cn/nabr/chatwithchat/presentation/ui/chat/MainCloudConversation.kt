@@ -20,12 +20,15 @@ internal data class MainCloudState(
     val selected: Boolean = false,
     val connected: Boolean = false,
     val restorePending: Boolean = false,
+    val accountEpoch: Long = 0,
     val registrationOffer: CloudRegistrationOffer? = null,
     val devicesAvailable: Boolean = false,
     val devices: List<CloudDeviceInfo>? = null,
     val byok: Boolean = false,
+    val byokProtocols: Set<String> = emptySet(),
     val cloudModels: List<CloudModelRef> = emptyList(),
     val cloudModelId: String? = null,
+    val autoSyncPlatformUids: Set<String> = emptySet(),
     val origin: String = defaultCloudOrigin.canonical,
     val privateTrust: Boolean = false,
     val profileInvalid: Boolean = false,
@@ -158,6 +161,7 @@ internal class MainCloudConversation(
         }
     }
     private var profileRevision = 0L
+    private var accountEpoch = 0L
     private val data=MutableStateFlow(disconnectedState(false))
     val state=data.asStateFlow()
     private var api:CloudChatClient?=null
@@ -168,6 +172,7 @@ internal class MainCloudConversation(
     @Volatile private var serial=0L
     private var panel=0L
     private var accountRecallFloor: CloudAccountRecall? = null
+    private var modelLinks: List<CloudModelLink> = emptyList()
 
     fun selectCloud() {
         data.update { it.copy(selected = true) }
@@ -188,18 +193,21 @@ internal class MainCloudConversation(
                     data.update { it.copy(restorePending = false, note = "已保存的登录已失效，请重新登录。") }
                 }
                 MainCloudSessionRead.Unavailable -> data.update {
-                    it.copy(selected = true, restorePending = true, note = "暂时无法读取此设备登录，请重试。")
+                    it.copy(restorePending = true, note = "暂时无法读取此设备登录，请重试。")
                 }
                 is MainCloudSessionRead.Valid -> {
                     if (!current() || profile !== selectedProfile) return@action
-                    data.update { it.copy(selected = true, restorePending = true) }
+                    data.update { it.copy(restorePending = true) }
                     val client = CloudChatClient.resumeAccount(selectedProfile, saved.value)
-                    installAccount(client, selectedProfile)
+                    installAccount(client, selectedProfile, saved.value.modelLinks)
                 }
             }
         }
     }
-    fun selectDirect(){ if(!state.value.busy){dismissContinuation();data.update{it.copy(selected=false)}} }
+    fun selectDirect() {
+        dismissContinuation()
+        data.update { it.copy(selected = false) }
+    }
     fun explain(note:String){data.update{it.copy(note=note)}}
     /** Apply an explicit origin and trust without making any network request. */
     fun configureOrigin(input: String, trust: CloudChatTlsTrust? = null, expectedFingerprint: String? = null): Boolean {
@@ -278,23 +286,28 @@ internal class MainCloudConversation(
         }
     }
 
-    private suspend fun Operation.installAccount(client: CloudChatClient, selectedProfile: MainCloudProfile) {
+    private suspend fun Operation.installAccount(client: CloudChatClient, selectedProfile: MainCloudProfile,
+        links: List<CloudModelLink> = emptyList()) {
         if (!current() || profile !== selectedProfile) {
             client.clearSession()
             return
         }
         api = client
+        modelLinks = links
         var note = "已登录。"
         if (client.supportsDeviceSessions && sessionStore != null) {
             val saved = client.resumableSession()
             val retained = saved != null && withContext(Dispatchers.IO) {
-                if (!current()) false else runCatching { sessionStore.write(selectedProfile, saved) }.isSuccess
+                if (!current()) false else runCatching {
+                    sessionStore.write(selectedProfile, MainCloudSavedSession(saved.accountScope, saved.cookie, links))
+                }.isSuccess
             }
             if (!retained) note = "已登录，本次会话无法在重启后保留。"
         }
         if (!current() || api !== client) return
         data.update { it.copy(connected = true, restorePending = false, registrationOffer = null,
-            devicesAvailable = client.devicesAvailable, byok = client.supportsByok,
+            devicesAvailable = client.devicesAvailable, byok = client.supportsByok, byokProtocols = client.byokProtocols,
+            autoSyncPlatformUids = modelLinks.mapTo(mutableSetOf()) { it.platformUid },
             memoryAvailable = client.memoryAvailable, deleteAvailable = client.deleteAvailable,
             continuationAvailable = client.continuationAvailable, accountRecallAvailable = client.accountRecallAvailable,
             runInputMaxUtf8Bytes = client.runInputMaxUtf8Bytes, note = note) }
@@ -354,13 +367,13 @@ internal class MainCloudConversation(
     fun prepareModelUpload(platform: PlatformV2, model: String): CloudModelUploadConsent? {
         val v = state.value
         if (!v.connected || !v.byok || v.busy) return null
-        val plan = prepareCloudModel(platform, model) ?: return null
+        val plan = prepareCloudModel(platform, model, v.byokProtocols) ?: return null
         return CloudModelUploadConsent(plan, profile.origin.canonical, serial)
     }
 
-    fun uploadModel(consent: CloudModelUploadConsent, currentPlatform: PlatformV2) {
+    fun uploadModel(consent: CloudModelUploadConsent, currentPlatform: PlatformV2, automatic: Boolean = false) {
         val client = api?.takeIf { it.supportsByok } ?: return
-        val plan = prepareCloudModel(currentPlatform, consent.plan.upstreamModel)
+        val plan = prepareCloudModel(currentPlatform, consent.plan.upstreamModel, client.byokProtocols)
         val key = currentPlatform.token
         if (state.value.busy || consent.epoch != serial || consent.origin != profile.origin.canonical ||
             consent.plan != plan || key == null) {
@@ -372,7 +385,7 @@ internal class MainCloudConversation(
             val currentModels = client.listModels()
             if (!current() || api !== client) return@action
             if (currentModels.any { it.baseUrl == consent.plan.baseUrl && it.upstreamModel == consent.plan.upstreamModel &&
-                    it.label == consent.plan.label }) {
+                    it.label == consent.plan.label && it.protocol == consent.plan.protocol }) {
                 explain("同名云模型已经存在。没有重复上传密钥。")
                 refreshCloudModelState(client) { current() }
                 return@action
@@ -380,8 +393,80 @@ internal class MainCloudConversation(
             val created = client.addModel(consent.plan, key)
             if (!current() || api !== client) return@action
             refreshCloudModelState(client) { current() }
-            if (current()) explain(if (state.value.cloudModels.any { it.id == created.id })
-                "模型已同步，现在可以在云聊天里选择。" else "云端已接受配置，列表尚未核对，请刷新。")
+            if (!current() || api !== client) return@action
+            if (state.value.cloudModels.none { it == created }) {
+                explain("云端已接受配置，列表尚未核对，请刷新。")
+                return@action
+            }
+            val autoSaved = automatic && persistModelLinks(client,
+                modelLinks + CloudModelLink(consent.plan.platformUid, created))
+            if (current()) explain(when {
+                autoSaved -> "模型已同步。此设备以后修改这个密钥时，会同步到同一云模型。"
+                automatic -> "模型已同步。未保存自动同步授权。"
+                else -> "模型已同步，现在可以在云聊天里选择。"
+            })
+        }
+    }
+
+    private suspend fun Operation.persistModelLinks(client: CloudChatClient, links: List<CloudModelLink>): Boolean {
+        val storage = sessionStore ?: return false
+        val selectedProfile = profile
+        val account = client.resumableSession() ?: return false
+        val saved = withContext(Dispatchers.IO) {
+            if (!current()) false else runCatching {
+                storage.write(selectedProfile, MainCloudSavedSession(account.accountScope, account.cookie, links))
+            }.isSuccess
+        }
+        if (saved && current() && api === client && profile === selectedProfile) {
+            modelLinks = links
+            data.update { it.copy(autoSyncPlatformUids = links.mapTo(mutableSetOf()) { link -> link.platformUid }) }
+            return true
+        }
+        return false
+    }
+
+    fun stopModelAutoSync(platformUid: String) {
+        val client = api ?: return
+        if (state.value.busy || modelLinks.none { it.platformUid == platformUid }) return
+        action {
+            val saved = persistModelLinks(client, modelLinks.filterNot { it.platformUid == platformUid })
+            if (current()) explain(if (saved) "已关闭此平台的自动同步。" else "无法核对自动同步设置，未更改。")
+        }
+    }
+
+    /** Only invoked after the user changes this specific local API key. Never queues or replays. */
+    fun autoSyncChangedKey(platform: PlatformV2) {
+        val client = api?.takeIf { it.supportsByok && state.value.connected } ?: return
+        val authorized = modelLinks.filter { it.platformUid == platform.uid }
+        val key = platform.token ?: return
+        if (!validCloudProviderKey(key) || authorized.isEmpty()) return
+        if (state.value.busy) {
+            explain("设备密钥已保存；云端忙，本次未自动同步。")
+            return
+        }
+        action {
+            val known = client.listModels()
+            if (!current() || api !== client) return@action
+            var changed = 0
+            for (link in authorized) {
+                val plan = prepareCloudModel(platform, link.ref.upstreamModel, client.byokProtocols)
+                if (!current() || api !== client) return@action
+                if (plan == null || plan.baseUrl != link.ref.baseUrl || plan.protocol != link.ref.protocol ||
+                    known.none { it == link.ref }) continue
+                val updated = client.rotateModel(link.ref, key)
+                if (!current() || api !== client) return@action
+                changed++
+                if (!persistModelLinks(client, modelLinks.map { if (it == link) it.copy(ref = updated) else it })) {
+                    explain("云端已接收密钥更新，但未能保存同步状态。不会自动重试。")
+                    return@action
+                }
+            }
+            refreshCloudModelState(client) { current() }
+            if (current()) explain(when (changed) {
+                0 -> "设备密钥已保存；授权范围或云端模型已变化，本次未同步。"
+                authorized.size -> "设备与已授权云模型的密钥已更新。"
+                else -> "部分云模型已更新；已变化的模型没有收到此密钥。"
+            })
         }
     }
 
@@ -436,12 +521,13 @@ internal class MainCloudConversation(
     }
 
     private fun disconnectedState(selected: Boolean) = MainCloudState(
-        selected = selected, origin = profile.origin.canonical, privateTrust = profile.trust != null,
+        selected = selected, accountEpoch = accountEpoch, origin = profile.origin.canonical, privateTrust = profile.trust != null,
         profileInvalid = profileInvalid, restoredProfile = restoredProfile, profileRevision = profileRevision
     )
     private fun clear(){
-        serial++;panel++;work?.cancel();work=null;api=null;remote=null;draft=null;accepted=null
+        serial++;panel++;accountEpoch++;work?.cancel();work=null;api=null;remote=null;draft=null;accepted=null
         accountRecallFloor = null
+        modelLinks = emptyList()
         data.value = disconnectedState(state.value.selected)
     }
     fun close(){api?.clearSession();clear()}
@@ -492,7 +578,12 @@ internal class MainCloudConversation(
             if(current()&&api===client){
                 checkedMainCloudSnapshot(t.id,null,CloudChatSnapshot(t,emptyList()))
                 if(!t.id.matches(remoteUuid))throw IOException("Invalid conversation")
-                activate(t,emptyList());data.update{it.copy(createUnconfirmed=false,note="已创建独立云会话，未上传本机聊天。")}
+                val saved = if (client.supportsDeviceSessions) checkedMainCloudSnapshot(t.id, t, client.getThread(t.id))
+                    else CloudChatSnapshot(t, emptyList())
+                if (current() && api === client) {
+                    activate(saved.thread, saved.runs)
+                    data.update { it.copy(createUnconfirmed = false, note = "已创建云会话。") }
+                }
             }
         }
     }
@@ -616,7 +707,8 @@ internal class MainCloudConversation(
             if(!current())return@action
             if(reply.id!=first.id||reply.clientTurnId!=first.clientTurnId||reply.input!=first.input||
                 reply.lastSeq<first.lastSeq||reply.status !in statuses||reply.status in active)throw IOException("Invalid cancel result")
-            publish(first.applyCancellation(reply));complete()
+            publish(first.applyCancellation(reply))
+            confirmTerminal(client, reply)
         }
     }
     fun dismissContinuation(){
@@ -727,10 +819,30 @@ internal class MainCloudConversation(
             if(base.clientTurnId!=body.clientTurnId||base.input!=body.input||(accepted!=null&&accepted!=base.id)||
                 state.value.runs.any{it.id==base.id&&it.lastSeq>base.lastSeq})throw IOException("Bad receipt")
             accepted=base.id;publish(base)
-            if(base.status !in active){complete();return}
+            if (base.status !in active) { confirmTerminal(client, base); return }
             var cursor=base
             client.followRun(base.id,base.lastSeq){event->if(current()){cursor=cursor.applyEvent(event);publish(cursor)}}
-            if(current()){if(cursor.status in active)explain("连接中断；可核对同一回合。") else complete()}
+            if (current()) {
+                if (cursor.status in active) explain("连接中断；可核对同一回合。")
+                else confirmTerminal(client, cursor)
+            }
+        }
+
+        suspend fun confirmTerminal(client: CloudChatClient, terminal: CloudChatRun) {
+            val opened = remote
+            if (client.supportsDeviceSessions && opened != null) {
+                val snapshot = checkedMainCloudSnapshot(opened.id, opened, client.getThread(opened.id))
+                if (!current() || api !== client) return
+                val authoritative = snapshot.runs.singleOrNull { it.id == terminal.id }
+                if (authoritative == null || authoritative.clientTurnId != terminal.clientTurnId ||
+                    authoritative.input != terminal.input || authoritative.status != terminal.status ||
+                    authoritative.lastSeq < terminal.lastSeq || authoritative.modelConfigId != terminal.modelConfigId
+                ) throw IOException("Cloud terminal turn not confirmed")
+                activate(snapshot.thread, snapshot.runs.map {
+                    if (it.id == terminal.id) it.copy(accountMemoryUsed = terminal.accountMemoryUsed) else it
+                })
+            }
+            if (current()) complete()
         }
     }
     private fun action(generating:Boolean=false,missing:String?=null,run:suspend Operation.()->Unit){

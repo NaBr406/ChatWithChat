@@ -148,7 +148,8 @@ private data class AuthMode(
     val accountAuth: String? = null,
     val registration: String? = null,
     val devicesAvailable: Boolean = false,
-    val accountByok: String? = null
+    val accountByok: String? = null,
+    val accountByokProtocols: List<String>? = null
 )
 
 internal enum class CloudRegistrationOffer { Open, Invite }
@@ -326,6 +327,8 @@ internal class CloudChatClient private constructor(
         private set
     var supportsByok: Boolean = false
         private set
+    var byokProtocols: Set<String> = emptySet()
+        private set
 
     fun resumableSession(): MainCloudSavedSession? {
         val scope = accountScope ?: return null
@@ -343,12 +346,14 @@ internal class CloudChatClient private constructor(
     private fun takeCapabilities(mode: AuthMode) {
         runInputMaxUtf8Bytes = negotiatedRunInputLimit(mode.runInputMaxUtf8Bytes)
         accountRecallAvailable = mode.accountRecallAvailable == true
-        memoryAvailable = mode.memoryAvailable
-        deleteAvailable = mode.deleteAvailable
-        continuationAvailable = mode.continuationAvailable
         supportsDeviceSessions = mode.accountAuth == DEVICE_AUTH_V1
+        memoryAvailable = mode.memoryAvailable ?: false.takeIf { supportsDeviceSessions }
+        deleteAvailable = mode.deleteAvailable
+        continuationAvailable = mode.continuationAvailable ?: false.takeIf { supportsDeviceSessions }
         devicesAvailable = supportsDeviceSessions && mode.devicesAvailable
         supportsByok = supportsDeviceSessions && mode.accountByok == "openai-compatible-v1"
+        byokProtocols = if (supportsByok) mode.accountByokProtocols?.filter { it in cloudByokProtocols }?.toSet()
+            ?: setOf("openai") else emptySet()
         if (supportsDeviceSessions) session.selectDeviceCookies()
     }
     var deleteAvailable: Boolean? = null
@@ -417,16 +422,16 @@ internal class CloudChatClient private constructor(
         require(supportsByok)
         return json<CloudModels>("/v1/models", expectedStatus = 200).models.also { models ->
             if (models.size > 64 || models.distinctBy { it.id }.size != models.size ||
-                !models.all(CloudModelRef::valid)) throw IOException("Invalid cloud model list")
+                !models.all { it.valid() && it.protocol in byokProtocols }) throw IOException("Invalid cloud model list")
         }
     }
 
     suspend fun addModel(plan: CloudModelUploadPlan, key: String): CloudModelRef {
-        require(supportsByok && plan.valid() && validCloudProviderKey(key))
-        val body = cloudJson.encodeToString(CloudModelUpload(plan.label, plan.baseUrl, plan.upstreamModel, key))
+        require(supportsByok && plan.valid() && validCloudProviderKey(key) && plan.protocol in byokProtocols)
+        val body = cloudJson.encodeToString(CloudModelUpload(plan.label, plan.baseUrl, plan.upstreamModel, key, plan.protocol))
         val ref = json<CloudModelReply>("/v1/models", body).model
         if (!ref.valid() || ref.label != plan.label || ref.upstreamModel != plan.upstreamModel ||
-            ref.baseUrl != plan.baseUrl) throw IOException("Cloud model registration not confirmed")
+            ref.baseUrl != plan.baseUrl || ref.protocol != plan.protocol) throw IOException("Cloud model registration not confirmed")
         return ref
     }
 

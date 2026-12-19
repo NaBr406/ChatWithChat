@@ -1,11 +1,13 @@
 package cn.nabr.chatwithchat.presentation.ui.setting
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,11 +37,12 @@ internal fun CloudModelSyncSettings(platform: PlatformV2, models: List<PlatformM
     var selecting by remember(platform.uid, status.profileRevision) { mutableStateOf(false) }
     var consent by remember(platform, status.profileRevision) { mutableStateOf<CloudModelUploadConsent?>(null) }
     var requested by remember(platform.uid, status.profileRevision) { mutableStateOf(false) }
+    var automatic by remember(consent) { mutableStateOf(false) }
     val available = (listOf(platform.model) + models.filter { it.enabled }.map { it.modelId })
-        .filter(String::isNotBlank).distinct().mapNotNull { model -> prepareCloudModel(platform, model) }
+        .filter(String::isNotBlank).distinct().mapNotNull { model -> prepareCloudModel(platform, model, status.byokProtocols) }
     Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
         Text("云端模型", style = MaterialTheme.typography.titleSmall)
-        if (available.isEmpty()) Text("当前平台配置只在设备使用。首版只支持标准 OpenAI 兼容 HTTPS 模型和 API 密钥，不同步自定义请求头。")
+        if (available.isEmpty()) Text("当前平台配置只在设备使用。此实例尚不支持这个平台的协议或请求设置。自定义请求头不会同步。")
         else {
             Text("本机直连仍使用设备密钥。只在确认后向当前云实例传送所选密钥。")
             TextButton(enabled = !status.busy, onClick = {
@@ -48,7 +51,14 @@ internal fun CloudModelSyncSettings(platform: PlatformV2, models: List<PlatformM
                 selecting = true
             }) { Text("选择要同步到云端的模型") }
         }
-        if (requested && status.note.isNotBlank()) Text(status.note)
+        if (platform.uid in status.autoSyncPlatformUids) {
+            Text("已允许同步此设备以后修改的密钥，仅限现在已授权的云模型。")
+            TextButton(enabled = !status.busy, onClick = {
+                requested = true
+                session.stopModelAutoSync(platform.uid)
+            }) { Text("关闭自动同步") }
+        }
+        if ((requested || platform.uid in status.autoSyncPlatformUids) && status.note.isNotBlank()) Text(status.note)
     }
     if (selecting) AlertDialog(
         onDismissRequest = { selecting = false },
@@ -70,15 +80,21 @@ internal fun CloudModelSyncSettings(platform: PlatformV2, models: List<PlatformM
             onDismissRequest = { consent = null },
             title = { Text("同步这个模型的 API 密钥？") },
             text = {
-                Text("实例：" + confirmation.origin + "\n模型：" + confirmation.plan.upstreamModel +
-                    "\n服务：" + confirmation.plan.baseUrl +
-                    "\n只发送此平台的一个密钥、模型名和服务地址。不会发送聊天记录、系统提示词、自定义请求头或其他密钥。其他登录设备可使用云模型，不会下载密钥。")
+                Column {
+                    Text("实例：" + confirmation.origin + "\n模型：" + confirmation.plan.upstreamModel +
+                        "\n服务：" + confirmation.plan.baseUrl + " · " + confirmation.plan.protocol +
+                        "\n只发送此平台的一个密钥、模型名和服务地址。不会发送聊天记录、系统提示词、自定义请求头或其他密钥。其他登录设备可使用云模型，不会下载密钥。")
+                    Row {
+                        Checkbox(checked = automatic, onCheckedChange = { automatic = it })
+                        Text("此设备以后修改密钥时，同步到同一云模型")
+                    }
+                }
             },
             confirmButton = {
                 TextButton(enabled = !status.busy, onClick = {
                     consent = null
                     requested = true
-                    session.uploadModel(confirmation, platform)
+                    session.uploadModel(confirmation, platform, automatic)
                 }) { Text("确认同步") }
             },
             dismissButton = { TextButton(onClick = { consent = null }) { Text("取消") } }

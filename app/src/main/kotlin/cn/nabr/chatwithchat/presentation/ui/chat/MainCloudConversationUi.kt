@@ -101,7 +101,7 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
             state.composerContinuation?.let { grant ->
                 state.conversationId?.let { target ->
                     TextButton(
-                        enabled = directIdle && validSourceQuestion(vm.question.text.toString()),
+                        enabled = directIdle && validSourceQuestion(vm.cloudQuestion.text.toString()),
                         onClick = { vm.askScopedContinuationFromComposer(target, grant) }
                     ) { Text("本轮用已授权续聊") }
                 }
@@ -135,8 +135,12 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
     var name by remember(state.profileRevision, state.connected) { mutableStateOf("") }
     var invite by remember(state.profileRevision, state.connected) { mutableStateOf("") }
     var deviceToRevoke by remember(state.profileRevision, state.connected) { mutableStateOf<CloudDeviceInfo?>(null) }
-    LaunchedEffect(state.profileRevision, state.connected, editing) {
-        if (!state.connected && !editing && !state.restorePending) session.discoverAccountOptions()
+    var registrationChecked by remember(state.profileRevision) { mutableStateOf(false) }
+    LaunchedEffect(state.profileRevision, state.connected, editing, state.busy, state.restorePending) {
+        if (!registrationChecked && !state.connected && !editing && !state.restorePending && !state.busy) {
+            registrationChecked = true
+            session.discoverAccountOptions()
+        }
     }
     var originInput by remember(state.profileRevision) { mutableStateOf(state.origin) }
     var privateTrust by remember { mutableStateOf<Boolean?>(null) }

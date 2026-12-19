@@ -76,6 +76,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -229,6 +230,7 @@ class ChatViewModel @Inject constructor(
 
     // User input used for the chat composer
     val question = TextFieldState()
+    internal val cloudQuestion = TextFieldState()
 
     private val richInteractionHost = RichInteractionHostController(
         runtime = RichInteractionRuntime(RichUiComponents.registry.interactionRegistry),
@@ -349,6 +351,11 @@ class ChatViewModel @Inject constructor(
     internal val cloudConversation = MainCloudConversationHost.forApplication(context)
 
     init {
+        if (routeChatRoomId > 0 || !initialQuestion.isNullOrBlank()) cloudConversation.selectDirect()
+        viewModelScope.launch {
+            cloudConversation.state.map { it.accountEpoch }.distinctUntilChanged().drop(1)
+                .collect { cloudQuestion.clearText() }
+        }
         recoverInitialRequestIfNeeded()
         fetchChatRoom()
         viewModelScope.launch { fetchMessages() }
@@ -391,28 +398,29 @@ class ChatViewModel @Inject constructor(
             state = cloudConversation.state.value,
             displayedThreadId = threadId,
             displayedGrant = grant,
-            text = question.text.toString(),
-            hasAttachments = _pendingSelectedAttachmentBatches.value > 0 || _selectedAttachments.value.isNotEmpty(),
-            hasTextSkills = textSkillCandidates().isNotEmpty(),
+            text = cloudQuestion.text.toString(),
+            hasAttachments = false,
+            hasTextSkills = false,
             submit = cloudConversation::askContinuation
         )
-        if (accepted) question.clearText()
+        if (accepted) cloudQuestion.clearText()
         else cloudConversation.explain("本轮续聊未提交。请重新核对授权并使用 512 字符内的纯文字，不包含附件或技能。")
     }
 
     fun askQuestion() {
-        val questionText = question.text.toString()
+        val cloud = cloudConversation.state.value
+        val questionText = (if (cloud.selected) cloudQuestion else question).text.toString()
         if (isTurnInFlight() || chatTurnCoordinator.isLive(turnKey)) return
         routeMainComposer(
-            cloudSelected = cloudConversation.state.value.selected,
+            cloudSelected = cloud.selected,
             text = questionText,
-            hasAttachments = _pendingSelectedAttachmentBatches.value > 0 || _selectedAttachments.value.isNotEmpty(),
-            hasTextSkills = cloudConversation.state.value.selected && textSkillCandidates().isNotEmpty(),
+            hasAttachments = !cloud.selected && (_pendingSelectedAttachmentBatches.value > 0 || _selectedAttachments.value.isNotEmpty()),
+            hasTextSkills = false,
             direct = { askQuestionDirect(questionText) },
             cloud = { text ->
                 if (!cloudConversation.draftFitsCurrentWire(text))
                     cloudConversation.explain("这条消息编码后超过云端请求上限。请缩短文字；未发送。")
-                else if (cloudConversation.send(text)) question.clearText()
+                else if (cloudConversation.send(text)) cloudQuestion.clearText()
                 else cloudConversation.explain("请先登录并新建云会话；未确认的发送必须先核对。未改走直连。")
             },
             blockedCloud = {
