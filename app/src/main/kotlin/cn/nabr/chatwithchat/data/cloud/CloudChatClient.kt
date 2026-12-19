@@ -523,6 +523,13 @@ internal class CloudChatClient private constructor(
             throw IOException("Cloud model deletion not confirmed")
     }
 
+    fun migrationScope(): String? = accountScope.takeUnless { closed }
+
+    suspend fun importLegacy(part: LegacyPart): Boolean {
+        if (accountScope == null) throw CloudChatHttpException(401)
+        return json<LegacyReceipt>("/v1/legacy-import", cloudJson.encodeToString(part), 200).imported
+    }
+
     suspend fun listThreads(): List<CloudChatThread> {
         val expected = accountScope ?: throw CloudChatHttpException(401)
         val result = json<ThreadList>("/v1/threads", expectedStatus = 200)

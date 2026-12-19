@@ -421,7 +421,7 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
             VisualAssetDebugScreen(onNavigationClick = { navController.navigateUp() })
         }
         composable(Route.MEMORY) {
-            RetiredLegacyAiDestination { navController.navigateUp() }
+            cn.nabr.chatwithchat.presentation.ui.migrate.LegacyMigrationScreen(onBack = { navController.navigateUp() })
         }
         composable(Route.MEMORY_EXPORT) {
             RetiredLegacyAiDestination { navController.navigateUp() }

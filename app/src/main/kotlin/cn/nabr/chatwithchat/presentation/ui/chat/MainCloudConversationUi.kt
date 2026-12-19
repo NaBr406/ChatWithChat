@@ -23,8 +23,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.cloud.CloudChatTlsTrust
 import cn.nabr.chatwithchat.data.cloud.CloudDeviceInfo
 import cn.nabr.chatwithchat.data.cloud.CloudRegistrationOffer
@@ -368,11 +370,12 @@ internal fun MainCloudTranscript(state: MainCloudState, session: MainCloudConver
     var enableMemory by remember(state.conversationId, state.profileRevision, state.connected) {
         mutableStateOf<CloudMemoryEnableConfirmation?>(null)
     }
-    val ready = state.conversation && state.snapshotFresh && !state.busy && !state.unresolved &&
-        !state.archived && !state.peerRunActive && !state.deleteUnconfirmed
+    val canDelete = state.conversation && state.snapshotFresh && !state.busy && !state.unresolved &&
+        !state.peerRunActive && !state.deleteUnconfirmed
+    val ready = canDelete && !state.archived
     Column(Modifier.fillMaxWidth().padding(16.dp)) {
         Text("云端会话 · 仅服务器内容",style=MaterialTheme.typography.titleSmall)
-        Text("本机旧聊天不属于这些云会话，也未上传。")
+        Text(stringResource(R.string.legacy_cloud_hint))
         if (state.connected) {
             TextButton(enabled=!state.busy,onClick={showCatalog=true;session.refreshThreadList()}){Text("查看或刷新云会话列表")}
             if (showCatalog && state.threadsLoaded) {
@@ -395,7 +398,7 @@ internal fun MainCloudTranscript(state: MainCloudState, session: MainCloudConver
             if(state.peerRunActive)Text("其他客户端的回合可能在生成，可明确刷新，不会自动发送。")
             Row{
                 TextButton(enabled=!state.busy&&!state.unresolved,onClick=session::refreshOpenedThread){Text("刷新当前云会话")}
-                if((state.deleteAvailable ?: (state.memoryEnabled!=null))&&!state.archived)TextButton(enabled=ready,onClick={askDelete=true}){Text("删除云会话")}
+                if(state.deleteAvailable ?: (state.memoryEnabled!=null))TextButton(enabled=canDelete,onClick={askDelete=true}){Text("删除云会话")}
             }
             state.memoryEnabled?.let { enabled ->
                 TextButton(enabled=ready,onClick={
@@ -410,6 +413,10 @@ internal fun MainCloudTranscript(state: MainCloudState, session: MainCloudConver
             }
         }
         state.runs.forEach{run->
+            if (run.clientTurnId.startsWith("legacy_note_")) {
+                Text(stringResource(R.string.legacy_fact, run.input))
+                return@forEach
+            }
             Text("你：${run.input}")
             val label=when(run.status){"queued"->"排队";"running"->"生成中";"succeeded"->"完成";"cancelled"->"停止";else->"中断"}
             Text("云端助手 · $label")
@@ -436,7 +443,7 @@ internal fun MainCloudTranscript(state: MainCloudState, session: MainCloudConver
     if(askDelete)AlertDialog(
         onDismissRequest={askDelete=false},title={Text("确认删除云会话？")},
         text={Text("删除服务器上的当前云会话，不删除本机聊天。应用会另行核对服务器结果。")},
-        confirmButton={TextButton(enabled=ready,onClick={askDelete=false;session.deleteOpenedThread(state.conversationId)}){Text("确认删除云会话")}},
+        confirmButton={TextButton(enabled=canDelete,onClick={askDelete=false;session.deleteOpenedThread(state.conversationId)}){Text("确认删除云会话")}},
         dismissButton={TextButton(onClick={askDelete=false}){Text("取消")}}
     )
 }

@@ -709,6 +709,18 @@ internal class MainCloudConversation(
             }
         }
     }
+    fun migrationAccount(epoch: Long): String? = api?.takeIf {
+        state.value.connected && epoch == accountEpoch
+    }?.migrationScope()
+
+    suspend fun importLegacy(epoch: Long, account: String, part: LegacyPart): Boolean {
+        val client = checkNotNull(api)
+        check(migrationAccount(epoch) == account)
+        val imported = client.importLegacy(part)
+        check(client === api && migrationAccount(epoch) == account)
+        return imported
+    }
+
     fun refreshThreadList(){
         val client=api?:return
         if(!state.value.selected||state.value.busy)return
@@ -755,9 +767,9 @@ internal class MainCloudConversation(
             }
         }
     }
-    private fun mutableTarget():Boolean {
+    private fun mutableTarget(allowArchived: Boolean = false):Boolean {
         val v=state.value
-        return v.selected&&!v.busy&&v.snapshotFresh&&!v.archived&&!v.peerRunActive&&!v.deleteUnconfirmed&&draft==null
+        return v.selected&&!v.busy&&v.snapshotFresh&&(allowArchived||!v.archived)&&!v.peerRunActive&&!v.deleteUnconfirmed&&draft==null
     }
     fun prepareMemoryEnable(): CloudMemoryEnableConfirmation? {
         val t = remote ?: return null
@@ -780,7 +792,7 @@ internal class MainCloudConversation(
     }
     fun deleteOpenedThread(threadId:String?=state.value.conversationId){
         val client=api?:return;val t=remote?:return
-        if(threadId!=t.id||!mutableTarget()||!(state.value.deleteAvailable ?: (t.memoryEnabled!=null)))return
+        if(threadId!=t.id||!mutableTarget(allowArchived = true)||!(state.value.deleteAvailable ?: (t.memoryEnabled!=null)))return
         dismissContinuation();data.update{it.copy(deleteUnconfirmed=true,snapshotFresh=false)}
         action{
             client.deleteThread(t)
