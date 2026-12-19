@@ -79,7 +79,12 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
                 TextButton(enabled = !state.busy, onClick = session::refreshCloudModels) { Text("刷新模型") }
             }
             if (state.connected && state.memoryAvailable == false) {
-                Text("该云端未开放 AI 记忆。文字聊天可用，不会切回旧手机记忆。")
+                if (state.nativeMemoryRoles.isEmpty()) Text("该云端未开放 AI 记忆。文字聊天可用，不会切回旧手机记忆。")
+                else Text(when (state.nativeMemory?.enabled) {
+                    true -> "账号云记忆已开启，可在模型管理里调整。"
+                    false -> "账号云记忆已关闭，可在模型管理里启用。"
+                    null -> "账号云记忆状态未确认，可在模型管理里刷新。"
+                })
             }
             if (state.connected && state.accountRecallAvailable) {
                 val confirmed = state.accountRecall

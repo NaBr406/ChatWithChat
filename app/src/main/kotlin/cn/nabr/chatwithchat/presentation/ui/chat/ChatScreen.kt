@@ -187,7 +187,8 @@ fun ChatScreen(
     }
     val currentModelOptions = if (!cloud.selected) directModelOptions else cloud.cloudModels.map { model ->
         ModelSelectionOption(platformUid = model.id, label = model.label, model = model.upstreamModel,
-            subtitle = "云端 · 文字聊天", selected = cloud.cloudModelId == model.id)
+            subtitle = if (cloud.answerRole?.modelConfigId == model.id) "云端 · 账号默认"
+                else "云端 · 文字聊天", selected = cloud.displayedCloudModelId == model.id)
     }
     val canUseChat = directModelOptions.isNotEmpty() && chatPlatformModels.isNotEmpty()
     val currentModelLabel = currentModelOptions.firstOrNull { it.selected }?.label

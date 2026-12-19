@@ -28,6 +28,10 @@ internal data class MainCloudState(
     val byokProtocols: Set<String> = emptySet(),
     val cloudModels: List<CloudModelRef> = emptyList(),
     val cloudModelId: String? = null,
+    val answerRoleAvailable: Boolean = false,
+    val answerRole: CloudAnswerRole? = null,
+    val nativeMemoryRoles: Set<String> = emptySet(),
+    val nativeMemory: CloudNativeMemory? = null,
     val autoSyncPlatformUids: Set<String> = emptySet(),
     val origin: String = defaultCloudOrigin.canonical,
     val privateTrust: Boolean = false,
@@ -64,7 +68,8 @@ internal data class MainCloudState(
     val note: String = "",
     val runs: List<CloudChatRun> = emptyList()
 ) {
-    val cloudModelReady: Boolean get() = !byok || cloudModels.any { it.id == cloudModelId }
+    val displayedCloudModelId: String? get() = cloudModelId ?: answerRole?.modelConfigId
+    val cloudModelReady: Boolean get() = !byok || cloudModels.any { it.id == displayedCloudModelId }
     val allowsContinuation: Boolean get() = memoryAvailable != false && continuationAvailable != false
     val composerContinuation: CloudMemorySelection? get() =
         memorySelection?.takeIf { selected && connected && conversation && conversationId != null &&
@@ -307,6 +312,7 @@ internal class MainCloudConversation(
         if (!current() || api !== client) return
         data.update { it.copy(connected = true, restorePending = false, registrationOffer = null,
             devicesAvailable = client.devicesAvailable, byok = client.supportsByok, byokProtocols = client.byokProtocols,
+            answerRoleAvailable = client.answerRoleAvailable, nativeMemoryRoles = client.nativeMemoryRoles,
             autoSyncPlatformUids = modelLinks.mapTo(mutableSetOf()) { it.platformUid },
             memoryAvailable = client.memoryAvailable, deleteAvailable = client.deleteAvailable,
             continuationAvailable = client.continuationAvailable, accountRecallAvailable = client.accountRecallAvailable,
@@ -348,8 +354,18 @@ internal class MainCloudConversation(
 
     private suspend fun refreshCloudModelState(client: CloudChatClient, current: () -> Boolean) {
         val models = client.listModels()
-        if (current() && api === client) data.update { state ->
-            state.copy(cloudModels = models, cloudModelId = state.cloudModelId?.takeIf { id -> models.any { it.id == id } })
+        if (!current() || api !== client) return
+        data.update { state ->
+            state.copy(cloudModels = models, cloudModelId = state.cloudModelId?.takeIf { id -> models.any { it.id == id } },
+                answerRole = null, nativeMemory = null)
+        }
+        if (client.answerRoleAvailable) {
+            val answer = client.getAnswerRole()
+            if (current() && api === client) data.update { it.copy(answerRole = answer) }
+        }
+        if (client.nativeMemoryRoles.isNotEmpty() && current() && api === client) {
+            val memory = client.getNativeMemory()
+            if (current() && api === client) data.update { it.copy(nativeMemory = memory) }
         }
     }
 
@@ -362,6 +378,68 @@ internal class MainCloudConversation(
         val state = state.value
         if (!state.byok || state.busy || state.cloudModels.none { it.id == id }) return
         data.update { it.copy(cloudModelId = id) }
+    }
+
+    fun useAccountAnswerModel() {
+        val value = state.value
+        if (value.connected && value.answerRoleAvailable && !value.busy)
+            data.update { it.copy(cloudModelId = null) }
+    }
+
+    fun setAccountAnswerModel(epoch: Long, expected: CloudAnswerRole, model: CloudModelRef?) {
+        val client = api?.takeIf { it.answerRoleAvailable } ?: return
+        val value = state.value
+        if (!value.connected || value.busy || value.accountEpoch != epoch || value.answerRole != expected ||
+            (model != null && model !in value.cloudModels) || expected.modelConfigId == model?.id) return
+        action {
+            data.update { it.copy(answerRole = null) }
+            val acknowledged = try {
+                client.changeAnswerRole(expected, model?.id)
+            } catch (conflict: CloudChatHttpException) {
+                if (conflict.status !in setOf(404, 409) || conflict.code == "account_changed") throw conflict
+                if (current() && api === client) {
+                    refreshCloudModelState(client) { current() }
+                    explain("云端设置或模型已变更。本次未重试，请重新检查。")
+                }
+                return@action
+            }
+            if (current() && api === client) {
+                refreshCloudModelState(client) { current() }
+                if (current()) explain(if (state.value.answerRole == acknowledged)
+                    "已同步默认答复模型。" else "已重新读取云端默认模型，请检查。")
+            }
+        }
+    }
+
+    fun setNativeMemory(epoch: Long, expected: CloudNativeMemory, observer: CloudModelRef?, reflector: CloudModelRef?) {
+        val client = api?.takeIf { "observer" in it.nativeMemoryRoles } ?: return
+        val value = state.value
+        val enabling = observer != null
+        if (!value.connected || value.busy || value.accountEpoch != epoch || value.nativeMemory != expected ||
+            expected.enabled == enabling || (observer != null && observer !in value.cloudModels) ||
+            (reflector != null && (!enabling || "reflector" !in value.nativeMemoryRoles || reflector !in value.cloudModels))) return
+        action {
+            data.update { it.copy(nativeMemory = null) }
+            val acknowledged = try {
+                client.changeNativeMemory(expected, observer?.id, reflector?.id)
+            } catch (conflict: CloudChatHttpException) {
+                if (conflict.status !in setOf(404, 409) || conflict.code == "account_changed") throw conflict
+                if (current() && api === client) {
+                    refreshCloudModelState(client) { current() }
+                    explain("云端设置、模型或进行中的对话已变化。没有自动重试。")
+                }
+                return@action
+            }
+            if (current() && api === client) {
+                refreshCloudModelState(client) { current() }
+                val synced = state.value.nativeMemory
+                if (current()) explain(if (synced != null && synced.revision == acknowledged.revision &&
+                    synced.enabled == acknowledged.enabled && synced.observerModelConfigId == observer?.id &&
+                    synced.reflectorModelConfigId == reflector?.id) {
+                    if (enabling) "已启用账号云记忆。" else "已关闭账号云记忆。"
+                } else "已重新读取云记忆设置，请检查。")
+            }
+        }
     }
 
     fun prepareModelUpload(platform: PlatformV2, model: String): CloudModelUploadConsent? {
@@ -583,6 +661,8 @@ internal class MainCloudConversation(
                 if (current() && api === client) {
                     activate(saved.thread, saved.runs)
                     data.update { it.copy(createUnconfirmed = false, note = "已创建云会话。") }
+                    if (client.answerRoleAvailable || client.nativeMemoryRoles.isNotEmpty())
+                        refreshCloudModelState(client) { current() }
                 }
             }
         }
@@ -610,7 +690,13 @@ internal class MainCloudConversation(
         if(before?.id!=threadId)deactivate() else {dismissContinuation();data.update{it.copy(snapshotFresh=false)}}
         action(missing=threadId){
             val snap=checkedMainCloudSnapshot(threadId,before,client.getThread(threadId))
-            if(current()&&api===client){activate(snap.thread,snap.runs);data.update{it.copy(createUnconfirmed=false)};explain("已打开云会话。")}
+            if (current() && api === client) {
+                activate(snap.thread, snap.runs)
+                data.update { it.copy(createUnconfirmed = false) }
+                if (client.answerRoleAvailable || client.nativeMemoryRoles.isNotEmpty())
+                    refreshCloudModelState(client) { current() }
+                if (current()) explain("已打开云会话。")
+            }
         }
     }
     fun refreshOpenedThread(){
@@ -619,7 +705,12 @@ internal class MainCloudConversation(
         dismissContinuation();data.update{it.copy(snapshotFresh=false)}
         action(missing=t.id){
             val snap=checkedMainCloudSnapshot(t.id,t,client.getThread(t.id))
-            if(current()&&api===client&&remote?.id==t.id){activate(snap.thread,snap.runs);explain("已刷新服务器会话。")}
+            if (current() && api === client && remote?.id == t.id) {
+                activate(snap.thread, snap.runs)
+                if (client.answerRoleAvailable || client.nativeMemoryRoles.isNotEmpty())
+                    refreshCloudModelState(client) { current() }
+                if (current()) explain("已刷新服务器会话。")
+            }
         }
     }
     private fun mutableTarget():Boolean {
@@ -657,7 +748,12 @@ internal class MainCloudConversation(
                 if(current()){activate(snap.thread,snap.runs);explain("服务器仍显示该会话，未确认删除。")}
             }catch(error:CloudChatHttpException){
                 if(error.status!=404||error.code!="not_found")throw error
-                if(current()){deactivate();data.update{it.copy(threads=it.threads.filterNot{r->r.id==t.id})};explain("服务器已确认删除此云会话。")}
+                if (current() && api === client) {
+                    deactivate()
+                    data.update { it.copy(threads = it.threads.filterNot { r -> r.id == t.id }) }
+                    if (client.nativeMemoryRoles.isNotEmpty()) refreshCloudModelState(client) { current() }
+                    if (current()) explain("服务器已确认删除此云会话。")
+                }
             }
         }
     }

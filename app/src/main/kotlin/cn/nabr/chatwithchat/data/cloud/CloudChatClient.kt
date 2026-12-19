@@ -149,7 +149,10 @@ private data class AuthMode(
     val registration: String? = null,
     val devicesAvailable: Boolean = false,
     val accountByok: String? = null,
-    val accountByokProtocols: List<String>? = null
+    val accountByokProtocols: List<String>? = null,
+    val accountByokRoles: List<String>? = null,
+    val accountNativeMemory: String? = null,
+    val accountNativeRoles: List<String>? = null
 )
 
 internal enum class CloudRegistrationOffer { Open, Invite }
@@ -329,6 +332,10 @@ internal class CloudChatClient private constructor(
         private set
     var byokProtocols: Set<String> = emptySet()
         private set
+    var answerRoleAvailable: Boolean = false
+        private set
+    var nativeMemoryRoles: Set<String> = emptySet()
+        private set
 
     fun resumableSession(): MainCloudSavedSession? {
         val scope = accountScope ?: return null
@@ -354,6 +361,11 @@ internal class CloudChatClient private constructor(
         supportsByok = supportsDeviceSessions && mode.accountByok == "openai-compatible-v1"
         byokProtocols = if (supportsByok) mode.accountByokProtocols?.filter { it in cloudByokProtocols }?.toSet()
             ?: setOf("openai") else emptySet()
+        answerRoleAvailable = supportsByok && mode.accountByokRoles.orEmpty().contains("answer")
+        nativeMemoryRoles = if (supportsByok && mode.accountNativeMemory == "byok-mastra-v1" &&
+            mode.accountNativeRoles.orEmpty().contains("observer")) {
+            mode.accountNativeRoles.orEmpty().filter { it in setOf("observer", "reflector") }.toSet()
+        } else emptySet()
         if (supportsDeviceSessions) session.selectDeviceCookies()
     }
     var deleteAvailable: Boolean? = null
@@ -416,6 +428,47 @@ internal class CloudChatClient private constructor(
         require(devicesAvailable && device.valid() && !device.current)
         val result = json<CloudDeviceRevoked>("/v1/devices/" + device.id + "/revoke", "{}", 200)
         if (!result.revoked) throw IOException("Device revocation not confirmed")
+    }
+
+    suspend fun getAnswerRole(): CloudAnswerRole {
+        require(answerRoleAvailable)
+        return json<CloudAnswerRole>("/v1/model-roles/answer", expectedStatus = 200).also {
+            if (it.revision < 0 || it.modelConfigId?.matches(idFormat) == false)
+                throw IOException("Invalid cloud answer role")
+        }
+    }
+
+    suspend fun changeAnswerRole(previous: CloudAnswerRole, modelId: String?): CloudAnswerRole {
+        require(answerRoleAvailable && previous.revision in 0 until Int.MAX_VALUE &&
+            modelId?.matches(idFormat) != false && modelId != previous.modelConfigId)
+        return json<CloudAnswerRole>("/v1/model-roles/answer",
+            cloudJson.encodeToString(CloudAnswerRoleUpdate(previous.revision, modelId)), 200).also {
+            if (it.revision != previous.revision + 1 || it.modelConfigId != modelId)
+                throw IOException("Cloud answer role not confirmed")
+        }
+    }
+
+    suspend fun getNativeMemory(): CloudNativeMemory {
+        require(nativeMemoryRoles.contains("observer"))
+        return json<CloudNativeMemory>("/v1/account-native-memory", expectedStatus = 200).also {
+            if (it.revision < 0 || (it.enabled && it.observerModelConfigId?.matches(idFormat) != true) ||
+                (it.reflectorModelConfigId != null && ("reflector" !in nativeMemoryRoles ||
+                    !it.reflectorModelConfigId.matches(idFormat))) ||
+                (!it.enabled && (it.observerModelConfigId != null || it.reflectorModelConfigId != null)))
+                throw IOException("Invalid native cloud memory status")
+        }
+    }
+
+    suspend fun changeNativeMemory(previous: CloudNativeMemory, observer: String?, reflector: String?): CloudNativeMemoryReceipt {
+        val enabling = observer != null
+        require("observer" in nativeMemoryRoles && previous.revision in 0 until Int.MAX_VALUE &&
+            previous.enabled != enabling && observer?.matches(idFormat) != false &&
+            (reflector == null || enabling && "reflector" in nativeMemoryRoles && reflector.matches(idFormat)))
+        return json<CloudNativeMemoryReceipt>("/v1/account-native-memory", cloudJson.encodeToString(
+            CloudNativeMemoryUpdate(previous.revision, enabling, observer, reflector)), 200).also {
+            if (it.revision != previous.revision + 1 || it.enabled != enabling)
+                throw IOException("Native cloud memory change not confirmed")
+        }
     }
 
     suspend fun listModels(): List<CloudModelRef> {
@@ -544,12 +597,14 @@ internal class CloudChatClient private constructor(
     /** Caller owns this immutable draft; never generate a replacement ID or revision on a failed attempt. */
     suspend fun createRun(threadId: String, draft: CloudChatDraft): CloudChatStart {
         require(draft.clientTurnId.matches(idFormat) && draft.expectedRevision >= 0)
-        require(if (supportsByok) draft.modelConfigId?.matches(idFormat) == true else draft.modelConfigId == null)
+        require(if (supportsByok) draft.modelConfigId?.matches(idFormat) ?: answerRoleAvailable
+            else draft.modelConfigId == null)
         val payload = requireNotNull(encodeCloudRunDraft(draft, runInputMaxUtf8Bytes))
         val reply = json<CloudChatStart>("/v1/threads/" + pathId(threadId) + "/runs",
             payload, expectedStatus = 202)
-        if (draft.modelConfigId != null && draft.modelConfigId != reply.run.modelConfigId)
-            throw IOException("Cloud answer did not acknowledge the selected model")
+        if (supportsByok && (reply.run.modelConfigId?.matches(idFormat) != true ||
+                draft.modelConfigId != null && draft.modelConfigId != reply.run.modelConfigId))
+            throw IOException("Cloud answer did not acknowledge a valid model")
         return checkedCloudStart(draft, reply)
     }
 
