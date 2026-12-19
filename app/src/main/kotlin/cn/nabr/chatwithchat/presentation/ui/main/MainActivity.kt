@@ -126,6 +126,8 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
 
+                            is MainLaunchState.AccountIntro -> FirstAccountScreen(mainViewModel::finishAccountIntro)
+
                             is MainLaunchState.Resolved -> {
                                 key(launchNavigationStateKey(state.destination)) {
                                     val navController = rememberNavController()

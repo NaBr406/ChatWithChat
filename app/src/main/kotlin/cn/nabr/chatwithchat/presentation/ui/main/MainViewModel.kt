@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 sealed interface MainLaunchState {
     data object Loading : MainLaunchState
 
+    data class AccountIntro(val next: MainLaunchDestination) : MainLaunchState
     data class Resolved(val destination: MainLaunchDestination) : MainLaunchState
 }
 
@@ -34,6 +35,7 @@ class MainViewModel @Inject constructor(
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
+    private val introMarker = File(context.noBackupFilesDir, "account-intro-v1")
     private val _launchState = MutableStateFlow<MainLaunchState>(initialMainLaunchState())
     val launchState: StateFlow<MainLaunchState> = _launchState.asStateFlow()
 
@@ -47,7 +49,9 @@ class MainViewModel @Inject constructor(
                 File(context.noBackupFilesDir, MAIN_CLOUD_PROFILE_FILE).isFile
             }
 
-            _launchState.value = MainLaunchState.Resolved(
+            val offered = withContext(Dispatchers.IO) { introMarker.isFile }
+            _launchState.value = launchAfterAccountCheck(
+                offered,
                 resolveLaunchDestination(
                     hasConfiguredLegacyPlatform = platforms.any { it.enabled || it.token != null },
                     hasV2Platforms = platformV2s.isNotEmpty(),
@@ -56,7 +60,19 @@ class MainViewModel @Inject constructor(
             )
         }
     }
+
+    fun finishAccountIntro(signedIn: Boolean) {
+        val intro = _launchState.value as? MainLaunchState.AccountIntro ?: return
+        _launchState.value = MainLaunchState.Resolved(afterAccountIntro(intro.next, signedIn))
+        viewModelScope.launch(Dispatchers.IO) { runCatching { introMarker.createNewFile() } }
+    }
 }
+
+internal fun launchAfterAccountCheck(offered: Boolean, next: MainLaunchDestination): MainLaunchState =
+    if (offered) MainLaunchState.Resolved(next) else MainLaunchState.AccountIntro(next)
+
+internal fun afterAccountIntro(next: MainLaunchDestination, signedIn: Boolean): MainLaunchDestination =
+    if (signedIn && next == MainLaunchDestination.Setup) MainLaunchDestination.Home else next
 
 internal fun initialMainLaunchState(): MainLaunchState = MainLaunchState.Loading
 

@@ -1,6 +1,10 @@
 package cn.nabr.chatwithchat.presentation.ui.chat
 
 import android.content.Context
+import cn.nabr.chatwithchat.R
+import cn.nabr.chatwithchat.data.cloud.CloudChatOrigin
+import cn.nabr.chatwithchat.data.cloud.CloudChatTlsTrust
+import cn.nabr.chatwithchat.data.cloud.MainCloudProfile
 import cn.nabr.chatwithchat.data.cloud.MAIN_CLOUD_PROFILE_FILE
 import cn.nabr.chatwithchat.data.cloud.MainCloudProfileStore
 import cn.nabr.chatwithchat.data.cloud.MainCloudSessionStore
@@ -19,7 +23,14 @@ internal object MainCloudConversationHost {
         MainCloudConversation(
             CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             MainCloudProfileStore(File(folder, MAIN_CLOUD_PROFILE_FILE)),
-            MainCloudSessionStore(File(folder, "cloud-session-v1"))
+            MainCloudSessionStore(File(folder, "cloud-session-v1")),
+            initialProfile = {
+                val origin = CloudChatOrigin.parse("https://43.142.246.162:8787")
+                val pem = context.applicationContext.resources.openRawResource(R.raw.cwc_account_leaf).use { it.readBytes() }
+                val trust = CloudChatTlsTrust.parse(pem)
+                require(trust.isValidFor(origin))
+                MainCloudProfile(origin, trust)
+            }
         ).also {
             controller = it
             it.restoreSavedSession()

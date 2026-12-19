@@ -11,6 +11,17 @@ import org.junit.Test
 
 class MainLaunchDecisionTest {
     @Test
+    fun firstLaunchOffersAccountOnceAndSkipPreservesLocalRoutes() {
+        MainLaunchDestination.entries.forEach { next ->
+            assertEquals(MainLaunchState.AccountIntro(next), launchAfterAccountCheck(false, next))
+            assertEquals(next, afterAccountIntro(next, signedIn = false))
+            assertEquals(MainLaunchState.Resolved(next), launchAfterAccountCheck(true, next))
+        }
+        assertEquals(MainLaunchDestination.Home, afterAccountIntro(MainLaunchDestination.Setup, true))
+        assertEquals(MainLaunchDestination.Migrate, afterAccountIntro(MainLaunchDestination.Migrate, true))
+    }
+
+    @Test
     fun resolveLaunchDestination_freshInstall_startsInSetup() {
         val destination = resolveLaunchDestination(
             hasConfiguredLegacyPlatform = false,

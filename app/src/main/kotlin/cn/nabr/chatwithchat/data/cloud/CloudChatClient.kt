@@ -740,7 +740,7 @@ internal class CloudChatClient private constructor(
             require(profile.trust == null || profile.trust.isValidFor(profile.origin))
             val email = address.trim().lowercase(java.util.Locale.ROOT)
             val display = name.trim()
-            require(display.length in 1..100 && display.none(Char::isISOControl) &&
+            require(display.length in 1..80 && display.none(Char::isISOControl) &&
                 email.length in 3..254 && email.count { it == '@' } == 1 &&
                 email.none { it.isWhitespace() || it.isISOControl() } &&
                 password.length in 12..128 && 0.toChar() !in password &&

@@ -154,6 +154,7 @@ internal class MainCloudConversation(
     private val scope: CoroutineScope,
     private val profileStore: MainCloudProfileStore? = null,
     private val sessionStore: MainCloudSessionStore? = null,
+    initialProfile: (() -> MainCloudProfile)? = null,
     private val authenticate: suspend (String, String, CloudChatOrigin, CloudChatTlsTrust?, String?) -> CloudChatClient =
         { email, password, origin, trust, fingerprint ->
             CloudChatClient.signInAccount(email, password, origin, trust, fingerprint)
@@ -166,7 +167,10 @@ internal class MainCloudConversation(
         when (val saved = profileStore?.read()) {
             is MainCloudProfileRead.Valid -> { profile = saved.profile; restoredProfile = true }
             MainCloudProfileRead.Invalid -> profileInvalid = true
-            else -> Unit
+            MainCloudProfileRead.Missing -> if (initialProfile != null) {
+                try { profile = initialProfile() } catch (_: Exception) { profileInvalid = true }
+            }
+            null -> Unit
         }
     }
     private var profileRevision = 0L
@@ -268,7 +272,7 @@ internal class MainCloudConversation(
         }
         data.update { it.copy(restorePending = false) }
         val selectedProfile = profile
-        action {
+        action(authenticating = true) {
             val client = authenticate(email.trim(), password, selectedProfile.origin,
                 selectedProfile.trust, selectedProfile.trust?.fingerprint)
             installAccount(client, selectedProfile)
@@ -289,7 +293,7 @@ internal class MainCloudConversation(
         if (!state.value.selected || state.value.busy || api != null || profileInvalid ||
             sessionStore?.clear() == false) return
         val selectedProfile = profile
-        action {
+        action(authenticating = true) {
             val client = CloudChatClient.registerAccount(selectedProfile, name, email, password, invite, offer)
             installAccount(client, selectedProfile)
         }
@@ -308,6 +312,7 @@ internal class MainCloudConversation(
             val saved = client.resumableSession()
             val retained = saved != null && withContext(Dispatchers.IO) {
                 if (!current()) false else runCatching {
+                    if (!restoredProfile) profileStore?.write(selectedProfile)
                     sessionStore.write(selectedProfile, MainCloudSavedSession(saved.accountScope, saved.cookie, links))
                 }.isSuccess
             }
@@ -978,7 +983,7 @@ internal class MainCloudConversation(
             if (current()) complete()
         }
     }
-    private fun action(generating:Boolean=false,missing:String?=null,run:suspend Operation.()->Unit){
+    private fun action(generating:Boolean=false,missing:String?=null,authenticating:Boolean=false,run:suspend Operation.()->Unit){
         if(state.value.busy)return
         val job=Operation(++serial);data.update{it.copy(busy=true,generating=generating,note="")}
         work=scope.launch{
@@ -991,7 +996,18 @@ internal class MainCloudConversation(
                         api?.clearSession()
                         clear()
                         val removed = sessionStore?.clear() != false
-                        explain(if (removed) "云端会话已失效，请重新登录。" else "无法清理旧设备登录，请重试退出。")
+                        explain(when {
+                            !removed -> "无法清理旧设备登录，请重试退出。"
+                            authenticating -> "未能登录，请检查邮箱和密码。"
+                            else -> "云端会话已失效，请重新登录。"
+                        })
+                    } else if (authenticating && !state.value.connected) {
+                        explain(when (status) {
+                            400, 422 -> "请检查邮箱、密码和注册信息。如果已有账号，请直接登录。"
+                            403 -> "此账号或邀请码不可用，请检查后重试。"
+                            429 -> "操作过于频繁，请稍后重试。"
+                            else -> "暂时无法确认登录结果，请检查网络或稍后重试。"
+                        })
                     } else if (state.value.restorePending) {
                         explain("暂时无法连接云端；已保留此设备的登录，可重试。")
                     } else {

@@ -65,7 +65,7 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
                 "云聊天 · 仅文字，不发送本机历史、附件或工具。",
                 style = MaterialTheme.typography.bodySmall)
             when {
-                !state.connected -> Text("尚未登录私有云端，未改走直连。")
+                !state.connected -> Text("尚未登录云端，未改走直连。")
                 !state.conversation && state.createUnconfirmed -> Text("新建结果未确认，未再次创建。请退出后再处理。")
                 !state.conversation -> TextButton(enabled = !state.busy, onClick = session::create) { Text("新建独立云会话") }
                 state.unresolved && !state.busy -> {
@@ -303,7 +303,7 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
                                 invite = ""
                             }) { Text(if (registering) "已有账号，去登录" else "创建账号") }
                         }
-                        if (registering) OutlinedTextField(name, { name = it.take(100) },
+                        if (registering) OutlinedTextField(name, { name = it.take(80) },
                             label = { Text("名字") }, singleLine = true)
                         OutlinedTextField(email, { email = it.take(254) }, label = { Text("邮箱") }, singleLine = true)
                         OutlinedTextField(password, { password = it.take(128) }, label = { Text("密码") },
