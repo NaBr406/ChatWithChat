@@ -81,7 +81,7 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
                     else "从顶部模型菜单选择一个云端模型。")
                 TextButton(enabled = !state.busy, onClick = session::refreshCloudModels) { Text("刷新模型") }
             }
-            if (state.connected && state.memoryAvailable == false) {
+            if (state.connected && state.memoryAvailable == false && !state.accountRecallAvailable) {
                 if (state.nativeMemoryRoles.isEmpty()) Text("该云端未开放 AI 记忆。文字聊天可用，不会切回旧手机记忆。")
                 else Text(when (state.nativeMemory?.enabled) {
                     true -> "账号云记忆已开启，可在模型管理里调整。"
@@ -90,20 +90,23 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
                 })
             }
             if (state.connected && state.accountRecallAvailable) {
+                val configured = state.nativeMemoryRoles.isEmpty() || state.nativeMemory?.enabled == true
                 val confirmed = state.accountRecall
-                Text(when (confirmed?.enabled) {
+                if (!configured) Text("到模型管理选择观察模型，开启账号记忆。")
+                else Text(when (confirmed?.enabled) {
                     true -> "账号云端召回：上次核对为开启"
-                    false -> "账号云端召回：上次核对为关闭"
+                    false -> if (state.nativeMemory?.paused == true) "账号记忆已暂停" else "账号云端召回：上次核对为关闭"
                     null -> "账号云端召回：状态未确认"
                 })
                 Row {
                     TextButton(enabled = !state.busy, onClick = session::refreshAccountRecall) { Text("核对召回状态") }
-                    if (confirmed != null) TextButton(enabled = !state.busy, onClick = {
+                    if (configured && confirmed != null) TextButton(enabled = !state.busy, onClick = {
                         session.accountRecallConfirmation()?.let {
                             if (it.previous.enabled) session.changeAccountRecall(it) else recallConfirmation = it
                         }
                     }) {
                         Text(when {
+                            state.nativeMemory?.paused == true -> "恢复账号记忆"
                             !confirmed.enabled -> "开启账号召回"
                             state.accountMemoryControls -> "暂停账号记忆"
                             else -> "关闭账号召回"
@@ -114,7 +117,7 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
                     Row {
                         TextButton(enabled = !state.busy && !state.unresolved && !state.createUnconfirmed && !state.deleteUnconfirmed,
                             onClick = session::createTemporary) { Text("新建临时云会话") }
-                        TextButton(enabled = !state.busy && confirmed != null, onClick = {
+                        TextButton(enabled = configured && !state.busy && confirmed != null, onClick = {
                             clearConfirmation = session.accountRecallConfirmation()
                         }) { Text("清空账号记忆", color = MaterialTheme.colorScheme.error) }
                     }
@@ -150,7 +153,9 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
         AlertDialog(onDismissRequest = { recallConfirmation = null },
             title = { Text("开启此账号的云端召回？") },
             text = {
-                Text(if (state.accountMemoryControls) {
+                Text(if (state.nativeMemory?.paused == true) {
+                    "恢复此前授权的记忆。暂停期间和临时会话里的内容不会补录。"
+                } else if (state.accountMemoryControls) {
                     "普通云端聊天会查找同账号已授权会话的相关原文和长期偏好，发送给云端模型。暂停期间不读写账号记忆，恢复后不会补录。不会上传本机聊天记录。"
                 } else {
                     "开启后，云端模型可使用此后获得授权的账号记忆。不会上传本机聊天记录。"
@@ -386,6 +391,7 @@ internal fun MainCloudTranscript(state: MainCloudState, session: MainCloudConver
             Text("当前云会话：${state.conversationTitle.orEmpty()} · ${state.conversationId.orEmpty().take(8)}")
             if(!state.snapshotFresh)Text("当前显示未经最新核对，刷新后才能发送、授权或删除。")
             if(state.archived)Text("只读云会话。")
+            if (state.temporary) Text("此会话不参与账号记忆，聊天记录仍保存在云端。")
             if(state.peerRunActive)Text("其他客户端的回合可能在生成，可明确刷新，不会自动发送。")
             Row{
                 TextButton(enabled=!state.busy&&!state.unresolved,onClick=session::refreshOpenedThread){Text("刷新当前云会话")}

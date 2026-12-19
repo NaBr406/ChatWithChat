@@ -65,6 +65,7 @@ internal data class MainCloudState(
     val continuationAnswer: CloudMemoryQuestionAnswer? = null,
     val continuationQuote: CloudChatSourceQuote? = null,
     val memoryEnabled: Boolean? = null,
+    val temporary: Boolean = false,
     val unresolved: Boolean = false,
     val note: String = "",
     val runs: List<CloudChatRun> = emptyList()
@@ -326,7 +327,7 @@ internal class MainCloudConversation(
             if (current() && api === client) data.update { it.copy(threadsLoaded = true, threads = threads) }
         }
         if (client.supportsByok) refreshCloudModelState(client) { current() }
-        if (client.accountRecallAvailable) {
+        if (client.accountRecallAvailable && client.nativeMemoryRoles.isEmpty()) {
             val preference = client.getAccountRecall()
             if (current() && api === client) publishAccountRecall(preference)
         }
@@ -369,7 +370,10 @@ internal class MainCloudConversation(
         }
         if (client.nativeMemoryRoles.isNotEmpty() && current() && api === client) {
             val memory = client.getNativeMemory()
-            if (current() && api === client) data.update { it.copy(nativeMemory = memory) }
+            if (current() && api === client) {
+                data.update { it.copy(nativeMemory = memory) }
+                if (client.accountRecallAvailable) publishAccountRecall(CloudAccountRecall(memory.enabled && !memory.paused, memory.revision))
+            }
         }
     }
 
@@ -415,7 +419,13 @@ internal class MainCloudConversation(
         }
     }
 
-    fun setNativeMemory(epoch: Long, expected: CloudNativeMemory, observer: CloudModelRef?, reflector: CloudModelRef?) {
+    fun setNativeMemory(
+        epoch: Long,
+        expected: CloudNativeMemory,
+        observer: CloudModelRef?,
+        reflector: CloudModelRef?,
+        sourceRecall: Boolean
+    ) {
         val client = api?.takeIf { "observer" in it.nativeMemoryRoles } ?: return
         val value = state.value
         val enabling = observer != null
@@ -425,7 +435,7 @@ internal class MainCloudConversation(
         action {
             data.update { it.copy(nativeMemory = null) }
             val acknowledged = try {
-                client.changeNativeMemory(expected, observer?.id, reflector?.id)
+                client.changeNativeMemory(expected, observer?.id, reflector?.id, sourceRecall = sourceRecall)
             } catch (conflict: CloudChatHttpException) {
                 if (conflict.status !in setOf(404, 409) || conflict.code == "account_changed") throw conflict
                 if (current() && api === client) {
@@ -438,7 +448,8 @@ internal class MainCloudConversation(
                 refreshCloudModelState(client) { current() }
                 val synced = state.value.nativeMemory
                 if (current()) explain(if (synced != null && synced.revision == acknowledged.revision &&
-                    synced.enabled == acknowledged.enabled && synced.observerModelConfigId == observer?.id &&
+                    synced.enabled == acknowledged.enabled && synced.sourceRecall == sourceRecall &&
+                    synced.observerModelConfigId == observer?.id &&
                     synced.reflectorModelConfigId == reflector?.id) {
                     if (enabling) "已启用账号云记忆。" else "已关闭账号云记忆。"
                 } else "已重新读取云记忆设置，请检查。")
@@ -571,8 +582,12 @@ internal class MainCloudConversation(
         if (!state.value.selected) return
         action {
             data.update { it.copy(accountRecall = null) }
-            val refreshed = client.getAccountRecall()
-            if (current() && api === client) publishAccountRecall(refreshed)
+            if (client.nativeMemoryRoles.isNotEmpty()) {
+                refreshCloudModelState(client) { current() }
+            } else {
+                val refreshed = client.getAccountRecall()
+                if (current() && api === client) publishAccountRecall(refreshed)
+            }
         }
     }
 
@@ -591,15 +606,20 @@ internal class MainCloudConversation(
             } catch (conflict: CloudChatHttpException) {
                 if (conflict.status != 409 || conflict.code == "account_changed") throw conflict
                 if (!current() || api !== client) return@action
-                val refreshed = client.getAccountRecall()
+                if (client.nativeMemoryRoles.isNotEmpty()) refreshCloudModelState(client) { current() }
+                else {
+                    val refreshed = client.getAccountRecall()
+                    if (current() && api === client) publishAccountRecall(refreshed)
+                }
                 if (current() && api === client) {
-                    publishAccountRecall(refreshed)
                     explain("已重新核对账号召回状态，未重试更改。")
                 }
                 return@action
             }
             if (current() && api === client) {
                 publishAccountRecall(updated)
+                if (client.nativeMemoryRoles.isNotEmpty()) refreshCloudModelState(client) { current() }
+                if (!current() || api !== client) return@action
                 if (clear) {
                     dismissContinuation()
                     data.update { it.copy(snapshotFresh = false, note = "账号记忆已清空，聊天记录仍保留。请刷新当前会话。") }
@@ -646,13 +666,13 @@ internal class MainCloudConversation(
     }
     private fun deactivate(){
         dismissContinuation();remote=null
-        data.update{it.copy(conversation=false,conversationId=null,conversationTitle=null,memoryEnabled=null,
+        data.update{it.copy(conversation=false,conversationId=null,conversationTitle=null,memoryEnabled=null,temporary=false,
             archived=false,peerRunActive=false,snapshotFresh=false,deleteUnconfirmed=false,runs=emptyList())}
     }
     private fun activate(t:CloudChatThread,runs:List<CloudChatRun>,keepPanel:Boolean=false){
         if(!keepPanel)dismissContinuation()
         remote=t
-        data.update{row->row.copy(conversation=true,conversationId=t.id,conversationTitle=t.title,
+        data.update{row->row.copy(conversation=true,conversationId=t.id,conversationTitle=t.title,temporary=t.temporary,
             memoryEnabled=t.memoryEnabled.takeUnless { row.memoryAvailable == false },archived=t.archived,peerRunActive=runs.any{it.status in active && it.id!=accepted},
             snapshotFresh=true,deleteUnconfirmed=false,runs=runs.takeLast(50),
             threads=if(!row.threadsLoaded)row.threads else listOf(t)+row.threads.filterNot{it.id==t.id})}
@@ -667,15 +687,13 @@ internal class MainCloudConversation(
         if (temporary && !client.accountMemoryControls) return
         deactivate();data.update{it.copy(createUnconfirmed=true)}
         action{
-            val created = client.createThread(if (temporary) "临时云会话" else "Android 云端会话")
-            if (!current() || api !== client) return@action
-            // Do not open the composer until the server has confirmed exclusion.
-            val t = if (temporary) client.changeMemory(created, false) else created
+            val t = client.createThread(if (temporary) "临时云会话" else "Android 云端会话", temporary)
             if(current()&&api===client){
                 checkedMainCloudSnapshot(t.id,null,CloudChatSnapshot(t,emptyList()))
                 if(!t.id.matches(remoteUuid))throw IOException("Invalid conversation")
                 val saved = if (client.supportsDeviceSessions) checkedMainCloudSnapshot(t.id, t, client.getThread(t.id))
                     else CloudChatSnapshot(t, emptyList())
+                if (temporary && client.atomicTemporaryThreads && !saved.thread.temporary) throw IOException("Temporary exclusion changed")
                 if (current() && api === client) {
                     activate(saved.thread, saved.runs)
                     val note = if (temporary) "此会话不参与长期记忆。聊天记录仍保存在云端，可手动删除。" else "已创建云会话。"
@@ -752,7 +770,7 @@ internal class MainCloudConversation(
         dismissContinuation();data.update{it.copy(snapshotFresh=false)}
         action{
             val reply=client.changeMemory(t,enabled)
-            if(current()&&api===client){remote=reply;data.update{it.copy(snapshotFresh=true,memoryEnabled=reply.memoryEnabled)}}
+            if(current()&&api===client){remote=reply;data.update{it.copy(snapshotFresh=true,memoryEnabled=reply.memoryEnabled,temporary=false)}}
         }
     }
     fun deleteOpenedThread(threadId:String?=state.value.conversationId){

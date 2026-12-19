@@ -63,7 +63,8 @@ internal data class CloudChatThread(
     val title: String,
     val revision: Int,
     val archived: Boolean = false,
-    val memoryEnabled: Boolean? = null
+    val memoryEnabled: Boolean? = null,
+    val temporary: Boolean = false
 )
 
 @Serializable
@@ -145,6 +146,7 @@ private data class AuthMode(
     val memoryAvailable: Boolean? = null, val deleteAvailable: Boolean? = null,
     val continuationAvailable: Boolean? = null, val accountRecallAvailable: Boolean? = null,
     val accountMemoryControls: Boolean? = null,
+    val atomicTemporaryThreads: Boolean = false,
     val runInputMaxUtf8Bytes: JsonElement? = null,
     val accountAuth: String? = null,
     val registration: String? = null,
@@ -192,7 +194,7 @@ private data class ThreadReply(val thread: CloudChatThread)
 private data class RunReply(val run: CloudChatRun)
 
 @Serializable
-private data class NewThread(val title: String)
+private data class NewThread(val title: String, val temporary: Boolean = false)
 
 @Serializable
 private data class MemoryChange(val expectedRevision: Int, val enabled: Boolean)
@@ -355,6 +357,7 @@ internal class CloudChatClient private constructor(
         runInputMaxUtf8Bytes = negotiatedRunInputLimit(mode.runInputMaxUtf8Bytes)
         accountRecallAvailable = mode.accountRecallAvailable == true
         accountMemoryControls = accountRecallAvailable && mode.accountMemoryControls == true
+        atomicTemporaryThreads = accountMemoryControls && mode.atomicTemporaryThreads
         supportsDeviceSessions = mode.accountAuth == DEVICE_AUTH_V1
         memoryAvailable = mode.memoryAvailable ?: false.takeIf { supportsDeviceSessions }
         deleteAvailable = mode.deleteAvailable
@@ -378,6 +381,9 @@ internal class CloudChatClient private constructor(
         private set
 
     var accountRecallAvailable: Boolean = false
+        private set
+
+    var atomicTemporaryThreads: Boolean = false
         private set
 
     var accountMemoryControls: Boolean = false
@@ -466,13 +472,19 @@ internal class CloudChatClient private constructor(
         }
     }
 
-    suspend fun changeNativeMemory(previous: CloudNativeMemory, observer: String?, reflector: String?): CloudNativeMemoryReceipt {
+    suspend fun changeNativeMemory(
+        previous: CloudNativeMemory,
+        observer: String?,
+        reflector: String?,
+        sourceRecall: Boolean = false
+    ): CloudNativeMemoryReceipt {
+        require(!sourceRecall || (accountMemoryControls && observer != null))
         val enabling = observer != null
         require("observer" in nativeMemoryRoles && previous.revision in 0 until Int.MAX_VALUE &&
             previous.enabled != enabling && observer?.matches(idFormat) != false &&
             (reflector == null || enabling && "reflector" in nativeMemoryRoles && reflector.matches(idFormat)))
         return json<CloudNativeMemoryReceipt>("/v1/account-native-memory", cloudJson.encodeToString(
-            CloudNativeMemoryUpdate(previous.revision, enabling, observer, reflector)), 200).also {
+            CloudNativeMemoryUpdate(previous.revision, enabling, observer, reflector, sourceRecall)), 200).also {
             if (it.revision != previous.revision + 1 || it.enabled != enabling)
                 throw IOException("Native cloud memory change not confirmed")
         }
@@ -520,8 +532,13 @@ internal class CloudChatClient private constructor(
         return result.threads
     }
 
-    suspend fun createThread(title: String): CloudChatThread =
-        json<ThreadReply>("/v1/threads", cloudJson.encodeToString(NewThread(title))).thread
+    suspend fun createThread(title: String, temporary: Boolean = false): CloudChatThread {
+        require(!temporary || accountMemoryControls)
+        val atomic = temporary && atomicTemporaryThreads
+        val created = json<ThreadReply>("/v1/threads", cloudJson.encodeToString(NewThread(title, atomic))).thread
+        if (atomic && !created.temporary) throw IOException("Temporary conversation not confirmed")
+        return if (temporary && !atomic) changeMemory(created, false) else created
+    }
 
     suspend fun getThread(id: String): CloudChatSnapshot {
         val result = json<CloudChatSnapshot>("/v1/threads/" + pathId(id))

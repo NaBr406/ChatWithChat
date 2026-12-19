@@ -49,7 +49,7 @@ class MainCloudDeviceSessionWireTest {
                         when (route) {
                             "GET /auth-mode" -> {
                                 check(cookie == null && scope == null)
-                                """{"mode":"account","accountAuth":""" + JsonPrimitive(capability.get()) + "}"
+                                """{"mode":"account","registration":"closed","accountRecallAvailable":true,"accountMemoryControls":true,"atomicTemporaryThreads":true,"accountAuth":""" + JsonPrimitive(capability.get()) + "}"
                             }
                             "POST /api/auth/sign-in/email" -> {
                                 check(cookie == null && body.contains("@example.invalid") && body.contains(password))
@@ -65,6 +65,11 @@ class MainCloudDeviceSessionWireTest {
                             "GET /v1/threads" -> {
                                 check(cookie == sessionCookie && scope == owner.get())
                                 """{"accountScope":""" + JsonPrimitive(owner.get()) + ""","threads":[]}"""
+                            }
+                            "POST /v1/threads" -> {
+                                check(cookie == sessionCookie && scope == owner.get() && body.contains("\"temporary\":true"))
+                                status = 201
+                                """{"thread":{"id":"7edd63fa-ecaf-4fdc-b7e7-2157111c8aac","title":"temp","revision":0,"temporary":true}}"""
                             }
                             "POST /api/auth/sign-out" -> {
                                 check(cookie == sessionCookie && scope == "account:fixture-a")
@@ -99,6 +104,8 @@ class MainCloudDeviceSessionWireTest {
                 val saved = (cold.read(profile) as MainCloudSessionRead.Valid).value
                 val recovered = CloudChatClient.resumeAccount(profile, saved)
                 assertTrue(recovered.listThreads().isEmpty())
+                assertTrue(recovered.accountMemoryControls)
+                assertTrue(recovered.createThread("temp", temporary = true).temporary)
 
                 suspend fun expectStatus(expected: Int) {
                     try {

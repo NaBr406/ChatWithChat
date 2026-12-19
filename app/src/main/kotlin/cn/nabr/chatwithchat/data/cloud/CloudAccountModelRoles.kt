@@ -13,7 +13,9 @@ internal data class CloudNativeMemory(
     val enabled: Boolean,
     val revision: Int,
     val observerModelConfigId: String?,
-    val reflectorModelConfigId: String?
+    val reflectorModelConfigId: String?,
+    val paused: Boolean = false,
+    val sourceRecall: Boolean = false
 )
 
 @Serializable
@@ -24,5 +26,6 @@ internal data class CloudNativeMemoryUpdate(
     val expectedRevision: Int,
     val enabled: Boolean,
     val observerModelConfigId: String? = null,
-    val reflectorModelConfigId: String? = null
+    val reflectorModelConfigId: String? = null,
+    val sourceRecall: Boolean = false
 )

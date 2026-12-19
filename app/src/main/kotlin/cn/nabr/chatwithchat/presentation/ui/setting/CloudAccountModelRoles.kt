@@ -2,11 +2,13 @@ package cn.nabr.chatwithchat.presentation.ui.setting
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -18,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import cn.nabr.chatwithchat.data.cloud.CloudModelRef
@@ -58,18 +61,19 @@ internal fun CloudAccountModelRoles(session: MainCloudConversation, state: MainC
             }
             if ("observer" in state.nativeMemoryRoles) {
                 Text("账号云记忆：" + when (memory?.enabled) {
-                    true -> "开启"
+                    true -> if (memory.paused) "已暂停" else "开启"
                     false -> "关闭"
                     null -> "状态未确认"
                 })
                 if (memory?.enabled == true) {
+                    if (state.accountMemoryControls) Text(if (memory.sourceRecall) "允许召回相关原文" else "仅共享画像，未授权跨会话原文")
                     Text("观察：" + modelName(memory.observerModelConfigId))
                     if ("reflector" in state.nativeMemoryRoles)
                         Text("反思：" + modelName(memory.reflectorModelConfigId))
                 }
                 TextButton(enabled = !state.busy && memory != null &&
                     (memory.enabled || state.cloudModels.isNotEmpty()), onClick = { chooseMemory = true }) {
-                    Text(if (memory?.enabled == true) "关闭云记忆" else "选择模型并启用云记忆")
+                    Text(if (memory?.enabled == true) "清空并关闭云记忆" else "选择模型并启用云记忆")
                 }
             }
             if (state.cloudModels.isEmpty()) Text("没有可用云模型。可在现有平台设置里选择要同步的模型。")
@@ -106,10 +110,11 @@ internal fun CloudAccountModelRoles(session: MainCloudConversation, state: MainC
     }
 
     if (chooseMemory && memory != null) {
+        var sourceRecall by remember(epoch, memory) { mutableStateOf(false) }
         var observer by remember(epoch, memory) { mutableStateOf<CloudModelRef?>(null) }
         var reflector by remember(epoch, memory) { mutableStateOf<CloudModelRef?>(null) }
         AlertDialog(
-            title = { Text(if (memory.enabled) "关闭此账号的云记忆？" else "为此账号开启云记忆？") },
+            title = { Text(if (memory.enabled) "清空并关闭此账号的云记忆？" else "为此账号开启云记忆？") },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                     Text("当前实例：" + state.origin)
@@ -117,6 +122,13 @@ internal fun CloudAccountModelRoles(session: MainCloudConversation, state: MainC
                         Text("关闭会停止账号级回忆并清除已有的派生记忆，不删原始云聊天，不撤回已发送给模型的内容。再次开启不回填以前的聊天。")
                     } else {
                         Text("开启后，后续符合条件的云聊天会交给所选观察模型提取记忆，可选反思模型整理派生记忆。相关记忆可能交给答复模型。不会上传设备旧聊天，也不会回填之前的云聊天。")
+                        if (state.accountMemoryControls) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = sourceRecall, onCheckedChange = { sourceRecall = it })
+                                Text("允许同一答复模型版本召回其他会话的相关用户原文")
+                            }
+                            Text("不勾选时，跨会话只共享用户画像和偏好。可在聊天页暂停或清空。")
+                        }
                         CloudRoleSelection("观察模型", observer, state.cloudModels, false, { observer = it })
                         if ("reflector" in state.nativeMemoryRoles) {
                             CloudRoleSelection("反思模型（可选）", reflector, state.cloudModels, true, { reflector = it })
@@ -131,7 +143,7 @@ internal fun CloudAccountModelRoles(session: MainCloudConversation, state: MainC
                 TextButton(enabled = !state.busy && (memory.enabled || observer != null), onClick = {
                     chooseMemory = false
                     showOutcome = true
-                    session.setNativeMemory(epoch, memory, observer, reflector)
+                    session.setNativeMemory(epoch, memory, observer, reflector, sourceRecall)
                 }) { Text(if (memory.enabled) "确认关闭" else "确认启用") }
             },
             dismissButton = { TextButton(onClick = { chooseMemory = false }) { Text("取消") } }
