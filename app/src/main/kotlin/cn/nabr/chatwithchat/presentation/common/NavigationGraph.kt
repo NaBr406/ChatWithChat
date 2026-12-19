@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavGraphBuilder
@@ -25,6 +26,7 @@ import cn.nabr.chatwithchat.presentation.ui.chat.ChatScreen
 import cn.nabr.chatwithchat.presentation.ui.chat.ChatShellScreen
 import cn.nabr.chatwithchat.presentation.ui.chat.ChatViewModel
 import cn.nabr.chatwithchat.presentation.ui.chat.EmptyChatScreen
+import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
 import cn.nabr.chatwithchat.presentation.ui.chat.encodePendingTextSkillSelections
 import cn.nabr.chatwithchat.presentation.ui.debug.DeveloperDebugScreen
 import cn.nabr.chatwithchat.presentation.ui.debug.VisualAssetDebugScreen
@@ -106,15 +108,22 @@ fun NavGraphBuilder.setupNavigation(
                 navController.getBackStackEntry(Route.SETUP_ROUTE)
             }
             val setupViewModel: SetupViewModelV2 = hiltViewModel(parentEntry)
+            val context = LocalContext.current
+            val openHome: () -> Unit = {
+                navController.navigate(Route.CHAT_LIST) {
+                    popUpTo(Route.SETUP_ROUTE) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
             SetupPlatformListScreen(
                 setupViewModel = setupViewModel,
                 onAddPlatform = { navController.navigate(Route.SETUP_PLATFORM_TYPE) },
                 onComplete = { navController.navigate(Route.SETUP_COMPLETE) },
-                onBrowseWithoutProvider = {
-                    navController.navigate(Route.CHAT_LIST) {
-                        popUpTo(Route.SETUP_ROUTE) { inclusive = true }
-                        launchSingleTop = true
-                    }
+                onBrowseWithoutProvider = openHome,
+                onUseCloudAccount = {
+                    MainCloudConversationHost.forApplication(context).selectCloud()
+                    openHome()
+                    navController.navigateToChatRoom(chatRoomId = 0, enabledPlatforms = emptyList())
                 }
             )
         }

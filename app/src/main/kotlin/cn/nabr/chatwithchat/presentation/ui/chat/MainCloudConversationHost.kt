@@ -1,6 +1,7 @@
 package cn.nabr.chatwithchat.presentation.ui.chat
 
 import android.content.Context
+import cn.nabr.chatwithchat.data.cloud.MAIN_CLOUD_PROFILE_FILE
 import cn.nabr.chatwithchat.data.cloud.MainCloudProfileStore
 import cn.nabr.chatwithchat.data.cloud.MainCloudSessionStore
 import java.io.File
@@ -17,7 +18,7 @@ internal object MainCloudConversationHost {
         val folder = context.applicationContext.noBackupFilesDir
         MainCloudConversation(
             CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-            MainCloudProfileStore(File(folder, "cloud-profile-v1")),
+            MainCloudProfileStore(File(folder, MAIN_CLOUD_PROFILE_FILE)),
             MainCloudSessionStore(File(folder, "cloud-session-v1"))
         ).also {
             controller = it
