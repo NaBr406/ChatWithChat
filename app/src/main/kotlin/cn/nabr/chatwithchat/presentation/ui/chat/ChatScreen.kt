@@ -178,17 +178,22 @@ fun ChatScreen(
     val directIdle = loadingStates.all { it == ChatViewModel.LoadingState.Idle }
     val isIdle = directIdle && !cloud.generating
     val canSubmitOrEdit = isIdle && !isPersistingCompletion && (!cloud.selected || !cloud.busy)
-    val currentModelOptions = remember(availableChatModels, lastSelectedModel) {
+    val directModelOptions = remember(availableChatModels, lastSelectedModel) {
         buildModelSelectionOptions(
             models = availableChatModels,
             selectedPlatformUid = lastSelectedModel?.platformUid,
             selectedModel = lastSelectedModel?.model
         )
     }
-    val canUseChat = currentModelOptions.isNotEmpty() && chatPlatformModels.isNotEmpty()
+    val currentModelOptions = if (!cloud.selected) directModelOptions else cloud.cloudModels.map { model ->
+        ModelSelectionOption(platformUid = model.id, label = model.label, model = model.upstreamModel,
+            subtitle = "云端 · 文字聊天", selected = cloud.cloudModelId == model.id)
+    }
+    val canUseChat = directModelOptions.isNotEmpty() && chatPlatformModels.isNotEmpty()
     val currentModelLabel = currentModelOptions.firstOrNull { it.selected }?.label
-        ?: currentModelOptions.firstOrNull()?.label
-        ?: stringResource(R.string.chat_models)
+        ?: if (cloud.selected) {
+            if (cloud.byok) "选择云端模型" else "云端"
+        } else currentModelOptions.firstOrNull()?.label ?: stringResource(R.string.chat_models)
 
     LaunchedEffect(attachmentNotice) {
         attachmentNotice?.let { notice ->
@@ -208,15 +213,15 @@ fun ChatScreen(
             taskChatId = chatRoom.id,
             currentModelLabel = currentModelLabel,
             currentModelOptions = currentModelOptions,
-            currentReasoningMode = currentReasoningMode,
-            isMenuItemEnabled = chatRoom.id > 0,
+            currentReasoningMode = if (cloud.selected) ReasoningMode.AUTO else currentReasoningMode,
+            isMenuItemEnabled = !cloud.selected && chatRoom.id > 0,
             isContextCompacted = isContextCompacted,
             groupedMessages = groupedMessages,
             indexStates = indexStates,
             loadingStates = loadingStates,
             thinkingSlots = thinkingSlots,
             enabledPlatformLookup = enabledPlatformLookup,
-            canUseChat = if (cloud.selected) cloud.connected && cloud.conversation && cloud.snapshotFresh && !cloud.unresolved && !cloud.archived && !cloud.peerRunActive && !cloud.deleteUnconfirmed else canUseChat,
+            canUseChat = if (cloud.selected) cloud.connected && cloud.cloudModelReady && cloud.conversation && cloud.snapshotFresh && !cloud.unresolved && !cloud.archived && !cloud.peerRunActive && !cloud.deleteUnconfirmed else canUseChat,
             cloudMode = cloud.selected,
             cloudControls = { MainCloudConversationControls(chatViewModel, cloud, directIdle && !isPersistingCompletion) },
             cloudTranscript = { MainCloudTranscript(cloud, chatViewModel.cloudConversation) },
@@ -275,9 +280,12 @@ fun ChatScreen(
             onStopButtonClick = chatViewModel::stopGeneration,
             onSendButtonClick = chatViewModel::askQuestion,
             onModelOptionSelected = { option ->
-                chatViewModel.updateChatPlatformModelAndRemember(option.platformUid, option.model)
+                if (cloud.selected) chatViewModel.cloudConversation.chooseCloudModel(option.platformUid)
+                else chatViewModel.updateChatPlatformModelAndRemember(option.platformUid, option.model)
             },
-            onReasoningModeSelected = chatViewModel::updateChatReasoningModeAndRemember,
+            onReasoningModeSelected = { mode ->
+                if (!cloud.selected) chatViewModel.updateChatReasoningModeAndRemember(mode)
+            },
             navigationIcon = navigationIcon,
             navigationIconContentDescription = navigationDescription
         )

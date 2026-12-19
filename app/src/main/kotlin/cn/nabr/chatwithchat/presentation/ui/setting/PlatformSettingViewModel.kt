@@ -8,6 +8,7 @@ import cn.nabr.chatwithchat.data.context.ContextStrategy
 import cn.nabr.chatwithchat.data.context.ContextWindowResolution
 import cn.nabr.chatwithchat.data.context.ContextWindowResolver
 import cn.nabr.chatwithchat.data.database.entity.PlatformV2
+import cn.nabr.chatwithchat.data.database.entity.PlatformModelV2
 import cn.nabr.chatwithchat.data.datastore.ContextWindowOverrideStore
 import cn.nabr.chatwithchat.data.repository.SettingRepository
 import javax.inject.Inject
@@ -29,6 +30,12 @@ class PlatformSettingViewModel @Inject constructor(
 
     private val _platformState = MutableStateFlow<PlatformV2?>(null)
     val platformState: StateFlow<PlatformV2?> = _platformState.asStateFlow()
+    private val _cloudImportModels = MutableStateFlow<List<PlatformModelV2>>(emptyList())
+    internal val cloudImportModels = _cloudImportModels.asStateFlow()
+
+    internal fun reloadCloudImportModels() {
+        viewModelScope.launch { _cloudImportModels.value = settingRepository.fetchPlatformModels(platformUid) }
+    }
 
     /**
      * The effective model window and whether it came from a real discovery/curated table or merely a
@@ -55,6 +62,7 @@ class PlatformSettingViewModel @Inject constructor(
 
     init {
         loadPlatform()
+        reloadCloudImportModels()
     }
 
     private fun loadPlatform() {

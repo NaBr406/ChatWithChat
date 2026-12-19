@@ -1,21 +1,31 @@
 package cn.nabr.chatwithchat.presentation.ui.chat
 
 import cn.nabr.chatwithchat.data.cloud.*
+import cn.nabr.chatwithchat.data.database.entity.PlatformV2
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val defaultCloudOrigin = CloudChatOrigin.parse("https://127.0.0.1:8787")
 
 internal data class MainCloudState(
     val selected: Boolean = false,
     val connected: Boolean = false,
+    val restorePending: Boolean = false,
+    val registrationOffer: CloudRegistrationOffer? = null,
+    val devicesAvailable: Boolean = false,
+    val devices: List<CloudDeviceInfo>? = null,
+    val byok: Boolean = false,
+    val cloudModels: List<CloudModelRef> = emptyList(),
+    val cloudModelId: String? = null,
     val origin: String = defaultCloudOrigin.canonical,
     val privateTrust: Boolean = false,
     val profileInvalid: Boolean = false,
@@ -51,12 +61,19 @@ internal data class MainCloudState(
     val note: String = "",
     val runs: List<CloudChatRun> = emptyList()
 ) {
+    val cloudModelReady: Boolean get() = !byok || cloudModels.any { it.id == cloudModelId }
     val allowsContinuation: Boolean get() = memoryAvailable != false && continuationAvailable != false
     val composerContinuation: CloudMemorySelection? get() =
         memorySelection?.takeIf { selected && connected && conversation && conversationId != null &&
             selectionKnown && allowsContinuation && continuationOpen && memoryEnabled == true &&
             snapshotFresh && !busy && !unresolved && !archived && !peerRunActive && !deleteUnconfirmed }
 }
+
+internal class CloudModelUploadConsent internal constructor(
+    val plan: CloudModelUploadPlan,
+    val origin: String,
+    internal val epoch: Long
+)
 
 internal class AccountRecallConfirmation internal constructor(
     val previous: CloudAccountRecall, val operationEpoch: Long
@@ -124,6 +141,7 @@ internal fun submitScopedComposerDraft(
 internal class MainCloudConversation(
     private val scope: CoroutineScope,
     private val profileStore: MainCloudProfileStore? = null,
+    private val sessionStore: MainCloudSessionStore? = null,
     private val authenticate: suspend (String, String, CloudChatOrigin, CloudChatTlsTrust?, String?) -> CloudChatClient =
         { email, password, origin, trust, fingerprint ->
             CloudChatClient.signInAccount(email, password, origin, trust, fingerprint)
@@ -150,7 +168,37 @@ internal class MainCloudConversation(
     @Volatile private var serial=0L
     private var panel=0L
     private var accountRecallFloor: CloudAccountRecall? = null
-    fun selectCloud(){ if(!state.value.busy) data.update{it.copy(selected=true)} }
+
+    fun selectCloud() {
+        data.update { it.copy(selected = true) }
+        if (state.value.busy) return
+        if (api == null && state.value.restorePending) restoreSavedSession()
+    }
+
+    /** Initial startup and deliberate retry use the same server-authoritative verification. */
+    fun restoreSavedSession() {
+        val storage = sessionStore ?: return
+        if (state.value.busy || api != null || profileInvalid) return
+        val selectedProfile = profile
+        action {
+            when (val saved = withContext(Dispatchers.IO) { storage.read(selectedProfile) }) {
+                MainCloudSessionRead.Missing -> data.update { it.copy(restorePending = false) }
+                MainCloudSessionRead.Invalid -> {
+                    storage.clear()
+                    data.update { it.copy(restorePending = false, note = "已保存的登录已失效，请重新登录。") }
+                }
+                MainCloudSessionRead.Unavailable -> data.update {
+                    it.copy(selected = true, restorePending = true, note = "暂时无法读取此设备登录，请重试。")
+                }
+                is MainCloudSessionRead.Valid -> {
+                    if (!current() || profile !== selectedProfile) return@action
+                    data.update { it.copy(selected = true, restorePending = true) }
+                    val client = CloudChatClient.resumeAccount(selectedProfile, saved.value)
+                    installAccount(client, selectedProfile)
+                }
+            }
+        }
+    }
     fun selectDirect(){ if(!state.value.busy){dismissContinuation();data.update{it.copy(selected=false)}} }
     fun explain(note:String){data.update{it.copy(note=note)}}
     /** Apply an explicit origin and trust without making any network request. */
@@ -167,6 +215,10 @@ internal class MainCloudConversation(
         }
         if (!profileInvalid && origin == profile.origin && trust?.fingerprint == profile.trust?.fingerprint &&
             (restoredProfile || profileStore == null)) return true
+        if (sessionStore != null && (state.value.busy || !sessionStore.clear())) {
+            explain("无法安全清理旧连接，请稍后再试。")
+            return false
+        }
         val nextProfile = MainCloudProfile(origin, trust)
         try {
             profileStore?.write(nextProfile)
@@ -193,21 +245,143 @@ internal class MainCloudConversation(
             data.update { it.copy(profileInvalid = true, note = "已保存的证书无效或过期，请重新设置连接。") }
             return
         }
+        if (sessionStore != null && !sessionStore.clear()) {
+            explain("无法安全清理已有的设备登录，未更换账号。")
+            return
+        }
+        data.update { it.copy(restorePending = false) }
         val selectedProfile = profile
         action {
             val client = authenticate(email.trim(), password, selectedProfile.origin,
                 selectedProfile.trust, selectedProfile.trust?.fingerprint)
-            if (current() && profile === selectedProfile) {
-                api = client
-                data.update { it.copy(connected = true, memoryAvailable = client.memoryAvailable, deleteAvailable = client.deleteAvailable,
-                    continuationAvailable = client.continuationAvailable, accountRecallAvailable = client.accountRecallAvailable,
-                    runInputMaxUtf8Bytes = client.runInputMaxUtf8Bytes,
-                    note = "已登录当前 HTTPS 云端。") }
-                if (client.accountRecallAvailable) {
-                    val preference = client.getAccountRecall()
-                    if (current() && api === client) publishAccountRecall(preference)
-                }
-            } else client.clearSession()
+            installAccount(client, selectedProfile)
+        }
+    }
+
+    fun discoverAccountOptions() {
+        if (state.value.busy || api != null || profileInvalid) return
+        val selectedProfile = profile
+        action {
+            val choice = CloudChatClient.readRegistrationOffer(selectedProfile)
+            if (current() && profile === selectedProfile) data.update { it.copy(registrationOffer = choice) }
+        }
+    }
+
+    fun register(name: String, email: String, password: String, invite: String?) {
+        val offer = state.value.registrationOffer ?: return
+        if (!state.value.selected || state.value.busy || api != null || profileInvalid ||
+            sessionStore?.clear() == false) return
+        val selectedProfile = profile
+        action {
+            val client = CloudChatClient.registerAccount(selectedProfile, name, email, password, invite, offer)
+            installAccount(client, selectedProfile)
+        }
+    }
+
+    private suspend fun Operation.installAccount(client: CloudChatClient, selectedProfile: MainCloudProfile) {
+        if (!current() || profile !== selectedProfile) {
+            client.clearSession()
+            return
+        }
+        api = client
+        var note = "已登录。"
+        if (client.supportsDeviceSessions && sessionStore != null) {
+            val saved = client.resumableSession()
+            val retained = saved != null && withContext(Dispatchers.IO) {
+                if (!current()) false else runCatching { sessionStore.write(selectedProfile, saved) }.isSuccess
+            }
+            if (!retained) note = "已登录，本次会话无法在重启后保留。"
+        }
+        if (!current() || api !== client) return
+        data.update { it.copy(connected = true, restorePending = false, registrationOffer = null,
+            devicesAvailable = client.devicesAvailable, byok = client.supportsByok,
+            memoryAvailable = client.memoryAvailable, deleteAvailable = client.deleteAvailable,
+            continuationAvailable = client.continuationAvailable, accountRecallAvailable = client.accountRecallAvailable,
+            runInputMaxUtf8Bytes = client.runInputMaxUtf8Bytes, note = note) }
+        if (client.supportsDeviceSessions) {
+            val threads = client.listThreads()
+            if (current() && api === client) data.update { it.copy(threadsLoaded = true, threads = threads) }
+        }
+        if (client.supportsByok) refreshCloudModelState(client) { current() }
+        if (client.accountRecallAvailable) {
+            val preference = client.getAccountRecall()
+            if (current() && api === client) publishAccountRecall(preference)
+        }
+    }
+
+    fun refreshDevices() {
+        val client = api?.takeIf { it.devicesAvailable } ?: return
+        if (state.value.busy) return
+        action {
+            val devices = client.listDevices()
+            if (current() && api === client) data.update { it.copy(devices = devices) }
+        }
+    }
+
+    fun revokeDevice(device: CloudDeviceInfo) {
+        val client = api?.takeIf { it.devicesAvailable } ?: return
+        if (state.value.busy || device.current || state.value.devices?.contains(device) != true) return
+        action {
+            client.revokeDevice(device)
+            if (!current() || api !== client) return@action
+            data.update { it.copy(devices = null) }
+            val devices = client.listDevices()
+            if (current() && api === client) {
+                data.update { it.copy(devices = devices) }
+                explain("已退出选定设备。")
+            }
+        }
+    }
+
+    private suspend fun refreshCloudModelState(client: CloudChatClient, current: () -> Boolean) {
+        val models = client.listModels()
+        if (current() && api === client) data.update { state ->
+            state.copy(cloudModels = models, cloudModelId = state.cloudModelId?.takeIf { id -> models.any { it.id == id } })
+        }
+    }
+
+    fun refreshCloudModels() {
+        val client = api?.takeIf { it.supportsByok } ?: return
+        if (!state.value.busy) action { refreshCloudModelState(client) { current() } }
+    }
+
+    fun chooseCloudModel(id: String) {
+        val state = state.value
+        if (!state.byok || state.busy || state.cloudModels.none { it.id == id }) return
+        data.update { it.copy(cloudModelId = id) }
+    }
+
+    fun prepareModelUpload(platform: PlatformV2, model: String): CloudModelUploadConsent? {
+        val v = state.value
+        if (!v.connected || !v.byok || v.busy) return null
+        val plan = prepareCloudModel(platform, model) ?: return null
+        return CloudModelUploadConsent(plan, profile.origin.canonical, serial)
+    }
+
+    fun uploadModel(consent: CloudModelUploadConsent, currentPlatform: PlatformV2) {
+        val client = api?.takeIf { it.supportsByok } ?: return
+        val plan = prepareCloudModel(currentPlatform, consent.plan.upstreamModel)
+        val key = currentPlatform.token
+        if (state.value.busy || consent.epoch != serial || consent.origin != profile.origin.canonical ||
+            consent.plan != plan || key == null) {
+            explain("连接或模型设置已更改，请重新确认。未上传。")
+            return
+        }
+        action {
+            // A remotely accepted but unconfirmed POST must not create a duplicate on retry.
+            val currentModels = client.listModels()
+            if (!current() || api !== client) return@action
+            if (currentModels.any { it.baseUrl == consent.plan.baseUrl && it.upstreamModel == consent.plan.upstreamModel &&
+                    it.label == consent.plan.label }) {
+                explain("同名云模型已经存在。没有重复上传密钥。")
+                refreshCloudModelState(client) { current() }
+                return@action
+            }
+            val created = client.addModel(consent.plan, key)
+            if (!current() || api !== client) return@action
+            refreshCloudModelState(client) { current() }
+            if (current()) explain(if (state.value.cloudModels.any { it.id == created.id })
+                "模型已同步，现在可以在云聊天里选择。" else "云端已接受配置，列表尚未核对，请刷新。")
         }
     }
 
@@ -271,9 +445,30 @@ internal class MainCloudConversation(
         data.value = disconnectedState(state.value.selected)
     }
     fun close(){api?.clearSession();clear()}
-    fun disconnect(){
-        val previous=api;clear()
-        if(previous!=null)action{try{previous.signOut();if(current())explain("已退出云端。")}finally{previous.clearSession()}}
+    fun disconnect() {
+        if (state.value.busy) return
+        val previous = api
+        val cached = if (previous == null && state.value.restorePending) sessionStore?.read(profile) else null
+        val oldProfile = profile
+        clear()
+        val removed = sessionStore?.clear() != false
+        if (!removed) explain("无法清理设备登录，请重试退出。")
+        if (previous == null && cached !is MainCloudSessionRead.Valid) return
+        action {
+            var client = previous
+            try {
+                if (client == null && cached is MainCloudSessionRead.Valid)
+                    client = CloudChatClient.resumeAccount(oldProfile, cached.value)
+                client?.signOut()
+                if (current()) explain(if (removed) "已退出云端。" else "服务端已退出；未能清理本机存储。")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (current()) explain(if (removed) "已退出此设备；未确认服务端撤销。" else "未能确认退出，请重试。")
+            } finally {
+                client?.clearSession()
+            }
+        }
     }
     private fun deactivate(){
         dismissContinuation();remote=null
@@ -377,14 +572,15 @@ internal class MainCloudConversation(
     }
     fun draftFitsCurrentWire(text: String): Boolean {
         val revision = remote?.revision ?: Int.MAX_VALUE
-        val draft = CloudChatDraft("00000000-0000-0000-0000-000000000000", revision, text.trim())
+        val draft = CloudChatDraft("00000000-0000-0000-0000-000000000000", revision, text.trim(), state.value.cloudModelId)
         return encodeCloudRunDraft(draft, api?.runInputMaxUtf8Bytes) != null
     }
 
     fun send(text:String):Boolean{
         val client=api?:return false;val t=remote?:return false
-        if(!mutableTarget()||!supportsMainCloudDraft(text,false,false,client.runInputMaxUtf8Bytes))return false
-        val body=CloudChatDraft(UUID.randomUUID().toString(),t.revision,text.trim())
+        if(!mutableTarget()||!supportsMainCloudDraft(text,false,false,client.runInputMaxUtf8Bytes)||
+            !state.value.cloudModelReady)return false
+        val body=CloudChatDraft(UUID.randomUUID().toString(),t.revision,text.trim(),state.value.cloudModelId)
         if (encodeCloudRunDraft(body,client.runInputMaxUtf8Bytes)==null) return false
         dismissContinuation()
         draft=body
@@ -400,7 +596,8 @@ internal class MainCloudConversation(
             if(snap.thread.archived)throw IOException("Archived cloud conversation")
             val existing=snap.runs.singleOrNull{it.clientTurnId==body.clientTurnId}
             if(existing!=null){
-                if(existing.input!=body.input||(accepted!=null&&accepted!=existing.id))throw IOException("Mismatched receipt")
+                if(existing.input!=body.input||(accepted!=null&&accepted!=existing.id)||
+                    (body.modelConfigId!=null&&existing.modelConfigId!=body.modelConfigId))throw IOException("Mismatched receipt")
                 accepted=existing.id
                 activate(snap.thread,snap.runs)
                 follow(client,existing,body)
@@ -545,8 +742,14 @@ internal class MainCloudConversation(
                 if(job.current()){
                     val failure=err as? CloudChatHttpException
                     val status=failure?.status
-                    if(status==401||failure?.code=="account_changed"){api?.clearSession();clear();explain("云端会话已失效，请重新登录。")}
-                    else{
+                    if (status == 401 || failure?.code == "account_changed" || err is CloudSessionRejected) {
+                        api?.clearSession()
+                        clear()
+                        val removed = sessionStore?.clear() != false
+                        explain(if (removed) "云端会话已失效，请重新登录。" else "无法清理旧设备登录，请重试退出。")
+                    } else if (state.value.restorePending) {
+                        explain("暂时无法连接云端；已保留此设备的登录，可重试。")
+                    } else {
                         data.update{it.copy(accountRecall=null)}
                         if(status==404&&failure.code=="not_found"&&missing!=null){
                             if(remote?.id==missing){draft=null;accepted=null;deactivate()}
