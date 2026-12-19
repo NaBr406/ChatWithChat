@@ -83,6 +83,7 @@ fun EmptyChatScreen(
     val composerDensity = LocalDensity.current
     var composerHeight by remember { mutableStateOf(68.dp) }
     val context = LocalContext.current
+    val cloud = remember(context.applicationContext) { MainCloudConversationHost.forApplication(context) }
     val selectedAttachments by homeViewModel.emptyChatAttachments.collectAsStateWithLifecycle()
     val pendingTextSkills by homeViewModel.emptyChatTextSkills.collectAsStateWithLifecycle()
     val canChat = homeModelsState.canStartChat() && currentModelOptions.isNotEmpty()
@@ -130,7 +131,7 @@ fun EmptyChatScreen(
                     },
                     actions = {
                         onOpenPrivateCloud?.let { open ->
-                            TextButton(onClick = open) { Text("私有云端") }
+                            TextButton(onClick = { cloud.selectCloud(); open() }) { Text("云聊天") }
                         }
                     },
                     navigationIcon = {

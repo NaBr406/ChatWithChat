@@ -41,6 +41,20 @@ class MainLaunchDecisionTest {
     }
 
     @Test
+    fun resolveLaunchDestination_savedCloudProfileWithoutDirectProvider_startsInHome() {
+        assertEquals(MainLaunchDestination.Home, resolveLaunchDestination(
+            hasConfiguredLegacyPlatform = false, hasV2Platforms = false, hasCloudProfile = true
+        ))
+    }
+
+    @Test
+    fun resolveLaunchDestination_savedCloudProfileDoesNotSkipExistingLocalMigration() {
+        assertEquals(MainLaunchDestination.Migrate, resolveLaunchDestination(
+            hasConfiguredLegacyPlatform = true, hasV2Platforms = false, hasCloudProfile = true
+        ))
+    }
+
+    @Test
     fun launchState_beforeRepositoryDecision_isLoading() {
         assertEquals(MainLaunchState.Loading, initialMainLaunchState())
     }

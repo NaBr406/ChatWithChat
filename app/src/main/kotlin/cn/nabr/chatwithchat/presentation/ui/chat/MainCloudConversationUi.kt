@@ -15,6 +15,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +26,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import cn.nabr.chatwithchat.data.cloud.CloudChatTlsTrust
+import cn.nabr.chatwithchat.data.cloud.CloudDeviceInfo
+import cn.nabr.chatwithchat.data.cloud.CloudRegistrationOffer
 import cn.nabr.chatwithchat.data.cloud.CloudChatSourceRef
 import cn.nabr.chatwithchat.data.cloud.validSourceQuestion
 import java.io.ByteArrayOutputStream
@@ -39,6 +42,9 @@ import kotlinx.coroutines.withContext
 internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudState, directIdle: Boolean) {
     val session = vm.cloudConversation
     var settings by remember { mutableStateOf(false) }
+    LaunchedEffect(state.selected) {
+        if (state.selected && !state.connected && !state.restorePending) settings = true
+    }
     var clearConfirmation by remember(state.selected, state.connected, state.profileRevision, state.accountRecall) {
         mutableStateOf<AccountRecallConfirmation?>(null)
     }
@@ -49,14 +55,14 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
         Row {
             TextButton(enabled = directIdle && !state.busy, onClick = {
                 if (state.selected) session.selectDirect() else vm.selectCloudMode()
-            }) { Text(if (state.selected) "改用直连（不使用旧 AI 记忆）" else "改用私有云端") }
+            }) { Text(if (state.selected) "本机直连" else "云聊天") }
             if (state.selected) TextButton(enabled = !state.busy, onClick = { settings = true }) {
-                Text("云端连接")
+                Text("云账号")
             }
         }
         if (state.selected) {
             Text(if (state.profileInvalid) "云端连接设置无效，请先修复。" else
-                "当前云端：${state.origin} · 仅纯文字 · 不发送本机历史、附件、技能或工具。",
+                "云聊天 · 仅文字，不发送本机历史、附件或工具。",
                 style = MaterialTheme.typography.bodySmall)
             when {
                 !state.connected -> Text("尚未登录私有云端，未改走直连。")
@@ -70,8 +76,18 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
                     TextButton(onClick = session::stop) { Text("停止已知的云端回合") }
                 }
             }
+            if (state.connected && state.byok && !state.cloudModelReady) {
+                Text(if (state.cloudModels.isEmpty()) "还没有云端模型。到现有平台设置选择要同步的模型。"
+                    else "从顶部模型菜单选择一个云端模型。")
+                TextButton(enabled = !state.busy, onClick = session::refreshCloudModels) { Text("刷新模型") }
+            }
             if (state.connected && state.memoryAvailable == false) {
-                Text("该云端未开放 AI 记忆。文字聊天可用，不会切回旧手机记忆。")
+                if (state.nativeMemoryRoles.isEmpty()) Text("该云端未开放 AI 记忆。文字聊天可用，不会切回旧手机记忆。")
+                else Text(when (state.nativeMemory?.enabled) {
+                    true -> "账号云记忆已开启，可在模型管理里调整。"
+                    false -> "账号云记忆已关闭，可在模型管理里启用。"
+                    null -> "账号云记忆状态未确认，可在模型管理里刷新。"
+                })
             }
             if (state.connected && state.accountRecallAvailable) {
                 val confirmed = state.accountRecall
@@ -108,7 +124,7 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
             state.composerContinuation?.let { grant ->
                 state.conversationId?.let { target ->
                     TextButton(
-                        enabled = directIdle && validSourceQuestion(vm.question.text.toString()),
+                        enabled = directIdle && validSourceQuestion(vm.cloudQuestion.text.toString()),
                         onClick = { vm.askScopedContinuationFromComposer(target, grant) }
                     ) { Text("本轮用已授权续聊") }
                 }
@@ -158,6 +174,17 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
     var email by remember(state.profileRevision) { mutableStateOf("") }
     var password by remember(state.profileRevision) { mutableStateOf("") }
     var editing by remember { mutableStateOf(false) }
+    var registering by remember(state.profileRevision, state.connected) { mutableStateOf(false) }
+    var name by remember(state.profileRevision, state.connected) { mutableStateOf("") }
+    var invite by remember(state.profileRevision, state.connected) { mutableStateOf("") }
+    var deviceToRevoke by remember(state.profileRevision, state.connected) { mutableStateOf<CloudDeviceInfo?>(null) }
+    var registrationChecked by remember(state.profileRevision) { mutableStateOf(false) }
+    LaunchedEffect(state.profileRevision, state.connected, editing, state.busy, state.restorePending) {
+        if (!registrationChecked && !state.connected && !editing && !state.restorePending && !state.busy) {
+            registrationChecked = true
+            session.discoverAccountOptions()
+        }
+    }
     var originInput by remember(state.profileRevision) { mutableStateOf(state.origin) }
     var privateTrust by remember { mutableStateOf<Boolean?>(null) }
     var fingerprint by remember { mutableStateOf("") }
@@ -204,7 +231,7 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
     }
     AlertDialog(
         onDismissRequest = close,
-        title = { Text("私有云端连接") },
+        title = { Text("云账号") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
                 if (state.profileInvalid) {
@@ -212,7 +239,7 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
                 } else {
                     Text("当前地址：${state.origin}")
                     Text(if (state.privateTrust) "使用已核验的叶证书" else "使用系统证书信任")
-                    if (state.restoredProfile) Text("本机只记住地址和证书设置，不记住账号或密码，也不会自动连接。")
+                    if (state.restoredProfile) Text("此设备会记住服务器设置。支持设备登录的服务器可保留会话，不保存密码。")
                 }
                 Text("只连接明确应用的 HTTPS 主机和端口；不回退至 HTTP、直连或跳过校验。")
                 if (editing) {
@@ -244,11 +271,41 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
                         formNote = ""
                         editing = true
                     }) { Text("更改地址或信任") }
-                    if (state.connected) Text("已登录当前地址。退出不删除服务器数据。")
-                    else if (!state.profileInvalid) {
-                        OutlinedTextField(email, { email = it.take(254) }, label = { Text("当前云端账号") }, singleLine = true)
-                        OutlinedTextField(password, { password = it.take(128) }, label = { Text("当前云端密码") },
+                    if (state.connected) {
+                        Text("已登录当前地址。退出不删除服务器数据。")
+                        if (state.devicesAvailable) {
+                            TextButton(enabled = !state.busy, onClick = session::refreshDevices) { Text("查看登录设备") }
+                            state.devices?.forEach { device ->
+                                if (device.current) Text("此设备")
+                                else Row {
+                                    Text("设备 · 登录于 " + device.createdAt.substringBefore('T'))
+                                    TextButton(enabled = !state.busy, onClick = { deviceToRevoke = device }) {
+                                        Text("退出此设备")
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!state.profileInvalid) {
+                        if (state.restorePending) {
+                            Text("上次登录还在此设备。网络恢复后可以重连，或改用其他账号。")
+                            TextButton(enabled = !state.busy, onClick = session::restoreSavedSession) { Text("重连") }
+                            TextButton(enabled = !state.busy, onClick = session::disconnect) { Text("退出已保存的账号") }
+                        }
+                        if (state.registrationOffer != null) {
+                            TextButton(enabled = !state.busy, onClick = {
+                                registering = !registering
+                                password = ""
+                                invite = ""
+                            }) { Text(if (registering) "已有账号，去登录" else "创建账号") }
+                        }
+                        if (registering) OutlinedTextField(name, { name = it.take(100) },
+                            label = { Text("名字") }, singleLine = true)
+                        OutlinedTextField(email, { email = it.take(254) }, label = { Text("邮箱") }, singleLine = true)
+                        OutlinedTextField(password, { password = it.take(128) }, label = { Text("密码") },
                             visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                        if (registering && state.registrationOffer == CloudRegistrationOffer.Invite)
+                            OutlinedTextField(invite, { invite = it.take(128) }, label = { Text("邀请码") },
+                                visualTransformation = PasswordVisualTransformation(), singleLine = true)
                     }
                 }
             }
@@ -266,18 +323,37 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
                         editing = false
                     } else formNote = session.state.value.note
                 }) { Text("应用连接设置") }
-            } else TextButton(enabled = !state.busy && !state.profileInvalid && (state.connected || email.isNotBlank() && password.isNotBlank()),
+            } else TextButton(enabled = !state.busy && !state.profileInvalid && (
+                state.connected || email.isNotBlank() && password.isNotBlank() && (!registering ||
+                    state.registrationOffer != null && name.isNotBlank() && password.length >= 12 &&
+                    (state.registrationOffer != CloudRegistrationOffer.Invite || invite.length >= 32))),
                 onClick = {
-                    if (state.connected) session.disconnect() else session.connect(email, password)
+                    when {
+                        state.connected -> session.disconnect()
+                        registering -> session.register(name, email, password,
+                            invite.takeIf { state.registrationOffer == CloudRegistrationOffer.Invite })
+                        else -> session.connect(email, password)
+                    }
                     email = ""
                     password = ""
+                    invite = ""
                     close()
-                }) { Text(if (state.connected) "退出当前云账号" else "登录当前地址") }
+                }) { Text(if (state.connected) "退出" else if (registering) "创建账号并登录" else "登录") }
         },
         dismissButton = { TextButton(onClick = {
             if (editing) { clearCertificate(); editing = false } else close()
         }) { Text(if (editing) "取消更改" else "关闭") } }
     )
+    deviceToRevoke?.let { device ->
+        AlertDialog(onDismissRequest = { deviceToRevoke = null },
+            title = { Text("让此设备退出？") },
+            text = { Text("此设备需要重新登录。不影响当前手机的登录或聊天历史。") },
+            confirmButton = { TextButton(onClick = {
+                deviceToRevoke = null
+                session.revokeDevice(device)
+            }) { Text("退出设备") } },
+            dismissButton = { TextButton(onClick = { deviceToRevoke = null }) { Text("取消") } })
+    }
 }
 
 @Composable

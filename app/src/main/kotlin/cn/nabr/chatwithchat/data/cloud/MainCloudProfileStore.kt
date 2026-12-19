@@ -9,6 +9,8 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.util.Base64
 
+internal const val MAIN_CLOUD_PROFILE_FILE = "cloud-profile-v1"
+
 internal data class MainCloudProfile(val origin: CloudChatOrigin, val trust: CloudChatTlsTrust? = null)
 
 internal sealed interface MainCloudProfileRead {

@@ -46,7 +46,8 @@ fun SetupPlatformListScreen(
     setupViewModel: SetupViewModelV2 = hiltViewModel(),
     onAddPlatform: () -> Unit,
     onComplete: () -> Unit,
-    onBrowseWithoutProvider: (() -> Unit)? = null
+    onBrowseWithoutProvider: (() -> Unit)? = null,
+    onUseCloudAccount: (() -> Unit)? = null
 ) {
     val platforms by setupViewModel.platforms.collectAsStateWithLifecycle()
 
@@ -77,6 +78,12 @@ fun SetupPlatformListScreen(
                 )
             }
 
+            if (platforms.isEmpty() && onUseCloudAccount != null) {
+                TextButton(
+                    onClick = onUseCloudAccount,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) { Text(stringResource(R.string.setup_use_cloud_account)) }
+            }
             if (platforms.isEmpty() && onBrowseWithoutProvider != null) {
                 TextButton(
                     onClick = onBrowseWithoutProvider,

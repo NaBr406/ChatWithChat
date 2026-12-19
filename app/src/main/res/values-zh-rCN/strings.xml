@@ -902,5 +902,6 @@ Referer: https://example.com</string>
     <string name="chat_generation_active_count">正在处理 %1$d 个会话，点按返回应用</string>
     <string name="chat_generation_stop">停止生成</string>
     <string name="chat_generation_background_unavailable">无法启用后台运行保护，请保持应用在前台直到回答完成。</string>
+    <string name="setup_use_cloud_account">使用云账号</string>
     <string name="setup_browse_without_direct_provider">不配置直连，打开聊天</string>
 </resources>

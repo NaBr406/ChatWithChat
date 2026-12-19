@@ -9,6 +9,7 @@ internal class CloudChatOrigin private constructor(private val url: HttpUrl) {
     val canonical: String = url.toString().removeSuffix("/")
     val authority: String = canonical.removePrefix("https://")
     val host: String = url.host
+    internal val cookieUrl: HttpUrl get() = url
 
     internal fun matches(candidate: HttpUrl): Boolean =
         candidate.scheme == "https" && candidate.host == host && candidate.port == url.port &&

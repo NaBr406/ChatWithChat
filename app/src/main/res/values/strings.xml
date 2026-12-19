@@ -952,5 +952,6 @@ Referer: https://example.com</string>
     <string name="task_schedule_examples">例如 daily 08:00、weekly MONDAY 08:00、interval 60 或 once 2027-05-01T09:00</string>
     <string name="task_delete">删除任务“%1$s”？</string>
     <string name="task_chat_deleted">所属会话已删除，任务已暂停</string>
+    <string name="setup_use_cloud_account">Use a cloud account</string>
     <string name="setup_browse_without_direct_provider">Open chats without configuring a direct provider</string>
 </resources>

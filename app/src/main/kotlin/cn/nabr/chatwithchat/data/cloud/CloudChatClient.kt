@@ -76,11 +76,13 @@ internal data class CloudChatRun(
     val lastSeq: Int,
     val memoryState: String? = null,
     // Deliberately live SSE-only until the server defines a persisted success receipt.
-    @kotlinx.serialization.Transient val accountMemoryUsed: Boolean? = null
+    @kotlinx.serialization.Transient val accountMemoryUsed: Boolean? = null,
+    val modelConfigId: String? = null
 )
 
 @Serializable
-internal data class CloudChatDraft(val clientTurnId: String, val expectedRevision: Int, val input: String)
+internal data class CloudChatDraft(val clientTurnId: String, val expectedRevision: Int, val input: String,
+    val modelConfigId: String? = null)
 
 @Serializable
 internal data class CloudChatSnapshot(val thread: CloudChatThread, val runs: List<CloudChatRun>)
@@ -141,9 +143,28 @@ private data class ThreadList(val threads: List<CloudChatThread>, val accountSco
 private data class AuthMode(
     val mode: String,
     val memoryAvailable: Boolean? = null, val deleteAvailable: Boolean? = null,
-    val continuationAvailable: Boolean? = null, val accountRecallAvailable: Boolean? = null, val accountMemoryControls: Boolean? = null,
-    val runInputMaxUtf8Bytes: JsonElement? = null
+    val continuationAvailable: Boolean? = null, val accountRecallAvailable: Boolean? = null,
+    val accountMemoryControls: Boolean? = null,
+    val runInputMaxUtf8Bytes: JsonElement? = null,
+    val accountAuth: String? = null,
+    val registration: String? = null,
+    val devicesAvailable: Boolean = false,
+    val accountByok: String? = null,
+    val accountByokProtocols: List<String>? = null,
+    val accountByokRoles: List<String>? = null,
+    val accountNativeMemory: String? = null,
+    val accountNativeRoles: List<String>? = null
 )
+
+internal enum class CloudRegistrationOffer { Open, Invite }
+
+
+@Serializable
+private data class CloudCurrentAccount(val accountScope: String)
+
+private const val DEVICE_AUTH_V1 = "better-auth-device-v1"
+
+internal class CloudSessionRejected : IOException("Cloud session is no longer valid for this account")
 
 @Serializable
 internal data class CloudAccountRecall(val enabled: Boolean, val revision: Int)
@@ -155,11 +176,14 @@ private data class AccountRecallUpdate(val enabled: Boolean, val expectedRevisio
 private class AccountLogin(val email: String, val password: String)
 
 @Serializable
+private class AccountSignup(val name: String, val email: String, val password: String, val inviteCode: String? = null)
+
+
+@Serializable
 private data class AuthReply(val ok: Boolean)
 
 private const val PRIVATE_ACCOUNT_ORIGIN = "https://127.0.0.1:8787"
 private val fixtureEmail = Regex("[a-z0-9][a-z0-9._-]{0,62}@example\\.invalid")
-private val accountScopeFormat = Regex("account:[A-Za-z0-9_-]{1,128}")
 
 @Serializable
 private data class ThreadReply(val thread: CloudChatThread)
@@ -229,19 +253,33 @@ internal fun checkedCloudStart(draft: CloudChatDraft, result: CloudChatStart): C
 internal class CloudChatSessionJar(private val origin: CloudChatOrigin) : CookieJar {
     private var session: Cookie? = null
     private var closed = false
+    private var deviceCookies = false
+
+    @Synchronized
+    fun selectDeviceCookies() { deviceCookies = true }
+
+    @Synchronized
+    fun seedDeviceCookie(cookie: Cookie) {
+        require(!closed && deviceCookies && cookie.persistent && cookie.name == CLOUD_SESSION_COOKIE_NAME &&
+            cookie.expiresAt > System.currentTimeMillis() && isCloudSessionCookie(cookie, origin))
+        require(session == null)
+        session = cookie
+    }
+
+    @Synchronized
+    fun persistentDeviceCookie(): Cookie? =
+        session?.takeIf { !closed && deviceCookies && it.name == CLOUD_SESSION_COOKIE_NAME &&
+            it.persistent && it.expiresAt > System.currentTimeMillis() }
 
     @Synchronized
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (closed || !isAccountOrigin(url)) return
-        if (url.encodedPath != "/api/auth/sign-in/email" && url.encodedPath != "/api/auth/sign-out") return
+        val originPath = url.encodedPath
+        if (originPath != "/api/auth/sign-in/email" && originPath != "/api/auth/sign-out" &&
+            !(deviceCookies && originPath in setOf("/v1/me", "/api/auth/sign-up/email"))
+        ) return
         val current = cookies.singleOrNull {
-            (it.name == "__Secure-cwc_auth_lab.session_token" ||
-                it.name == "__Secure-cwc_private_owner.session_token") &&
-                it.hostOnly &&
-                it.domain == origin.host &&
-                it.path == "/" &&
-                it.httpOnly &&
-                it.secure
+            isCloudSessionCookie(it, origin) && (it.name == CLOUD_SESSION_COOKIE_NAME) == deviceCookies
         }
         if (current != null && (session == null || session?.name == current.name))
             session = current.takeIf { it.expiresAt > System.currentTimeMillis() }
@@ -287,6 +325,51 @@ internal class CloudChatClient private constructor(
         connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
     }.build()
     @Volatile private var accountScope: String? = null
+    var supportsDeviceSessions: Boolean = false
+        private set
+    var devicesAvailable: Boolean = false
+        private set
+    var supportsByok: Boolean = false
+        private set
+    var byokProtocols: Set<String> = emptySet()
+        private set
+    var answerRoleAvailable: Boolean = false
+        private set
+    var nativeMemoryRoles: Set<String> = emptySet()
+        private set
+
+    fun resumableSession(): MainCloudSavedSession? {
+        val scope = accountScope ?: return null
+        val cookie = session.persistentDeviceCookie() ?: return null
+        return MainCloudSavedSession(scope, cookie)
+    }
+
+    private suspend fun verifyAccount(): String {
+        val scope = json<CloudCurrentAccount>("/v1/me", expectedStatus = 200).accountScope
+        if (!scope.matches(cloudAccountScopePattern))
+            throw IOException("Invalid cloud account confirmation")
+        return scope
+    }
+
+    private fun takeCapabilities(mode: AuthMode) {
+        runInputMaxUtf8Bytes = negotiatedRunInputLimit(mode.runInputMaxUtf8Bytes)
+        accountRecallAvailable = mode.accountRecallAvailable == true
+        accountMemoryControls = accountRecallAvailable && mode.accountMemoryControls == true
+        supportsDeviceSessions = mode.accountAuth == DEVICE_AUTH_V1
+        memoryAvailable = mode.memoryAvailable ?: false.takeIf { supportsDeviceSessions }
+        deleteAvailable = mode.deleteAvailable
+        continuationAvailable = mode.continuationAvailable ?: false.takeIf { supportsDeviceSessions }
+        devicesAvailable = supportsDeviceSessions && mode.devicesAvailable
+        supportsByok = supportsDeviceSessions && mode.accountByok == "openai-compatible-v1"
+        byokProtocols = if (supportsByok) mode.accountByokProtocols?.filter { it in cloudByokProtocols }?.toSet()
+            ?: setOf("openai") else emptySet()
+        answerRoleAvailable = supportsByok && mode.accountByokRoles.orEmpty().contains("answer")
+        nativeMemoryRoles = if (supportsByok && mode.accountNativeMemory == "byok-mastra-v1" &&
+            mode.accountNativeRoles.orEmpty().contains("observer")) {
+            mode.accountNativeRoles.orEmpty().filter { it in setOf("observer", "reflector") }.toSet()
+        } else emptySet()
+        if (supportsDeviceSessions) session.selectDeviceCookies()
+    }
     var deleteAvailable: Boolean? = null
         private set
     var memoryAvailable: Boolean? = null
@@ -337,6 +420,95 @@ internal class CloudChatClient private constructor(
         } finally {
             clearSession()
         }
+    }
+
+    suspend fun listDevices(): List<CloudDeviceInfo> {
+        require(devicesAvailable)
+        return json<CloudDevices>("/v1/devices", expectedStatus = 200).devices.also { devices ->
+            if (devices.size > 100 || devices.distinctBy { it.id }.size != devices.size ||
+                devices.count { it.current } != 1 || !devices.all(CloudDeviceInfo::valid))
+                throw IOException("Invalid device list")
+        }
+    }
+
+    suspend fun revokeDevice(device: CloudDeviceInfo) {
+        require(devicesAvailable && device.valid() && !device.current)
+        val result = json<CloudDeviceRevoked>("/v1/devices/" + device.id + "/revoke", "{}", 200)
+        if (!result.revoked) throw IOException("Device revocation not confirmed")
+    }
+
+    suspend fun getAnswerRole(): CloudAnswerRole {
+        require(answerRoleAvailable)
+        return json<CloudAnswerRole>("/v1/model-roles/answer", expectedStatus = 200).also {
+            if (it.revision < 0 || it.modelConfigId?.matches(idFormat) == false)
+                throw IOException("Invalid cloud answer role")
+        }
+    }
+
+    suspend fun changeAnswerRole(previous: CloudAnswerRole, modelId: String?): CloudAnswerRole {
+        require(answerRoleAvailable && previous.revision in 0 until Int.MAX_VALUE &&
+            modelId?.matches(idFormat) != false && modelId != previous.modelConfigId)
+        return json<CloudAnswerRole>("/v1/model-roles/answer",
+            cloudJson.encodeToString(CloudAnswerRoleUpdate(previous.revision, modelId)), 200).also {
+            if (it.revision != previous.revision + 1 || it.modelConfigId != modelId)
+                throw IOException("Cloud answer role not confirmed")
+        }
+    }
+
+    suspend fun getNativeMemory(): CloudNativeMemory {
+        require(nativeMemoryRoles.contains("observer"))
+        return json<CloudNativeMemory>("/v1/account-native-memory", expectedStatus = 200).also {
+            if (it.revision < 0 || (it.enabled && it.observerModelConfigId?.matches(idFormat) != true) ||
+                (it.reflectorModelConfigId != null && ("reflector" !in nativeMemoryRoles ||
+                    !it.reflectorModelConfigId.matches(idFormat))) ||
+                (!it.enabled && (it.observerModelConfigId != null || it.reflectorModelConfigId != null)))
+                throw IOException("Invalid native cloud memory status")
+        }
+    }
+
+    suspend fun changeNativeMemory(previous: CloudNativeMemory, observer: String?, reflector: String?): CloudNativeMemoryReceipt {
+        val enabling = observer != null
+        require("observer" in nativeMemoryRoles && previous.revision in 0 until Int.MAX_VALUE &&
+            previous.enabled != enabling && observer?.matches(idFormat) != false &&
+            (reflector == null || enabling && "reflector" in nativeMemoryRoles && reflector.matches(idFormat)))
+        return json<CloudNativeMemoryReceipt>("/v1/account-native-memory", cloudJson.encodeToString(
+            CloudNativeMemoryUpdate(previous.revision, enabling, observer, reflector)), 200).also {
+            if (it.revision != previous.revision + 1 || it.enabled != enabling)
+                throw IOException("Native cloud memory change not confirmed")
+        }
+    }
+
+    suspend fun listModels(): List<CloudModelRef> {
+        require(supportsByok)
+        return json<CloudModels>("/v1/models", expectedStatus = 200).models.also { models ->
+            if (models.size > 64 || models.distinctBy { it.id }.size != models.size ||
+                !models.all { it.valid() && it.protocol in byokProtocols }) throw IOException("Invalid cloud model list")
+        }
+    }
+
+    suspend fun addModel(plan: CloudModelUploadPlan, key: String): CloudModelRef {
+        require(supportsByok && plan.valid() && validCloudProviderKey(key) && plan.protocol in byokProtocols)
+        val body = cloudJson.encodeToString(CloudModelUpload(plan.label, plan.baseUrl, plan.upstreamModel, key, plan.protocol))
+        val ref = json<CloudModelReply>("/v1/models", body).model
+        if (!ref.valid() || ref.label != plan.label || ref.upstreamModel != plan.upstreamModel ||
+            ref.baseUrl != plan.baseUrl || ref.protocol != plan.protocol) throw IOException("Cloud model registration not confirmed")
+        return ref
+    }
+
+    suspend fun rotateModel(ref: CloudModelRef, key: String): CloudModelRef {
+        require(supportsByok && ref.valid() && ref.revision < Int.MAX_VALUE && validCloudProviderKey(key))
+        val body = cloudJson.encodeToString(CloudModelRotate(ref.revision, key))
+        val updated = json<CloudModelReply>("/v1/models/" + ref.id + "/rotate", body, 200).model
+        if (!updated.valid() || updated != ref.copy(revision = ref.revision + 1))
+            throw IOException("Cloud model rotation not confirmed")
+        return updated
+    }
+
+    suspend fun deleteModel(ref: CloudModelRef) {
+        require(supportsByok && ref.valid())
+        val body = cloudJson.encodeToString(CloudModelDelete(ref.revision))
+        if (!json<CloudModelDeleted>("/v1/models/" + ref.id + "/delete", body, 200).deleted)
+            throw IOException("Cloud model deletion not confirmed")
     }
 
     suspend fun listThreads(): List<CloudChatThread> {
@@ -432,9 +604,14 @@ internal class CloudChatClient private constructor(
     /** Caller owns this immutable draft; never generate a replacement ID or revision on a failed attempt. */
     suspend fun createRun(threadId: String, draft: CloudChatDraft): CloudChatStart {
         require(draft.clientTurnId.matches(idFormat) && draft.expectedRevision >= 0)
+        require(if (supportsByok) draft.modelConfigId?.matches(idFormat) ?: answerRoleAvailable
+            else draft.modelConfigId == null)
         val payload = requireNotNull(encodeCloudRunDraft(draft, runInputMaxUtf8Bytes))
         val reply = json<CloudChatStart>("/v1/threads/" + pathId(threadId) + "/runs",
             payload, expectedStatus = 202)
+        if (supportsByok && (reply.run.modelConfigId?.matches(idFormat) != true ||
+                draft.modelConfigId != null && draft.modelConfigId != reply.run.modelConfigId))
+            throw IOException("Cloud answer did not acknowledge a valid model")
         return checkedCloudStart(draft, reply)
     }
 
@@ -517,6 +694,79 @@ internal class CloudChatClient private constructor(
         }
 
     companion object {
+        private val inviteFormat = Regex("[A-Za-z0-9_-]{32,128}")
+
+        private fun registrationOffer(mode: AuthMode): CloudRegistrationOffer? {
+            if (mode.mode != "account" || mode.accountAuth != DEVICE_AUTH_V1) return null
+            return when (mode.registration) {
+                "open" -> CloudRegistrationOffer.Open
+                "invite" -> CloudRegistrationOffer.Invite
+                else -> null
+            }
+        }
+
+        suspend fun readRegistrationOffer(profile: MainCloudProfile): CloudRegistrationOffer? {
+            require(profile.trust == null || profile.trust.isValidFor(profile.origin))
+            val client = CloudChatClient(profile.origin, profile.trust)
+            return try { registrationOffer(client.json<AuthMode>("/auth-mode")) }
+            finally { client.clearSession() }
+        }
+
+        suspend fun registerAccount(
+            profile: MainCloudProfile,
+            name: String,
+            address: String,
+            password: String,
+            inviteCode: String?,
+            expectedOffer: CloudRegistrationOffer
+        ): CloudChatClient {
+            require(profile.trust == null || profile.trust.isValidFor(profile.origin))
+            val email = address.trim().lowercase(java.util.Locale.ROOT)
+            val display = name.trim()
+            require(display.length in 1..100 && display.none(Char::isISOControl) &&
+                email.length in 3..254 && email.count { it == '@' } == 1 &&
+                email.none { it.isWhitespace() || it.isISOControl() } &&
+                password.length in 12..128 && 0.toChar() !in password &&
+                Charsets.UTF_8.newEncoder().canEncode(display + email + password))
+            require(if (expectedOffer == CloudRegistrationOffer.Invite) inviteFormat.matches(inviteCode.orEmpty())
+                else inviteCode == null)
+            val client = CloudChatClient(profile.origin, profile.trust)
+            try {
+                val actual = registrationOffer(client.json<AuthMode>("/auth-mode"))
+                if (actual != expectedOffer) throw IOException("Cloud registration offer changed")
+                val payload = cloudJson.encodeToString(AccountSignup(display, email, password, inviteCode))
+                if (!client.json<AuthReply>("/api/auth/sign-up/email", payload).ok)
+                    throw IOException("Cloud registration not confirmed")
+            } finally {
+                client.clearSession()
+            }
+            // A successful registration does not grant a device session itself.
+            return signInAccount(email, password, profile.origin, profile.trust, profile.trust?.fingerprint)
+        }
+
+        suspend fun resumeAccount(profile: MainCloudProfile, saved: MainCloudSavedSession): CloudChatClient {
+            require(saved.accountScope.matches(cloudAccountScopePattern))
+            require(profile.trust == null || profile.trust.isValidFor(profile.origin))
+            val client = CloudChatClient(profile.origin, profile.trust)
+            var connected = false
+            try {
+                // Probe without a bearer; do not send a saved session to an instance
+                // that does not explicitly offer this cookie contract.
+                val mode = try { client.json<AuthMode>("/auth-mode") }
+                    catch (_: CloudChatHttpException) { throw IOException("Cannot verify device session protocol") }
+                if (mode.mode != "account" || mode.accountAuth != DEVICE_AUTH_V1)
+                    throw IOException("Device session protocol unavailable")
+                client.takeCapabilities(mode)
+                client.accountScope = saved.accountScope
+                client.session.seedDeviceCookie(saved.cookie)
+                if (client.verifyAccount() != saved.accountScope) throw CloudSessionRejected()
+                connected = true
+                return client
+            } finally {
+                if (!connected) client.clearSession()
+            }
+        }
+
         suspend fun signInPrivateAccount(
             email: String, password: String, trust: CloudChatTlsTrust, expectedFingerprint: String
         ): CloudChatClient {
@@ -549,21 +799,18 @@ internal class CloudChatClient private constructor(
                 if (mode.mode != "account") {
                     throw IOException("Cloud chat account mode is unavailable")
                 }
-                val login = cloudJson.encodeToString(AccountLogin(email, password))
+                client.takeCapabilities(mode)
+                val address = if (client.supportsDeviceSessions) email.trim().lowercase(java.util.Locale.ROOT) else email
+                val login = cloudJson.encodeToString(AccountLogin(address, password))
                 if (!client.json<AuthReply>("/api/auth/sign-in/email", login).ok) {
                     throw IOException("Cloud sign-in failed")
                 }
-                val scope = client.json<ThreadList>("/v1/threads").accountScope
-                if (scope == null || !scope.matches(accountScopeFormat)) {
+                val scope = if (client.supportsDeviceSessions) client.verifyAccount()
+                    else client.json<ThreadList>("/v1/threads").accountScope
+                if (scope == null || !scope.matches(cloudAccountScopePattern)) {
                     throw IOException("Invalid cloud account scope")
                 }
                 client.accountScope = scope
-                client.runInputMaxUtf8Bytes = negotiatedRunInputLimit(mode.runInputMaxUtf8Bytes)
-                client.accountRecallAvailable = mode.accountRecallAvailable == true
-                client.accountMemoryControls = client.accountRecallAvailable && mode.accountMemoryControls == true
-                client.memoryAvailable = mode.memoryAvailable
-                client.deleteAvailable = mode.deleteAvailable
-                client.continuationAvailable = mode.continuationAvailable
                 connected = true
                 return client
             } finally {

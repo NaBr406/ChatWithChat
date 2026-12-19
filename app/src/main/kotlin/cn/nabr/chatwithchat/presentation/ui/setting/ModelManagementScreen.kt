@@ -53,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -73,6 +74,7 @@ import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsSwitchColors
+import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,6 +85,9 @@ fun ModelManagementScreen(
     onNavigationClick: () -> Unit
 ) {
     val state by settingViewModel.modelManagementState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val cloud = remember(context.applicationContext) { MainCloudConversationHost.forApplication(context) }
+    val cloudState by cloud.state.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner) {
@@ -112,6 +117,9 @@ fun ModelManagementScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (cloudState.connected && (cloudState.answerRoleAvailable || cloudState.nativeMemoryRoles.isNotEmpty())) {
+                item(key = "cwc-account-cloud-model-roles") { CloudAccountModelRoles(cloud, cloudState) }
+            }
             items(state.platforms, key = { it.uid }) { platform ->
                 val models = state.modelsByPlatformUid[platform.uid].orEmpty()
                 val refreshing = platform.uid in state.refreshingPlatformUids

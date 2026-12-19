@@ -68,6 +68,7 @@ fun PlatformSettingScreen(
     val platform by settingViewModel.platformState.collectAsStateWithLifecycle()
     val dialogState by settingViewModel.dialogState.collectAsStateWithLifecycle()
     val isDeleted by settingViewModel.isDeleted.collectAsStateWithLifecycle()
+    val cloudImportModels by settingViewModel.cloudImportModels.collectAsStateWithLifecycle()
 
     LaunchedEffect(isDeleted) {
         if (isDeleted) {
@@ -97,6 +98,7 @@ fun PlatformSettingScreen(
                     title = stringResource(R.string.enable_api),
                     isChecked = platformData.enabled
                 ) { settingViewModel.toggleEnabled() }
+                CloudModelSyncSettings(platformData, cloudImportModels, settingViewModel::reloadCloudImportModels)
                 SettingsMaterialGroup(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 ) {

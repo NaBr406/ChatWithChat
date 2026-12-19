@@ -1,15 +1,19 @@
 package cn.nabr.chatwithchat.presentation.ui.setting
 
+import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import cn.nabr.chatwithchat.data.context.ContextStrategy
 import cn.nabr.chatwithchat.data.context.ContextWindowResolution
 import cn.nabr.chatwithchat.data.context.ContextWindowResolver
 import cn.nabr.chatwithchat.data.database.entity.PlatformV2
+import cn.nabr.chatwithchat.data.database.entity.PlatformModelV2
 import cn.nabr.chatwithchat.data.datastore.ContextWindowOverrideStore
 import cn.nabr.chatwithchat.data.repository.SettingRepository
+import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +26,7 @@ class PlatformSettingViewModel @Inject constructor(
     private val settingRepository: SettingRepository,
     private val contextWindowResolver: ContextWindowResolver,
     private val contextWindowOverrideStore: ContextWindowOverrideStore,
+    @ApplicationContext private val appContext: Context,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
@@ -29,6 +34,12 @@ class PlatformSettingViewModel @Inject constructor(
 
     private val _platformState = MutableStateFlow<PlatformV2?>(null)
     val platformState: StateFlow<PlatformV2?> = _platformState.asStateFlow()
+    private val _cloudImportModels = MutableStateFlow<List<PlatformModelV2>>(emptyList())
+    internal val cloudImportModels = _cloudImportModels.asStateFlow()
+
+    internal fun reloadCloudImportModels() {
+        viewModelScope.launch { _cloudImportModels.value = settingRepository.fetchPlatformModels(platformUid) }
+    }
 
     /**
      * The effective model window and whether it came from a real discovery/curated table or merely a
@@ -55,6 +66,7 @@ class PlatformSettingViewModel @Inject constructor(
 
     init {
         loadPlatform()
+        reloadCloudImportModels()
     }
 
     private fun loadPlatform() {
@@ -72,10 +84,11 @@ class PlatformSettingViewModel @Inject constructor(
         }
     }
 
-    fun updatePlatform(platform: PlatformV2) {
+    fun updatePlatform(platform: PlatformV2, afterKeyEdit: Boolean = false) {
         viewModelScope.launch {
             settingRepository.updatePlatformV2(platform)
             _platformState.update { platform }
+            if (afterKeyEdit) MainCloudConversationHost.forApplication(appContext).autoSyncChangedKey(platform)
             refreshContextWindowResolution(platform)
         }
     }
@@ -152,7 +165,8 @@ class PlatformSettingViewModel @Inject constructor(
 
     fun updateApiToken(token: String) {
         _platformState.value?.let { platform ->
-            updatePlatform(platform.copy(token = token.trim().takeIf { it.isNotEmpty() }))
+            val normalized = token.trim().takeIf { it.isNotEmpty() }
+            updatePlatform(platform.copy(token = normalized), afterKeyEdit = normalized != null && normalized != platform.token)
             closeApiTokenDialog()
         }
     }
