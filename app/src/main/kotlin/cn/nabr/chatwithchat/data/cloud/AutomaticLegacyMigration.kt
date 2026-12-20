@@ -48,14 +48,20 @@ internal class AutomaticLegacyMigration(private val file: File) {
         }
     }
 
-    suspend fun run(owner: String, sources: LegacySources, upload: suspend (LegacyPart) -> Boolean): LegacyResult = lock.withLock {
+    private fun claimOrRead(owner: String): Checkpoint {
         val path = file.toPath()
-        val state = if (Files.notExists(path, NOFOLLOW_LINKS)) {
+        return if (Files.notExists(path, NOFOLLOW_LINKS)) {
             Checkpoint(owner).also(::save)
         } else {
             check(Files.isRegularFile(path, NOFOLLOW_LINKS))
             Json.decodeFromString<Checkpoint>(file.readText())
         }
+    }
+
+    internal suspend fun claim(owner: String): Boolean = lock.withLock { claimOrRead(owner).owner == owner }
+
+    suspend fun run(owner: String, sources: LegacySources, upload: suspend (LegacyPart) -> Boolean): LegacyResult = lock.withLock {
+        val state = claimOrRead(owner)
         if (state.owner != owner) return@withLock LegacyResult()
         val batch = state.batch ?: sources.discover().also { save(Checkpoint(owner, it)) }
         if (batch.pending.isEmpty()) return@withLock LegacyResult()

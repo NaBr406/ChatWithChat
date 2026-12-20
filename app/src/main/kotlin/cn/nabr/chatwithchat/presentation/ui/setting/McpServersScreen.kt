@@ -27,6 +27,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,6 +62,8 @@ import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsSwitchColors
+import cn.nabr.chatwithchat.presentation.common.settingsTextButtonColors
+import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
 
 /**
  * MCP server management: one card per server, expanding to its tools.
@@ -97,6 +101,7 @@ fun McpServersScreen(
         onRefreshClick = viewModel::refresh,
         onDeleteClick = { entry -> pendingDeleteServer = entry },
         onToolEnabledChange = viewModel::setToolEnabled,
+        hosted = { HostedMcpServers(state, viewModel::setToolEnabled) },
         onAllowLowRiskOperationsChange = viewModel::setAllowLowRiskOperations
     )
 
@@ -146,6 +151,7 @@ internal fun McpServersContent(
     onRefreshClick: (String) -> Unit,
     onDeleteClick: (McpServerCatalogEntry) -> Unit,
     onToolEnabledChange: (String, Boolean) -> Unit,
+    hosted: (@Composable () -> Unit)? = null,
     onAllowLowRiskOperationsChange: (Boolean) -> Unit = {}
 ) {
     Scaffold(
@@ -179,6 +185,7 @@ internal fun McpServersContent(
             contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (hosted != null) item(key = "hosted-mcp") { hosted() }
             item(key = "low-risk-approval") {
                 McpLowRiskPreference(state.allowLowRiskOperations, onAllowLowRiskOperationsChange)
             }
@@ -436,7 +443,8 @@ private fun McpAddServerDialog(
     onProbe: (String, String, String, McpTransport, Boolean) -> Unit,
     onDraftEdited: () -> Unit,
     onConfirm: (String, String, String, McpTransport, Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    hosted: Boolean = false
 ) {
     var displayName by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
@@ -448,7 +456,7 @@ private fun McpAddServerDialog(
 
     HigActionDialog(
         title = stringResource(R.string.mcp_add_server),
-        message = stringResource(R.string.mcp_add_server_description),
+        message = stringResource(if (hosted) R.string.mcp_cloud_add_info else R.string.mcp_add_server_description),
         primaryActionLabel = stringResource(R.string.save),
         onPrimaryAction = { onConfirm(displayName, url, token, transport, allowPrivateNetwork) },
         onDismissRequest = onDismiss,
@@ -488,7 +496,7 @@ private fun McpAddServerDialog(
                 trailingIcon = { SecretVisibilityToggle(visible = tokenVisible, onToggle = { tokenVisible = !tokenVisible }) },
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password)
             )
-            Row(
+            if (!hosted) Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
@@ -513,7 +521,7 @@ private fun McpAddServerDialog(
                     )
                 }
             }
-            Row(
+            if (!hosted) Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -535,7 +543,7 @@ private fun McpAddServerDialog(
                     colors = settingsSwitchColors()
                 )
             }
-            Row(
+            if (!hosted) Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(enabled = url.isNotBlank() && !isBusy) {
@@ -632,5 +640,67 @@ private fun mcpMessageText(message: McpUiMessage): String = when (message) {
         stringResource(R.string.mcp_message_probe_ok, message.serverName)
     } else {
         stringResource(R.string.mcp_message_probe_no_tools, message.serverName)
+    }
+}
+
+@Composable
+private fun HostedMcpServers(local: McpServersUiState, toggle: (String, Boolean) -> Unit) {
+    val connections = MainCloudConversationHost.forApplication(LocalContext.current).connections ?: return
+    val state by connections.state.collectAsStateWithLifecycle()
+    if (!state.available) return
+    var adding by remember(state.generation) { mutableStateOf<String?>(null) }
+    adding?.let { source ->
+        McpAddServerDialog(
+            isBusy = state.busy,
+            probeText = if (state.failed) stringResource(R.string.mcp_host_error) else null,
+            onProbe = { _, _, _, _, _ -> },
+            onDraftEdited = {},
+            onConfirm = { name, url, token, _, _ ->
+                connections.addHosted(state.generation, source, name, url, token) { adding = null }
+            },
+            onDismiss = { adding = null },
+            hosted = true
+        )
+    }
+    var expanded by remember { mutableStateOf<String?>(null) }
+    var deleting by remember(state.catalog) { mutableStateOf<McpServerCatalogEntry?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.mcp_hosted), Modifier.weight(1f), color = settingsMaterialColors().primaryLabel)
+            TextButton(onClick = { adding = java.util.UUID.randomUUID().toString() }, enabled = !state.busy, colors = settingsTextButtonColors()) {
+                Text(stringResource(R.string.mcp_cloud_add))
+            }
+        }
+        TextButton(onClick = connections::discover, enabled = !state.busy, colors = settingsTextButtonColors()) {
+            Text(stringResource(if (state.mayImport) R.string.mcp_host_import else R.string.mcp_cloud_reload))
+        }
+        if (state.failed) Text(stringResource(R.string.mcp_host_error), color = settingsMaterialColors().secondaryLabel)
+        state.catalog.forEach { entry ->
+            val id = entry.server.serverId
+            McpServerCard(
+                entry = entry,
+                isExpanded = expanded == id,
+                isBusy = state.busy,
+                isToolEnabled = local::isToolEnabled,
+                onToggleExpanded = { expanded = if (expanded == id) null else id },
+                onEnabledChange = { connections.update(id, if (it) "enable" else "disable") },
+                onRefreshClick = { if (entry.server.enabled) connections.update(id, "refresh") else connections.discover() },
+                onDeleteClick = { deleting = entry },
+                onToolEnabledChange = toggle
+            )
+        }
+        Text(stringResource(R.string.mcp_on_device), color = settingsMaterialColors().primaryLabel)
+    }
+    deleting?.let { entry ->
+        HigActionDialog(
+            title = stringResource(R.string.mcp_delete_confirm_title),
+            message = stringResource(R.string.mcp_host_delete, entry.server.displayName),
+            primaryActionLabel = stringResource(R.string.delete),
+            onPrimaryAction = { deleting = null; connections.update(entry.server.serverId, "delete") },
+            onDismissRequest = { deleting = null },
+            secondaryActionLabel = stringResource(R.string.cancel),
+            onSecondaryAction = { deleting = null },
+            primaryActionColor = AppleRed
+        )
     }
 }

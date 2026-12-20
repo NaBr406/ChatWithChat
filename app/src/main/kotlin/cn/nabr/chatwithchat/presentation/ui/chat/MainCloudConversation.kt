@@ -157,6 +157,8 @@ internal class MainCloudConversation(
     private val sessionStore: MainCloudSessionStore? = null,
     initialProfile: (() -> MainCloudProfile)? = null,
     private val migrate: (suspend (String, CloudChatClient) -> LegacyResult)? = null,
+    val connections: AccountConnections? = null,
+    private val legacyMigration: AutomaticLegacyMigration? = null,
     private val authenticate: suspend (String, String, CloudChatOrigin, CloudChatTlsTrust?, String?) -> CloudChatClient =
         { email, password, origin, trust, fingerprint ->
             CloudChatClient.signInAccount(email, password, origin, trust, fingerprint)
@@ -642,6 +644,7 @@ internal class MainCloudConversation(
         profileInvalid = profileInvalid, restoredProfile = restoredProfile, profileRevision = profileRevision
     )
     private fun clear(){
+        connections?.clear()
         migration?.cancel()
         migration = null
         serial++;panel++;accountEpoch++;work?.cancel();work=null;api=null;remote=null;draft=null;accepted=null
@@ -718,9 +721,11 @@ internal class MainCloudConversation(
     // Not a composer operation. Navigation and new turns must not cancel an import;
     // logout or changing the server must cancel it, including in-flight HTTP calls.
     private fun startLegacyMigration(client: CloudChatClient, target: MainCloudProfile) {
-        val run = migrate ?: return
-        val account = client.migrationScope() ?: return
+        val account = client.migrationScope() ?: client.connectionScope() ?: return
         val owner = legacyDigest("${target.origin.canonical}\n$account")
+        if (legacyMigration != null) connections?.attach(client, target.origin.canonical, owner, legacyMigration)
+        val run = migrate ?: return
+        if (client.migrationScope() == null) return
         val epoch = accountEpoch
         fun current() = accountEpoch == epoch && api === client && client.migrationScope() == account
         migration = scope.launch {
@@ -992,7 +997,10 @@ internal class MainCloudConversation(
         }}
         fun complete(){draft=null;accepted=null;data.update{it.copy(unresolved=false)}}
         suspend fun submit(client:CloudChatClient,t:CloudChatThread,body:CloudChatDraft){
-            val result=client.createRun(t.id,body)
+            val request = if (body.mcpTools == null) body.copy(mcpTools = connections?.selectedTools(client)) else body
+            if (!current()) return
+            draft = request
+            val result=client.createRun(t.id,request)
             if(!current())return
             if(result.revision<=body.expectedRevision)throw IOException("Invalid receipt revision")
             remote=t.copy(revision=result.revision)
@@ -1004,7 +1012,18 @@ internal class MainCloudConversation(
             accepted=base.id;publish(base)
             if (base.status !in active) { confirmTerminal(client, base); return }
             var cursor=base
-            client.followRun(base.id,base.lastSeq){event->if(current()){cursor=cursor.applyEvent(event);publish(cursor)}}
+            try {
+                if (base.status == "running" && base.lastSeq > 1) connections?.resumeApproval(client, base.id)
+                client.followRun(base.id,base.lastSeq) { event ->
+                    if (current()) {
+                        cursor = cursor.applyEvent(event)
+                        connections?.event(client, event)
+                        publish(cursor)
+                    }
+                }
+            } finally {
+                connections?.endApproval(client, base.id)
+            }
             if (current()) {
                 if (cursor.status in active) explain("连接中断；可核对同一回合。")
                 else confirmTerminal(client, cursor)

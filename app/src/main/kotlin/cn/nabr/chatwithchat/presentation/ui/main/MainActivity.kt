@@ -129,6 +129,7 @@ class MainActivity : ComponentActivity() {
                             is MainLaunchState.AccountIntro -> FirstAccountScreen(mainViewModel::finishAccountIntro)
 
                             is MainLaunchState.Resolved -> {
+                                AccountConnectionOffer()
                                 key(launchNavigationStateKey(state.destination)) {
                                     val navController = rememberNavController()
                                     SetupNavGraph(

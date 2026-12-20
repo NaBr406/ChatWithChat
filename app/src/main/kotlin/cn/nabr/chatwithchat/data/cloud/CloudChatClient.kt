@@ -83,7 +83,7 @@ internal data class CloudChatRun(
 
 @Serializable
 internal data class CloudChatDraft(val clientTurnId: String, val expectedRevision: Int, val input: String,
-    val modelConfigId: String? = null)
+    val modelConfigId: String? = null, val mcpTools: List<String>? = null)
 
 @Serializable
 internal data class CloudChatSnapshot(val thread: CloudChatThread, val runs: List<CloudChatRun>)
@@ -154,6 +154,8 @@ private data class AuthMode(
     val accountByok: String? = null,
     val accountByokProtocols: List<String>? = null,
     val accountByokRoles: List<String>? = null,
+    val accountByokIdempotentImport: Boolean = false,
+    val accountMcp: String? = null,
     val automaticLegacyImport: Boolean = false,
     val accountNativeMemory: String? = null,
     val accountNativeRoles: List<String>? = null
@@ -372,6 +374,8 @@ internal class CloudChatClient private constructor(
             mode.accountNativeRoles.orEmpty().contains("observer")) {
             mode.accountNativeRoles.orEmpty().filter { it in setOf("observer", "reflector") }.toSet()
         } else emptySet()
+        supportsModelImport = supportsByok && mode.accountByokIdempotentImport
+        supportsHostedMcp = supportsByok && mode.accountMcp == "streamable-http-v1"
         automaticLegacyImport = mode.automaticLegacyImport && nativeMemoryRoles.isNotEmpty()
         if (supportsDeviceSessions) session.selectDeviceCookies()
     }
@@ -500,9 +504,15 @@ internal class CloudChatClient private constructor(
         }
     }
 
-    suspend fun addModel(plan: CloudModelUploadPlan, key: String): CloudModelRef {
+    var supportsModelImport = false
+        private set
+    var supportsHostedMcp = false
+        private set
+
+    suspend fun addModel(plan: CloudModelUploadPlan, key: String, importId: String? = null): CloudModelRef {
+        require(importId == null || (supportsModelImport && importId.matches(idFormat)))
         require(supportsByok && plan.valid() && validCloudProviderKey(key) && plan.protocol in byokProtocols)
-        val body = cloudJson.encodeToString(CloudModelUpload(plan.label, plan.baseUrl, plan.upstreamModel, key, plan.protocol))
+        val body = cloudJson.encodeToString(CloudModelUpload(plan.label, plan.baseUrl, plan.upstreamModel, key, plan.protocol, importId))
         val ref = json<CloudModelReply>("/v1/models", body).model
         if (!ref.valid() || ref.label != plan.label || ref.upstreamModel != plan.upstreamModel ||
             ref.baseUrl != plan.baseUrl || ref.protocol != plan.protocol) throw IOException("Cloud model registration not confirmed")
@@ -525,7 +535,43 @@ internal class CloudChatClient private constructor(
             throw IOException("Cloud model deletion not confirmed")
     }
 
+    private fun mcpPath(): String {
+        check(supportsHostedMcp && accountScope != null && !closed)
+        return "/v1/mcp"
+    }
+
+    suspend fun hostedServers(): List<HostedServer> = json<HostedServers>(mcpPath(), expectedStatus = 200).servers.also {
+        check(it.all { s -> s.id.matches(idFormat) && s.revision > 0 } && it.distinctBy { s -> s.id }.size == it.size)
+    }
+
+    suspend fun hostServer(upload: HostedUpload): HostedServer =
+        json<HostedReceipt>(mcpPath(), cloudJson.encodeToString(upload), 200).server
+
+    suspend fun updateHosted(server: HostedServer, action: String) {
+        require(action in setOf("enable", "disable", "refresh", "delete"))
+        check(json<HostedSuccess>(mcpPath() + "/${pathId(server.id)}/$action",
+            cloudJson.encodeToString(HostedAction(server.revision)), 200).ok)
+    }
+
+    suspend fun hostedTools(server: HostedServer): List<HostedTool> =
+        json<HostedTools>(mcpPath() + "/${pathId(server.id)}/tools",
+            cloudJson.encodeToString(HostedAction(server.revision)), 200).tools
+
+    suspend fun invokeHosted(server: HostedServer, name: String, arguments: JsonObject): HostedResult =
+        json(mcpPath() + "/${pathId(server.id)}/call",
+            cloudJson.encodeToString(HostedAction(server.revision, name, arguments)), 200)
+
+    suspend fun pendingApproval(run: String): HostedApproval? =
+        json<PendingApproval>(mcpPath() + "/${pathId(run)}/approval", expectedStatus = 200).approval
+
+    suspend fun decide(prompt: ApprovalPrompt, allow: Boolean) {
+        check(json<HostedSuccess>(mcpPath() + "/${pathId(prompt.run)}/approval",
+            cloudJson.encodeToString(HostedDecision(prompt.approval.id, allow)), 200).ok)
+    }
+
     private var automaticLegacyImport = false
+
+    fun connectionScope(): String? = accountScope.takeIf { (supportsHostedMcp || supportsModelImport) && !closed }
 
     fun migrationScope(): String? = accountScope.takeIf { automaticLegacyImport && !closed }
 

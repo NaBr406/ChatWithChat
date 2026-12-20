@@ -58,7 +58,7 @@ internal data class CloudModelRef(val id: String, val label: String, val upstrea
 @Serializable internal data class CloudModels(val models: List<CloudModelRef>)
 @Serializable internal data class CloudModelReply(val model: CloudModelRef)
 @Serializable internal class CloudModelUpload(val label: String, val baseUrl: String,
-    val upstreamModel: String, val key: String, val protocol: String = "openai")
+    val upstreamModel: String, val key: String, val protocol: String = "openai", val clientImportId: String? = null)
 @Serializable internal class CloudModelRotate(val expectedRevision: Int, val key: String)
 @Serializable internal data class CloudModelDelete(val expectedRevision: Int)
 @Serializable internal data class CloudModelDeleted(val deleted: Boolean)

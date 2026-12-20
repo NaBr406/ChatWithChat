@@ -25,14 +25,16 @@ internal object MainCloudConversationHost {
         val app = context.applicationContext
         val folder = app.noBackupFilesDir
         val migration = AutomaticLegacyMigration(File(app.filesDir, "legacy-account-migration-v1"))
+        val entry = EntryPointAccessors.fromApplication(app, LegacyMigrationEntryPoint::class.java)
         MainCloudConversation(
             CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             MainCloudProfileStore(File(folder, MAIN_CLOUD_PROFILE_FILE)),
             MainCloudSessionStore(File(folder, "cloud-session-v1")),
             migrate = { owner, client ->
-                val entry = EntryPointAccessors.fromApplication(app, LegacyMigrationEntryPoint::class.java)
                 migration.run(owner, entry.legacySources(), client::importLegacy)
             },
+            connections = entry.accountConnections(),
+            legacyMigration = migration,
             initialProfile = {
                 val origin = CloudChatOrigin.parse("https://43.142.246.162:8787")
                 val pem = context.applicationContext.resources.openRawResource(R.raw.cwc_account_leaf).use { it.readBytes() }

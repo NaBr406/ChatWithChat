@@ -909,4 +909,23 @@ Referer: https://example.com</string>
     <string name="legacy_note">旧版长期记忆</string>
     <string name="legacy_login_notice">登录后，本机旧聊天和符合条件的记忆会自动迁移到首次登录的账号。模型能否使用这些内容取决于账号记忆设置。</string>
     <string name="legacy_pending">部分旧数据尚未迁移，原件仍在本机，稍后会自动重试。</string>
+    <string name="connection_import_title">将本机连接保存到云账号？</string>
+    <string name="connection_import_scope">%1$s · 账号尾号 %2$s，%3$d 个模型，%4$d 个 MCP 服务。</string>
+    <string name="connection_import_info">服务地址、模型 API 密钥和 MCP 令牌会加密保存在此账号，供其他登录设备使用。云端调用可能产生费用。MCP 默认关闭。本机配置保留。</string>
+    <string name="connection_import_confirm">确认迁移</string>
+    <string name="connection_import_skip">暂不迁移</string>
+    <string name="connection_import_busy">正在迁移…</string>
+    <string name="connection_import_retry">部分连接未迁移，请核对网络和配置后重试。已迁移的连接不会重复添加。</string>
+    <string name="mcp_hosted">账号托管</string>
+    <string name="mcp_host_import">检查本机连接</string>
+    <string name="mcp_host_error">无法完成云端操作，请检查配置或连接。</string>
+    <string name="mcp_on_device">本机服务</string>
+    <string name="mcp_host_delete">将从当前云账号移除 %1$s 及其凭据，本机配置保留。</string>
+    <string name="mcp_cloud_request">允许调用云端工具？</string>
+    <string name="mcp_cloud_target">将把以下参数发送给 %1$s 的 %2$s。执行结果将返回给当前模型。</string>
+    <string name="mcp_cloud_allow">允许一次</string>
+    <string name="mcp_cloud_deny">拒绝</string>
+    <string name="mcp_cloud_add">添加到账号</string>
+    <string name="mcp_cloud_reload">刷新云端服务</string>
+    <string name="mcp_cloud_add_info">仅支持公网 HTTPS Streamable HTTP。名称必填。地址和令牌将加密保存在当前账号，默认不启用。</string>
 </resources>

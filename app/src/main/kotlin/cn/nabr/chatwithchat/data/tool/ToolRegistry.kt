@@ -24,6 +24,8 @@ class ToolRegistry private constructor(
     private var current: Snapshot = base
 
     private val installLock = Any()
+    private var deviceProviders = emptyList<ToolRegistration>()
+    private var hostedProviders = emptyList<ToolRegistration>()
 
     val definitions: List<ToolDefinition>
         get() = current.definitions
@@ -65,8 +67,15 @@ class ToolRegistry private constructor(
      * empty list to drop every dynamic tool.
      */
     fun installDynamicProviders(providers: List<ToolProvider>): Result<Unit> = synchronized(installLock) {
-        Snapshot.create(base.registrations + providers.map { provider -> provider.toRegistration() })
-            .map { snapshot -> current = snapshot }
+        val next = providers.map { it.toRegistration() }
+        Snapshot.create(base.registrations + next + hostedProviders)
+            .map { snapshot -> deviceProviders = next; current = snapshot }
+    }
+
+    internal fun installHostedProviders(providers: List<ToolProvider>): Result<Unit> = synchronized(installLock) {
+        val next = providers.map { it.toRegistration() }
+        Snapshot.create(base.registrations + deviceProviders + next)
+            .map { snapshot -> hostedProviders = next; current = snapshot }
     }
 
     fun definitionFor(toolName: String): ToolDefinition? = current.registrationsByName[toolName]?.definition

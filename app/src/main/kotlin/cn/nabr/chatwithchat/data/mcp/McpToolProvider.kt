@@ -54,7 +54,8 @@ class McpToolProvider(
     private val server: McpServerConfig,
     private val descriptor: McpToolDescriptor,
     parameters: ToolDefinition.Parameters,
-    private val invoker: McpToolInvoker
+    private val invoker: McpToolInvoker,
+    private val hostedCall: (suspend (JsonObject) -> CallToolResult)? = null
 ) : ToolProvider {
 
     override val definition: ToolDefinition = ToolDefinition(
@@ -97,7 +98,7 @@ class McpToolProvider(
     )
 
     /** User-selected classification: an omitted destructive hint also qualifies. */
-    val isLowRiskOperation: Boolean = descriptor.annotations.destructiveHint != true
+    val isLowRiskOperation: Boolean = hostedCall == null && descriptor.annotations.destructiveHint != true
 
     /**
      * Narrowed to one server *and* one tool on purpose.
@@ -106,8 +107,8 @@ class McpToolProvider(
      * live on the same server. Per tool, a full ordering flow costs one confirmation per distinct capability
      * and none for repeats — a basket of three items queries the detail tool three times, asking once.
      */
-    override val sessionApprovalScope: String =
-        "$MCP_SESSION_SCOPE_PREFIX${server.serverId}:${descriptor.toolName}"
+    override val sessionApprovalScope: String? =
+        if (hostedCall != null) null else "$MCP_SESSION_SCOPE_PREFIX${server.serverId}:${descriptor.toolName}"
 
     override val policy: ToolPolicy = ToolPolicy(
         timeoutSeconds = MCP_CALL_TIMEOUT_SECONDS,
@@ -142,7 +143,8 @@ class McpToolProvider(
 
     override suspend fun execute(call: ToolCall, config: ToolLoopConfig): ToolResult = try {
         val arguments = call.argumentsObjectOrNull() ?: return call.failure("mcp_invalid_arguments")
-        val result = invoker.callTool(server, descriptor.toolName, arguments.toPlainMap())
+        val result = if (hostedCall != null) hostedCall.invoke(arguments)
+            else invoker.callTool(server, descriptor.toolName, arguments.toPlainMap())
         result?.toToolResult(call) ?: call.failure("mcp_empty_response")
     } catch (cancellation: CancellationException) {
         throw cancellation

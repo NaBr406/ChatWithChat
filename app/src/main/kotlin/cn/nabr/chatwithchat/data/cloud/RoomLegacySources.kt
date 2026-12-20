@@ -16,6 +16,7 @@ import javax.inject.Inject
 @InstallIn(SingletonComponent::class)
 internal interface LegacyMigrationEntryPoint {
     fun legacySources(): RoomLegacySources
+    fun accountConnections(): AccountConnections
 }
 
 internal class RoomLegacySources @Inject constructor(

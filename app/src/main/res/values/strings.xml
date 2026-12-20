@@ -959,4 +959,23 @@ Referer: https://example.com</string>
     <string name="legacy_note">Imported preference</string>
     <string name="legacy_login_notice">Signing in automatically copies older chats and eligible memories on this device to your first account. Model access follows your account memory settings.</string>
     <string name="legacy_pending">Some older data could not be migrated. It remains on this device and will be retried automatically.</string>
+    <string name="connection_import_title">Save device connections to your cloud account?</string>
+    <string name="connection_import_scope">%1$s · account ending in %2$s. %3$d models and %4$d MCP servers.</string>
+    <string name="connection_import_info">Server URLs, model keys and MCP tokens will be encrypted for use by this account across devices. Calls may incur charges. Hosted MCP starts disabled. Local settings are kept.</string>
+    <string name="connection_import_confirm">Confirm import</string>
+    <string name="connection_import_skip">Not now</string>
+    <string name="connection_import_busy">Importing…</string>
+    <string name="connection_import_retry">Some connections were not imported. Check your connection and settings. Retrying will not duplicate saved entries.</string>
+    <string name="mcp_hosted">Hosted on this account</string>
+    <string name="mcp_host_import">Check device connections</string>
+    <string name="mcp_host_error">Cloud action failed. Check the configuration and connection.</string>
+    <string name="mcp_on_device">On this device</string>
+    <string name="mcp_host_delete">Remove %1$s and its credentials from this account? Local settings will remain.</string>
+    <string name="mcp_cloud_request">Allow this cloud tool call?</string>
+    <string name="mcp_cloud_target">Send these arguments to %2$s at %1$s and return its result to the current model.</string>
+    <string name="mcp_cloud_allow">Allow once</string>
+    <string name="mcp_cloud_deny">Deny</string>
+    <string name="mcp_cloud_add">Add to account</string>
+    <string name="mcp_cloud_reload">Refresh cloud services</string>
+    <string name="mcp_cloud_add_info">Public HTTPS Streamable HTTP only. A name is required. The URL and token are encrypted in this account. Starts disabled.</string>
 </resources>

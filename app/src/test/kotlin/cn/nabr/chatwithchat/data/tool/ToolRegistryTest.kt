@@ -73,6 +73,19 @@ class ToolRegistryTest {
         assertTrue(registry.presentationArtifacts(successfulResult.copy(isError = true)).isEmpty())
     }
 
+    @Test
+    fun hostedAndLocalProvidersDoNotReplaceEachOther() {
+        val registry = ToolRegistry(listOf(provider("builtin")))
+        registry.installHostedProviders(listOf(provider("hosted"))).getOrThrow()
+        registry.installDynamicProviders(listOf(provider("local"))).getOrThrow()
+        assertTrue(registry.installHostedProviders(listOf(provider("local"))).isFailure)
+        assertNotNull(registry.providerFor("hosted"))
+        registry.installHostedProviders(emptyList()).getOrThrow()
+        assertEquals(null, registry.providerFor("hosted"))
+        assertNotNull(registry.providerFor("local"))
+        assertNotNull(registry.providerFor("builtin"))
+    }
+
     private fun provider(name: String): ToolProvider = object : ToolProvider {
         override val definition = ToolDefinition(name, "description", ToolDefinition.Parameters())
         override val securityPolicy: ToolSecurityPolicy = ToolSecurityPolicy.ReadOnlyPublic
