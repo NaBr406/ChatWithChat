@@ -82,7 +82,6 @@ import cn.nabr.chatwithchat.presentation.common.SettingsMaterialGroup
 import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
 import cn.nabr.chatwithchat.presentation.common.isSettingsDarkTheme
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
-import cn.nabr.chatwithchat.presentation.common.settingsInteractiveColor
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsSwitchColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextFieldColors
@@ -190,12 +189,6 @@ fun SettingScreen(
             }
 
             SettingsSection(title = stringResource(R.string.settings_section_app)) {
-                SettingsRow(
-                    title = stringResource(R.string.legacy_title),
-                    leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_memory),
-                    leadingIconTint = settingsInteractiveColor(),
-                    onClick = onNavigateToMemory
-                )
                 SettingsRow(
                     title = stringResource(R.string.tool_settings_title),
                     leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_tools),

@@ -13,9 +13,6 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
-internal data class LegacyGrant(val revision: Int, val modelId: String, val modelRevision: Int)
-
-@Serializable
 internal data class LegacyTurn(val input: String, val text: String, val at: Long, val end: Long)
 
 @Serializable
@@ -26,7 +23,7 @@ internal data class LegacyPart(
     val part: Int,
     val title: String,
     val turns: List<LegacyTurn>,
-    val grant: LegacyGrant? = null
+    val automatic: Boolean
 )
 
 @Serializable
@@ -40,7 +37,7 @@ internal data class LegacyPreview(
     val count: Int
 )
 
-private fun digest(value: String): String = MessageDigest.getInstance("SHA-256")
+internal fun legacyDigest(value: String): String = MessageDigest.getInstance("SHA-256")
     .digest(value.encodeToByteArray()).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
 
 internal fun MarkdownMemoryEntry.migratable(now: Long, existingChats: Set<Int>): Boolean =
@@ -50,11 +47,11 @@ internal fun MarkdownMemoryEntry.migratable(now: Long, existingChats: Set<Int>):
         MemoryFreshnessPolicy.allowsCore(this, now)
 
 internal fun MarkdownMemoryEntry.legacyNote(): LegacyPreview =
-    LegacyPreview(digest("note:$id"), digest(text), text, null, 1)
+    LegacyPreview(legacyDigest("note:$id"), legacyDigest(text), text, null, 1)
 
-internal fun LegacyPreview.notePart(title: String, grant: LegacyGrant, now: Long): LegacyPart {
+internal fun LegacyPreview.notePart(title: String, now: Long): LegacyPart {
     require(chatId == null)
-    return LegacyPart("note", source, snapshot, 1, title, listOf(LegacyTurn(label, "", now, now + 1)), grant)
+    return LegacyPart("note", source, snapshot, 1, title, listOf(LegacyTurn(label, "", now, now + 1)), automatic = true)
 }
 
 // Room stores seconds. Preserve that clock and break ties by the existing (created_at, message_id) order.
@@ -95,14 +92,14 @@ internal class LegacyTranscript(private val room: ChatRoomV2) {
     fun finish(): LegacyChat? {
         flush()
         if (turns.isEmpty()) return null
-        val source = digest("room:${room.id}:${room.createdAt}")
-        val snapshot = digest(turns.joinToString(":") { digest(Json.encodeToString(it)) })
+        val source = legacyDigest("room:${room.id}:${room.createdAt}")
+        val snapshot = legacyDigest(turns.joinToString(":") { legacyDigest(Json.encodeToString(it)) })
         return LegacyChat(LegacyPreview(source, snapshot, room.title, room.id, turns.size), turns)
     }
 }
 
 internal class LegacyChat(val preview: LegacyPreview, private val turns: List<LegacyTurn>) {
-    fun parts(fallback: String, grant: LegacyGrant?): List<LegacyPart> {
+    fun parts(fallback: String): List<LegacyPart> {
         // Existing Android snapshot UI shows 50 turns. Keep every volume independently readable
         // and leave room in the 1 MiB request for the title, grant and envelope.
         val groups = mutableListOf<MutableList<LegacyTurn>>()
@@ -120,7 +117,7 @@ internal class LegacyChat(val preview: LegacyPreview, private val turns: List<Le
         val title = preview.label.ifBlank { fallback }.take(200).dropLastWhile { it.isHighSurrogate() }
         return groups.mapIndexed { i, chunk ->
             val name = if (groups.size == 1) title else "$title (${i + 1}/${groups.size})"
-            LegacyPart("chat", preview.source, preview.snapshot, i + 1, name, chunk, grant)
+            LegacyPart("chat", preview.source, preview.snapshot, i + 1, name, chunk, automatic = true)
         }
     }
 

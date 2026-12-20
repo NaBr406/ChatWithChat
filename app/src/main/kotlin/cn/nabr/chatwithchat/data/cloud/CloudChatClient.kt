@@ -154,6 +154,7 @@ private data class AuthMode(
     val accountByok: String? = null,
     val accountByokProtocols: List<String>? = null,
     val accountByokRoles: List<String>? = null,
+    val automaticLegacyImport: Boolean = false,
     val accountNativeMemory: String? = null,
     val accountNativeRoles: List<String>? = null
 )
@@ -371,6 +372,7 @@ internal class CloudChatClient private constructor(
             mode.accountNativeRoles.orEmpty().contains("observer")) {
             mode.accountNativeRoles.orEmpty().filter { it in setOf("observer", "reflector") }.toSet()
         } else emptySet()
+        automaticLegacyImport = mode.automaticLegacyImport && nativeMemoryRoles.isNotEmpty()
         if (supportsDeviceSessions) session.selectDeviceCookies()
     }
     var deleteAvailable: Boolean? = null
@@ -523,7 +525,9 @@ internal class CloudChatClient private constructor(
             throw IOException("Cloud model deletion not confirmed")
     }
 
-    fun migrationScope(): String? = accountScope.takeUnless { closed }
+    private var automaticLegacyImport = false
+
+    fun migrationScope(): String? = accountScope.takeIf { automaticLegacyImport && !closed }
 
     suspend fun importLegacy(part: LegacyPart): Boolean {
         if (accountScope == null) throw CloudChatHttpException(401)

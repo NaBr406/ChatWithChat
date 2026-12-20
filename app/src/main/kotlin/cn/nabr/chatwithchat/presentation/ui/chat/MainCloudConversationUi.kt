@@ -158,9 +158,9 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
                 Text(if (state.nativeMemory?.paused == true) {
                     "恢复此前授权的记忆。暂停期间和临时会话里的内容不会补录。"
                 } else if (state.accountMemoryControls) {
-                    "普通云端聊天会查找同账号已授权会话的相关原文和长期偏好，发送给云端模型。暂停期间不读写账号记忆，恢复后不会补录。不会上传本机聊天记录。"
+                    "普通云端聊天会查找同账号已授权会话的相关原文和长期偏好，发送给云端模型。暂停期间不读写账号记忆，恢复后不会补录。本机旧记录会在登录后自动迁移。"
                 } else {
-                    "开启后，云端模型可使用此后获得授权的账号记忆。不会上传本机聊天记录。"
+                    "开启后，云端模型可使用此后获得授权的账号记忆。本机旧记录会在登录后自动迁移。"
                 })
             },
             confirmButton = {
@@ -280,6 +280,7 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
                     }) { Text("更改地址或信任") }
                     if (state.connected) {
                         Text("已登录当前地址。退出不删除服务器数据。")
+                        if (state.legacyPending) Text(stringResource(R.string.legacy_pending))
                         if (state.devicesAvailable) {
                             TextButton(enabled = !state.busy, onClick = session::refreshDevices) { Text("查看登录设备") }
                             state.devices?.forEach { device ->
@@ -293,6 +294,7 @@ private fun MainCloudProfileDialog(state: MainCloudState, session: MainCloudConv
                             }
                         }
                     } else if (!state.profileInvalid) {
+                        Text(stringResource(R.string.legacy_login_notice), style = MaterialTheme.typography.bodyMedium)
                         if (state.restorePending) {
                             Text("上次登录还在此设备。网络恢复后可以重连，或改用其他账号。")
                             TextButton(enabled = !state.busy, onClick = session::restoreSavedSession) { Text("重连") }
@@ -375,7 +377,6 @@ internal fun MainCloudTranscript(state: MainCloudState, session: MainCloudConver
     val ready = canDelete && !state.archived
     Column(Modifier.fillMaxWidth().padding(16.dp)) {
         Text("云端会话 · 仅服务器内容",style=MaterialTheme.typography.titleSmall)
-        Text(stringResource(R.string.legacy_cloud_hint))
         if (state.connected) {
             TextButton(enabled=!state.busy,onClick={showCatalog=true;session.refreshThreadList()}){Text("查看或刷新云会话列表")}
             if (showCatalog && state.threadsLoaded) {

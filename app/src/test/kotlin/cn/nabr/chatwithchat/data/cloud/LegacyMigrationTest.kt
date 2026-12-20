@@ -25,7 +25,7 @@ class LegacyMigrationTest {
         val source = LegacyTranscript(room)
         listOf(row("one"), row("a", "provider1"), row("b", "provider2"), row(""), row("orphan", "provider1"), row("two"))
             .forEach(source::append)
-        val part = source.finish()!!.parts("chat", null).single()
+        val part = source.finish()!!.parts("chat").single()
         assertEquals(listOf("one", "", "two"), part.turns.map { it.input })
         assertEquals("[1]\na\n\n[2]\nb", part.turns.first().text)
         assertTrue(part.turns.zipWithNext().all { (a, b) -> a.at < a.end && a.end < b.at })
@@ -39,7 +39,7 @@ class LegacyMigrationTest {
             val source = LegacyTranscript(room)
             repeat(120) { source.append(row("turn $it")) }
             source.append(row(last))
-            return source.finish()!!.parts("chat", null)
+            return source.finish()!!.parts("chat")
         }
         val original = build("last")
         assertEquals(listOf(50, 50, 21), original.map { it.turns.size })
@@ -53,7 +53,7 @@ class LegacyMigrationTest {
     fun bytesNotCharactersControlChunking() {
         val source = LegacyTranscript(room)
         repeat(3) { source.append(row("忆".repeat(200000))) }
-        val parts = source.finish()!!.parts("chat", null)
+        val parts = source.finish()!!.parts("chat")
         assertEquals(3, parts.size)
         assertTrue(parts.all { Json.encodeToString(it).encodeToByteArray().size < 1024 * 1024 })
     }

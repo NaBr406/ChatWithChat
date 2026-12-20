@@ -121,7 +121,7 @@ internal fun CloudAccountModelRoles(session: MainCloudConversation, state: MainC
                     if (memory.enabled) {
                         Text("关闭会停止账号级回忆并清除已有的派生记忆，不删原始云聊天，不撤回已发送给模型的内容。再次开启不回填以前的聊天。")
                     } else {
-                        Text("开启后，后续符合条件的云聊天会交给所选观察模型提取记忆，可选反思模型整理派生记忆。相关记忆可能交给答复模型。不会上传设备旧聊天，也不会回填之前的云聊天。")
+                        Text("开启后，模型可使用自动迁移的有效偏好，并整理后续云聊天。首次开启时，如允许原文召回，已迁移的旧聊天也会参与记忆。其他历史云聊天不会补录。")
                         if (state.accountMemoryControls) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = sourceRecall, onCheckedChange = { sourceRecall = it })

@@ -67,6 +67,7 @@ internal data class MainCloudState(
     val memoryEnabled: Boolean? = null,
     val temporary: Boolean = false,
     val unresolved: Boolean = false,
+    val legacyPending: Boolean = false,
     val note: String = "",
     val runs: List<CloudChatRun> = emptyList()
 ) {
@@ -155,6 +156,7 @@ internal class MainCloudConversation(
     private val profileStore: MainCloudProfileStore? = null,
     private val sessionStore: MainCloudSessionStore? = null,
     initialProfile: (() -> MainCloudProfile)? = null,
+    private val migrate: (suspend (String, CloudChatClient) -> LegacyResult)? = null,
     private val authenticate: suspend (String, String, CloudChatOrigin, CloudChatTlsTrust?, String?) -> CloudChatClient =
         { email, password, origin, trust, fingerprint ->
             CloudChatClient.signInAccount(email, password, origin, trust, fingerprint)
@@ -182,6 +184,7 @@ internal class MainCloudConversation(
     private var draft:CloudChatDraft?=null
     private var accepted:String?=null
     private var work:Job?=null
+    private var migration: Job? = null
     @Volatile private var serial=0L
     private var panel=0L
     private var accountRecallFloor: CloudAccountRecall? = null
@@ -327,6 +330,7 @@ internal class MainCloudConversation(
             continuationAvailable = client.continuationAvailable, accountRecallAvailable = client.accountRecallAvailable,
             accountMemoryControls = client.accountMemoryControls,
             runInputMaxUtf8Bytes = client.runInputMaxUtf8Bytes, note = note) }
+        startLegacyMigration(client, selectedProfile)
         if (client.supportsDeviceSessions) {
             val threads = client.listThreads()
             if (current() && api === client) data.update { it.copy(threadsLoaded = true, threads = threads) }
@@ -638,6 +642,8 @@ internal class MainCloudConversation(
         profileInvalid = profileInvalid, restoredProfile = restoredProfile, profileRevision = profileRevision
     )
     private fun clear(){
+        migration?.cancel()
+        migration = null
         serial++;panel++;accountEpoch++;work?.cancel();work=null;api=null;remote=null;draft=null;accepted=null
         accountRecallFloor = null
         modelLinks = emptyList()
@@ -709,16 +715,43 @@ internal class MainCloudConversation(
             }
         }
     }
-    fun migrationAccount(epoch: Long): String? = api?.takeIf {
-        state.value.connected && epoch == accountEpoch
-    }?.migrationScope()
-
-    suspend fun importLegacy(epoch: Long, account: String, part: LegacyPart): Boolean {
-        val client = checkNotNull(api)
-        check(migrationAccount(epoch) == account)
-        val imported = client.importLegacy(part)
-        check(client === api && migrationAccount(epoch) == account)
-        return imported
+    // Not a composer operation. Navigation and new turns must not cancel an import;
+    // logout or changing the server must cancel it, including in-flight HTTP calls.
+    private fun startLegacyMigration(client: CloudChatClient, target: MainCloudProfile) {
+        val run = migrate ?: return
+        val account = client.migrationScope() ?: return
+        val owner = legacyDigest("${target.origin.canonical}\n$account")
+        val epoch = accountEpoch
+        fun current() = accountEpoch == epoch && api === client && client.migrationScope() == account
+        migration = scope.launch {
+            for (wait in listOf(0L, 3_000L, 20_000L)) {
+                kotlinx.coroutines.delay(wait)
+                if (!current()) return@launch
+                val result = try {
+                    withContext(Dispatchers.IO) { run(owner, client) }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    LegacyResult(pending = true)
+                }
+                if (!current()) return@launch
+                data.update { it.copy(legacyPending = result.pending) }
+                if (result.changed) {
+                    try {
+                        val before = state.value.threads
+                        val threads = client.listThreads()
+                        if (current()) data.update {
+                            if (it.threads !== before) it else it.copy(threadsLoaded = true, threads = threads)
+                        }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        // The server already committed; a later catalog refresh can fetch it.
+                    }
+                }
+                if (!result.pending) return@launch
+            }
+        }
     }
 
     fun refreshThreadList(){

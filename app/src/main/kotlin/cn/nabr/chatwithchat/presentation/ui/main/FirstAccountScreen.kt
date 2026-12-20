@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -92,7 +93,7 @@ internal fun FirstAccountScreen(onContinue: (Boolean) -> Unit) {
             ) {
                 Image(painterResource(R.drawable.chatwithchat_icon_safe), null, Modifier.size(64.dp))
                 Text(if (registering) "创建 ChatWithChat 账号" else "登录 ChatWithChat", style = MaterialTheme.typography.headlineSmall)
-                Text("登录后可以在不同设备上继续云端对话，并按需开启账号记忆。", style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.legacy_login_notice), style = MaterialTheme.typography.bodyMedium)
                 if (state.profileInvalid) {
                     Text("云端地址或证书无效。请跳过，进入云聊天修复连接设置。", color = MaterialTheme.colorScheme.error)
                 } else if (state.restorePending) {

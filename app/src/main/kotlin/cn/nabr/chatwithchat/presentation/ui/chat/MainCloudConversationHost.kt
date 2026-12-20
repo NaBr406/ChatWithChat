@@ -2,6 +2,9 @@ package cn.nabr.chatwithchat.presentation.ui.chat
 
 import android.content.Context
 import cn.nabr.chatwithchat.R
+import cn.nabr.chatwithchat.data.cloud.AutomaticLegacyMigration
+import cn.nabr.chatwithchat.data.cloud.LegacyMigrationEntryPoint
+import dagger.hilt.android.EntryPointAccessors
 import cn.nabr.chatwithchat.data.cloud.CloudChatOrigin
 import cn.nabr.chatwithchat.data.cloud.CloudChatTlsTrust
 import cn.nabr.chatwithchat.data.cloud.MainCloudProfile
@@ -19,11 +22,17 @@ internal object MainCloudConversationHost {
 
     @Synchronized
     fun forApplication(context: Context): MainCloudConversation = controller ?: run {
-        val folder = context.applicationContext.noBackupFilesDir
+        val app = context.applicationContext
+        val folder = app.noBackupFilesDir
+        val migration = AutomaticLegacyMigration(File(app.filesDir, "legacy-account-migration-v1"))
         MainCloudConversation(
             CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             MainCloudProfileStore(File(folder, MAIN_CLOUD_PROFILE_FILE)),
             MainCloudSessionStore(File(folder, "cloud-session-v1")),
+            migrate = { owner, client ->
+                val entry = EntryPointAccessors.fromApplication(app, LegacyMigrationEntryPoint::class.java)
+                migration.run(owner, entry.legacySources(), client::importLegacy)
+            },
             initialProfile = {
                 val origin = CloudChatOrigin.parse("https://43.142.246.162:8787")
                 val pem = context.applicationContext.resources.openRawResource(R.raw.cwc_account_leaf).use { it.readBytes() }
