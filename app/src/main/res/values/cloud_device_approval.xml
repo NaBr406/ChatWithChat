@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cloud_device_search_title">Search the web on this device?</string>
+    <string name="cloud_device_search_message">Your configured search service will receive the query below. Results and links will be shared with this cloud chat and its model.</string>
+    <string name="cloud_device_time_title">Share the time on this device?</string>
+    <string name="cloud_device_time_message">This cloud chat and its model will receive the current date, time and time zone.</string>
+    <string name="cloud_device_page_title">Read this web page?</string>
+    <string name="cloud_device_page_message">This device will open the search result and share its text with the current cloud chat.</string>
+    <string name="cloud_device_location_title">Share this device’s location?</string>
+    <string name="cloud_device_location_message">Send the current coordinates and accuracy to this cloud chat and its model.</string>
+    <string name="cloud_device_calendar_title">Add this calendar event?</string>
+    <string name="cloud_device_alarm_title">Set this alarm?</string>
+    <string name="cloud_device_write_message">This will write directly to this device. The model will receive the outcome.</string>
+    <string name="cloud_device_create_task_title">Schedule a task on this device?</string>
+    <string name="cloud_device_update_task_title">Change this scheduled task?</string>
+    <string name="cloud_device_list_tasks_title">Share scheduled tasks?</string>
+    <string name="cloud_device_list_message">Share task instructions and schedules linked to this conversation with the current cloud model.</string>
+    <string name="cloud_device_task_message">The task will run on this device in a separate local chat, even after you sign out. Manage it in Scheduled tasks.</string>
+    <string name="cloud_device_document_title">Share a document?</string>
+    <string name="cloud_device_document_message">Only the extracted text of the file you choose will be shared. Text over 32 KB will not be sent.</string>
+    <string name="cloud_device_question_title">Answer a few questions?</string>
+    <string name="cloud_device_question_message">Your answers will be shared with the current cloud chat.</string>
+    <string name="cloud_device_choose">Choose file</string>
+    <string name="cloud_device_model_missing">No matching model is enabled on this device.</string>
+    <string name="cloud_device_title">Title</string>
+    <string name="cloud_device_start">Start</string>
+    <string name="cloud_device_end">End</string>
+    <string name="cloud_device_minutes">Duration (minutes)</string>
+    <string name="cloud_device_notes">Notes</string>
+    <string name="cloud_device_place">Location</string>
+    <string name="cloud_device_all_day">All day</string>
+    <string name="cloud_device_label">Label</string>
+    <string name="cloud_device_hour">Hour (0–23)</string>
+    <string name="cloud_device_minute">Minute</string>
+    <string name="cloud_device_days">Repeat (1 = Sun, 7 = Sat)</string>
+    <string name="cloud_device_schedule">Schedule</string>
+    <string name="cloud_device_enabled">Enabled</string>
+    <string name="cloud_device_task_number">Task</string>
+    <string name="cloud_device_prompt">Instructions</string>
+    <string name="cloud_device_offset">Skip</string>
+    <string name="cloud_device_yes">Yes</string>
+    <string name="cloud_device_no">No</string>
+    <string name="cloud_device_field">%1$s: %2$s</string>
+</resources>

@@ -15,16 +15,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -52,7 +54,11 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.schedule.ChatScheduledTask
+import cn.nabr.chatwithchat.presentation.common.AppleRed
+import cn.nabr.chatwithchat.presentation.common.HigActionDialog
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
+import cn.nabr.chatwithchat.presentation.common.settingsTextButtonColors
+import cn.nabr.chatwithchat.presentation.common.settingsTextFieldColors
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -230,49 +236,72 @@ private fun TaskDetails(
         Text(task.schedule + " · " + task.zoneId, style = MaterialTheme.typography.labelMedium)
         Text(task.prompt, Modifier.padding(vertical = 8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            TextButton(enabled = task.chatId != null, onClick = { editing = true }) { Text(stringResource(R.string.edit)) }
-            TextButton(enabled = task.chatId != null, onClick = { viewModel.toggle(task) }) {
+            TextButton(enabled = task.chatId != null, onClick = { editing = true }, colors = settingsTextButtonColors()) {
+                Text(stringResource(R.string.edit))
+            }
+            TextButton(enabled = task.chatId != null, onClick = { viewModel.toggle(task) }, colors = settingsTextButtonColors()) {
                 Text(stringResource(if (task.enabled) R.string.task_pause else R.string.task_enable))
             }
-            TextButton(onClick = { deleting = true }) { Text(stringResource(R.string.delete)) }
+            TextButton(onClick = { deleting = true }, colors = settingsTextButtonColors()) {
+                Text(stringResource(R.string.delete), color = AppleRed)
+            }
         }
     }
     if (editing) {
         var prompt by rememberSaveable { mutableStateOf(task.prompt) }
         var schedule by rememberSaveable { mutableStateOf(task.schedule) }
-        AlertDialog(onDismissRequest = { editing = false }, title = { Text(task.title) }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val textFieldColors = settingsTextFieldColors()
+        HigActionDialog(
+            title = task.title,
+            message = null,
+            primaryActionLabel = stringResource(R.string.save),
+            onPrimaryAction = { viewModel.edit(task, prompt, schedule) { editing = false } },
+            onDismissRequest = { editing = false },
+            secondaryActionLabel = stringResource(R.string.cancel),
+            onSecondaryAction = { editing = false },
+            isPrimaryActionEnabled = prompt.isNotBlank() && schedule.isNotBlank(),
+            maxWidth = 400.dp
+        ) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = prompt,
                     onValueChange = { prompt = it },
+                    modifier = Modifier.fillMaxWidth(),
                     maxLines = 8,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = textFieldColors,
                     label = { Text(stringResource(R.string.task_prompt)) }
                 )
                 OutlinedTextField(
                     value = schedule,
                     onValueChange = { schedule = it },
+                    modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = textFieldColors,
                     label = { Text(stringResource(R.string.task_schedule)) },
                     supportingText = { Text(stringResource(R.string.task_schedule_examples)) }
                 )
             }
-        }, confirmButton = {
-            TextButton(enabled = prompt.isNotBlank() && schedule.isNotBlank(), onClick = {
-                viewModel.edit(task, prompt, schedule) { editing = false }
-            }) { Text(stringResource(R.string.save)) }
-        }, dismissButton = { TextButton(onClick = { editing = false }) { Text(stringResource(R.string.cancel)) } })
+        }
     }
     if (deleting) {
-        AlertDialog(
-            onDismissRequest = { deleting = false },
-            title = { Text(stringResource(R.string.task_delete, task.title)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.delete(task)
-                    deleting = false
-                }) { Text(stringResource(R.string.delete)) }
+        HigActionDialog(
+            title = stringResource(R.string.task_delete, task.title),
+            message = null,
+            primaryActionLabel = stringResource(R.string.delete),
+            primaryActionColor = AppleRed,
+            onPrimaryAction = {
+                viewModel.delete(task)
+                deleting = false
             },
-            dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.cancel)) } }
+            onDismissRequest = { deleting = false },
+            secondaryActionLabel = stringResource(R.string.cancel),
+            onSecondaryAction = { deleting = false }
         )
     }
 }

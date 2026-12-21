@@ -1,0 +1,25 @@
+<resources>
+    <string name="skill_account_library">Account skills</string>
+    <string name="skill_on_device">On this device</string>
+    <string name="skill_account_empty">Tap the cloud beside a local skill to sync it to your account.</string>
+    <string name="skill_sync_title">Sync skill package?</string>
+    <string name="skill_sync_named">Sync “%1$s” to account</string>
+    <string name="skill_sync_notice">%1$s\n\nThe names, instructions, dependency types and directly referenced text below will be stored as plain text on the account server, accessible to other signed-in devices. The original archive and scripts are excluded. This does not grant tool permissions. Check for private content.\n\nThe model receives the selected content when used. Chat selections sync across devices. A one-time selection applies only to this request.</string>
+    <string name="skill_upload_unavailable">Cannot sync. Check the content, references, size and possible embedded secrets.</string>
+    <string name="skill_sync_failed">Could not sync skills. Refresh and try again.</string>
+    <string name="skill_sync_changed">Could not verify chat skills. Refresh the chat and try again.</string>
+    <string name="skill_import_first">No skills yet</string>
+    <string name="skill_remove_named">Remove account skill “%1$s”</string>
+    <string name="skill_revoke_title">Remove “%1$s”?</string>
+    <string name="skill_revoke_notice">This deletes the account package and its references and disables it in all chats. The original local copy remains. Messages already sent cannot be recalled.</string>
+    <string name="skill_update_title">Save a new version of “%1$s”?</string>
+    <string name="skill_update_notice">Older versions remain available. Existing chats keep their selected version until you choose another.</string>
+    <string name="skill_already_saved">This version is already in your account.</string>
+    <string name="skill_original_device">Original device or version required</string>
+    <string name="skill_unavailable_device">A skill requires the original device or version. Disable it here or continue on the original device.</string>
+    <string name="skill_dep_scripts">Scripts</string>
+    <string name="skill_dep_tools">Device tools</string>
+    <string name="skill_dep_mcp">MCP</string>
+    <string name="skill_needs_device">Depends on %1$s. Only text is backed up. Use the original device. Scripts and tools are not run automatically.</string>
+    <string name="skill_backup_only">%1$s · Backup only</string>
+</resources>

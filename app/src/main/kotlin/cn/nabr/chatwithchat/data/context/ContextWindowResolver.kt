@@ -138,10 +138,10 @@ enum class ContextWindowSource {
     /** A curated model-family value maintained in [ModelContextWindowTable]. */
     MODEL_TABLE,
 
-    /** The provider-specific conservative default because no trusted value was available. */
+    /** The provider default because no trusted value was available. */
     PROVIDER_FALLBACK,
 
-    /** Ollama always uses its conservative default because the OpenAI-compatible endpoint hides num_ctx. */
+    /** Ollama always uses the provider default because the OpenAI-compatible endpoint hides num_ctx. */
     OLLAMA_FALLBACK;
 
     val isEstimated: Boolean
@@ -160,7 +160,8 @@ data class ContextWindowResolution(
  *
  * Kept intentionally small and conservative, and deliberately centralised in one place: it *will*
  * go stale. An unknown or newly released family must fall through to the provider fallback rather
- * than be guessed at. Add entries only for windows confirmed against provider documentation.
+ * than be guessed at. Do not assign smaller windows from legacy name prefixes: leave these
+ * estimated so an explicit user fallback or provider discovery can supply the actual value.
  */
 internal object ModelContextWindowTable {
 
@@ -174,9 +175,7 @@ internal object ModelContextWindowTable {
         "o4" to 200_000,
         "o3" to 200_000,
         "o1" to 200_000,
-        "gpt-4-turbo" to 128_000,
-        "gpt-4" to 8_192,
-        "gpt-3.5-turbo" to 16_385
+        "gpt-4-turbo" to 128_000
     )
 
     /**
@@ -186,19 +185,11 @@ internal object ModelContextWindowTable {
      */
     private val CUSTOM_FAMILIES: List<Pair<String, Int>> = listOf(
         // DeepSeek's current v4 API documentation lists a 1M input context for both models.
-        // Keep the entries ahead of the older 64K v3 families so model discovery fallback does
-        // not collapse these models to the generic Custom-provider window.
         "deepseek-v4-flash" to 1_000_000,
         "deepseek-v4-pro" to 1_000_000,
-        "deepseek-reasoner" to 65_536,
-        "deepseek-chat" to 65_536,
-        "qwen3" to 32_768,
-        "qwen2.5" to 32_768,
         "glm-4" to 128_000,
         "kimi-k2" to 128_000,
-        "moonshot-v1-128k" to 128_000,
-        "moonshot-v1-32k" to 32_768,
-        "moonshot-v1-8k" to 8_192
+        "moonshot-v1-128k" to 128_000
     )
 
     fun lookup(clientType: ClientType, model: String): Int? {

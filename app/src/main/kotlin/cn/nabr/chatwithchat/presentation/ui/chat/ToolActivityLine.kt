@@ -27,6 +27,7 @@ import cn.nabr.chatwithchat.presentation.common.AppleGreen
 import cn.nabr.chatwithchat.presentation.common.AppleRed
 import cn.nabr.chatwithchat.presentation.common.HigActionDialog
 import cn.nabr.chatwithchat.presentation.common.LocalToolPermissionRequester
+import cn.nabr.chatwithchat.presentation.common.SettingsMaterialGroup
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 
 private const val WEB_SEARCH_TOOL = "web_search"
@@ -38,10 +39,13 @@ private const val SET_ALARM_TOOL = "set_alarm"
 private const val ASK_USER_QUESTION_TOOL = "ask_user_question"
 private const val TOOL_PERMISSION_DENIED = "tool_permission_denied"
 
-internal fun ToolProgressState.orbState(): OrbState = when (toolName) {
-    WEB_SEARCH_TOOL, "search_memory", "search_conversations", "discover_tools" -> OrbState.Searching
-    ASK_USER_QUESTION_TOOL -> OrbState.Waiting
-    else -> OrbState.Working
+internal fun ToolProgressState.orbState(): OrbState {
+    if (status == ToolProgressStatus.Waiting) return OrbState.Waiting
+    return when (toolName) {
+        WEB_SEARCH_TOOL, "search_memory", "search_conversations", "discover_tools" -> OrbState.Searching
+        ASK_USER_QUESTION_TOOL -> OrbState.Waiting
+        else -> OrbState.Working
+    }
 }
 
 @Composable
@@ -75,8 +79,24 @@ internal fun RequestToolPermissionsForLiveFailure(
 @Composable
 internal fun ToolActivityLine(
     state: ToolProgressState,
-    onRetryAfterPermission: (() -> Unit)?
+    onRetryAfterPermission: (() -> Unit)?,
+    asCard: Boolean = false
 ) {
+    if (asCard) {
+        SettingsMaterialGroup {
+            Text(
+                text = state.annotationText(isPermissionGranted = false),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (state.status == ToolProgressStatus.Failed) {
+                    MaterialTheme.colorScheme.error
+                } else settingsMaterialColors().secondaryLabel,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        return
+    }
     val toolPermissionRequester = LocalToolPermissionRequester.current
     var showPermissionRationale by remember(state.toolName, state.label) { mutableStateOf(false) }
     var isPermissionGranted by remember(state.toolName, state.label, state.errorCode) { mutableStateOf(false) }
@@ -132,6 +152,7 @@ private fun ToolProgressState.annotationColor(isPermissionGranted: Boolean): Col
 
 @Composable
 internal fun ToolProgressState.primaryText(): String = when (status) {
+    ToolProgressStatus.Waiting -> stringResource(R.string.cloud_tool_waiting)
     ToolProgressStatus.Running -> when (toolName) {
         WEB_SEARCH_TOOL -> stringResource(R.string.tool_web_search_running)
         FETCH_URL_TOOL -> stringResource(R.string.tool_fetch_url_running)
@@ -180,6 +201,7 @@ private fun ToolProgressState.secondaryText(isPermissionGranted: Boolean): Strin
     }
     ToolProgressStatus.Running,
     ToolProgressStatus.Finished -> label.ifBlank { if (hasSpecificStatusText()) "" else toolDisplayName() }
+    ToolProgressStatus.Waiting,
     ToolProgressStatus.Interrupted -> label.ifBlank { toolDisplayName() }
 }
 

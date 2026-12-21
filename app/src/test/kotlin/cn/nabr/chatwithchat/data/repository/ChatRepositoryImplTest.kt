@@ -347,6 +347,41 @@ class ChatRepositoryImplTest {
     }
 
     @Test
+    fun `anthropic streams thinking block start before deltas and answer in both modes`() = runBlocking {
+        for (mode in listOf(ToolCallingMode.Off, ToolCallingMode.Auto)) {
+            val receivedStart = CompletableDeferred<Unit>()
+            val stream = flow<MessageResponseChunk> {
+                emit(anthropicMessageStart(10, 0, 0))
+                emit(ContentStartResponseChunk(0, ContentBlock(ContentBlockType.THINKING, thinking = "First")))
+                withTimeout(5_000) { receivedStart.await() }
+                emit(ContentDeltaResponseChunk(0, ContentBlock(ContentBlockType.THINKING_DELTA, thinking = " part")))
+                emit(ContentDeltaResponseChunk(0, ContentBlock(ContentBlockType.SIGNATURE_DELTA, thinking = "ignored")))
+                emit(ContentStartResponseChunk(1, ContentBlock(ContentBlockType.THINKING, thinking = "")))
+                emit(ContentDeltaResponseChunk(1, ContentBlock(ContentBlockType.THINKING_DELTA, thinking = " next")))
+                emit(ContentDeltaResponseChunk(2, ContentBlock(ContentBlockType.DELTA, text = "Answer")))
+                emit(anthropicMessageDelta(5, StopReason.END_TURN))
+            }
+            val states = mutableListOf<ApiState>()
+            createRepository(
+                anthropicAPI = RecordingAnthropicAPI(mutableListOf(stream)),
+                settingRepository = settingRepository(WebSearchMode.Off, mode)
+            ).completeChat(
+                listOf(MessageV2(content = "Hi", platformType = null)),
+                emptyList(),
+                anthropicPlatform()
+            ).collect { state ->
+                if (state == ApiState.Thinking("First")) receivedStart.complete(Unit)
+                states += state
+            }
+            assertEquals(
+                listOf(ApiState.Thinking("First"), ApiState.Thinking(" part"), ApiState.Thinking(" next"), ApiState.Success("Answer")),
+                states.filter { it is ApiState.Thinking || it is ApiState.Success }
+            )
+            assertFalse(states.any { it is ApiState.Error })
+        }
+    }
+
+    @Test
     fun `anthropic output cap continues in plain and native tool modes`() = runBlocking {
         for (mode in listOf(ToolCallingMode.Off, ToolCallingMode.Auto)) {
             val api = RecordingAnthropicAPI(
@@ -723,6 +758,33 @@ class ChatRepositoryImplTest {
             ),
             states.withoutUsageUpdates()
         )
+    }
+
+    @Test
+    fun `compatible thinking streams once before content in plain and native tool modes`() = runBlocking {
+        for (mode in listOf(ToolCallingMode.Off, ToolCallingMode.Auto)) {
+            val api = RecordingOpenAIAPI(
+                chatCompletionResponses = mutableListOf(
+                    flowOf(
+                        ChatCompletionChunk(choices = listOf(Choice(0, Delta(thinking = "Plan")))),
+                        ChatCompletionChunk(choices = listOf(Choice(0, Delta(reasoning = " once", thinking = " once", content = "Answer"), "stop")))
+                    )
+                )
+            )
+            val states = createRepository(
+                openAIAPI = api,
+                settingRepository = settingRepository(WebSearchMode.Off, mode)
+            ).completeChat(
+                listOf(MessageV2(content = "Hi", platformType = null)),
+                emptyList(),
+                customPlatform().copy(toolCallStrategy = ToolCallStrategy.NATIVE)
+            ).toList()
+            assertEquals(
+                listOf(ApiState.Thinking("Plan"), ApiState.Thinking(" once"), ApiState.Success("Answer")),
+                states.filter { it is ApiState.Thinking || it is ApiState.Success }
+            )
+            assertFalse(states.any { it is ApiState.Error })
+        }
     }
 
     @Test
@@ -1772,6 +1834,23 @@ class ChatRepositoryImplTest {
 
         assertEquals(listOf(ApiState.Loading, ApiState.Done), states.withoutUsageUpdates())
         assertEquals(1, openAIAPI.streamChatCompletionCalls)
+    }
+
+    @Test
+    fun `unknown compatible model retains a recent turn beyond the old 6k cap`() = runBlocking {
+        val api = RecordingOpenAIAPI()
+        val platform = customPlatform()
+        val prior = "previous-note " + " hello".repeat(7_500)
+        createRepository(openAIAPI = api).completeChat(
+            userMessages = listOf(MessageV2(id = 1, content = prior, platformType = null),
+                MessageV2(id = 2, content = "continue", platformType = null)),
+            assistantMessages = listOf(listOf(MessageV2(id = 3, content = "saved", platformType = platform.uid))),
+            platform = platform
+        ).toList()
+        val raw = checkNotNull(api.lastChatCompletionRequest).messages.drop(1).flatMap { message ->
+            message.content.filterIsInstance<OpenAITextContent>().map { it.text }
+        }
+        assertEquals(listOf(prior, "saved", "continue"), raw)
     }
 
     @Test
@@ -5629,13 +5708,13 @@ class ChatRepositoryImplTest {
         val EXPECTED_STICKER_BASELINE_ROWS = listOf(
             // Raw serialized requests include the core prompt and the rich catalog in every round that
             // can answer the user, with content-scoped JSON instructions in the fallback protocol.
-            "sticker-request-baseline|custom_json|3|2|42312,42372,41625|14310,14221,13896|40794,40842,40128|67,67,67|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|ollama_json|3|2|42308,42368,41621|14313,14224,13899|40794,40842,40128|67,67,67|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|groq_json|3|2|42363,42423,41676|14327,14238,13913|40794,40842,40128|67,67,67|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|openai_responses|3|2|42060,42207,42078|13311,13313,13305|39834,39894,39985|42,42,42|0,0,0|803,361,330|0,479,334|2,1,2|2|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|openrouter_native|3|2|42203,42343,42275|14486,14464,14488|39834,39893,39984|67,67,67|0,0,0|829,374,356|0,509,366|2,1,2|2|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|anthropic_native|3|2|42056,42211,42100|14459,14439,14455|39834,39894,39985|67,67,67|0,0,0|742,331,270|0,502,359|2,1,2|2|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|google_native|3|2|42028,42180,42055|14448,14426,14441|39834,39893,39984|51,51,51|0,0,0|707,327,235|0,460,334|2,1,2|2|30/3/33|60/6/66|3|1"
+            "sticker-request-baseline|custom_json|3|2|42299,42359,41612|14298,14209,13884|40781,40829,40115|67,67,67|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|ollama_json|3|2|42335,42395,41648|14309,14220,13895|40781,40829,40115|67,67,67|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|groq_json|3|2|42350,42410,41663|14315,14226,13901|40781,40829,40115|67,67,67|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|openai_responses|3|2|42047,42194,42065|13302,13304,13296|39821,39881,39972|42,42,42|0,0,0|803,361,330|0,479,334|2,1,2|2|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|openrouter_native|3|2|42190,42330,42262|14474,14452,14476|39821,39880,39971|67,67,67|0,0,0|829,374,356|0,509,366|2,1,2|2|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|anthropic_native|3|2|42043,42198,42087|14447,14427,14443|39821,39881,39972|67,67,67|0,0,0|742,331,270|0,502,359|2,1,2|2|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|google_native|3|2|42015,42167,42042|14436,14414,14429|39821,39880,39971|51,51,51|0,0,0|707,327,235|0,460,334|2,1,2|2|30/3/33|60/6/66|3|1"
         )
 
         /**
@@ -6402,7 +6481,7 @@ class ChatRepositoryImplTest {
         )
     }
 
-    // 运行时上下文里的日期和时区随机器和当天变化，基线统计的是字符数和 token 数，所以先归一成固定串。
+    // Normalize the per-turn date, device clock and zone; compare the remaining request verbatim.
     private fun normalizeBaselinePayload(value: String): String = BASELINE_RUNTIME_DATE_TIME_REGEX.replace(
         value,
         "2000-01-01 星期六（Asia/Shanghai）"

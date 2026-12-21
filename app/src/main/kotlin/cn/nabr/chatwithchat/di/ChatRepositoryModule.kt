@@ -7,6 +7,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import cn.nabr.chatwithchat.data.context.ContextBuilder
+import cn.nabr.chatwithchat.data.context.ContextWindowResolver
 import cn.nabr.chatwithchat.data.database.ChatDatabaseV2
 import cn.nabr.chatwithchat.data.database.dao.ChatPlatformModelV2Dao
 import cn.nabr.chatwithchat.data.database.dao.ChatRoomDao
@@ -51,6 +52,7 @@ object ChatRepositoryModule {
         googleAPI: GoogleAPI,
         attachmentUploadCoordinator: cn.nabr.chatwithchat.data.repository.AttachmentUploadCoordinator,
         contextBuilder: ContextBuilder,
+        contextWindowResolver: ContextWindowResolver,
         toolLoopOrchestrator: ToolLoopOrchestrator,
         searchDecisionService: SearchDecisionService,
         promptTraceStore: PromptTraceStore,
@@ -72,6 +74,7 @@ object ChatRepositoryModule {
         attachmentUploadCoordinator,
         contextBuilder,
         toolLoopOrchestrator,
+        contextWindowResolver = contextWindowResolver,
         searchDecisionService = searchDecisionService,
         chatDatabaseV2 = chatDatabaseV2,
         promptTraceStore = promptTraceStore,

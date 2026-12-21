@@ -1,0 +1,5 @@
+<resources>
+    <string name="account_use_ollama">使用本机 Ollama</string>
+    <string name="account_unpair_ollama">取消本机授权</string>
+    <string name="account_ollama_notice">这台设备将通过 %1$s 生成回复。聊天和回复仍会同步到账号。请确认网络可信，并在生成期间保持设备在线。</string>
+</resources>

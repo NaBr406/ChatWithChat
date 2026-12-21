@@ -4,16 +4,19 @@ import android.content.Context
 import androidx.room.withTransaction
 import cn.nabr.chatwithchat.data.attachment.DocumentPromptComposer
 import cn.nabr.chatwithchat.data.attachment.DocumentTextExtractor
+import cn.nabr.chatwithchat.data.context.ContextBudget
 import cn.nabr.chatwithchat.data.context.ContextBuildResult
 import cn.nabr.chatwithchat.data.context.ContextBuilder
 import cn.nabr.chatwithchat.data.context.ContextCheckpointRepository
 import cn.nabr.chatwithchat.data.context.ContextFoldScheduler
+import cn.nabr.chatwithchat.data.context.ContextTokenCounter
 import cn.nabr.chatwithchat.data.context.ContextWindowResolver
 import cn.nabr.chatwithchat.data.context.ConversationContext
 import cn.nabr.chatwithchat.data.context.ConversationTurn
 import cn.nabr.chatwithchat.data.context.NativeCompactionExchange
 import cn.nabr.chatwithchat.data.context.OpenAINativeCompactionService
 import cn.nabr.chatwithchat.data.context.ProviderContextPolicy
+import cn.nabr.chatwithchat.data.context.resolveContextWindowWithoutPersistence
 import cn.nabr.chatwithchat.data.context.semanticAssistantContent
 import cn.nabr.chatwithchat.data.database.ChatDatabaseV2
 import cn.nabr.chatwithchat.data.database.dao.ChatPlatformModelV2Dao
@@ -230,7 +233,7 @@ class ChatRepositoryImpl @Inject constructor(
     private val promptTraceStore: PromptTraceStore = PromptTraceStore(),
     private val chatHistoryIndexCoordinator: ChatHistoryIndexCoordinator? = null,
     // Nullable legacy constructor options kept compatible with historical tests.
-    // The app's Hilt graph does not provide them; ordinary context stays raw/recent.
+    // The app provides the window resolver even when local checkpoints are disabled.
     private val contextCheckpointRepository: ContextCheckpointRepository? = null,
     private val contextWindowResolver: ContextWindowResolver? = null,
     private val contextFoldScheduler: ContextFoldScheduler? = null,
@@ -1888,9 +1891,7 @@ class ChatRepositoryImpl @Inject constructor(
                         emitToolRoundStates(
                             states = reasoningParser.append(
                                 contentChunk = choice.delta.content,
-                                reasoningChunk = choice.delta.reasoningContent
-                                    ?.takeIf { it.isNotEmpty() }
-                                    ?: choice.delta.reasoning
+                                reasoningChunk = choice.delta.reasoningText
                             ),
                             markupFilter = markupFilter,
                             outputText = outputText
@@ -2333,25 +2334,16 @@ class ChatRepositoryImpl @Inject constructor(
                     }
                     else -> {}
                 }
+                chunk.thinkingStateOrNull()?.let { emit(it) }
                 when (chunk) {
                     is MessageStartResponseChunk -> emit(ApiState.ResponseStarted)
-                    is ContentDeltaResponseChunk -> {
-                        when (chunk.delta.type) {
-                            ContentBlockType.THINKING_DELTA -> {
-                                chunk.delta.thinking?.let { emit(ApiState.Thinking(it)) }
-                            }
-
-                            ContentBlockType.DELTA -> {
-                                chunk.delta.text?.let { text ->
-                                    emitToolRoundStates(
-                                        states = listOf(ApiState.Success(text)),
-                                        markupFilter = markupFilter,
-                                        outputText = outputText
-                                    )
-                                }
-                            }
-
-                            else -> {}
+                    is ContentDeltaResponseChunk -> if (chunk.delta.type == ContentBlockType.DELTA) {
+                        chunk.delta.text?.let { text ->
+                            emitToolRoundStates(
+                                states = listOf(ApiState.Success(text)),
+                                markupFilter = markupFilter,
+                                outputText = outputText
+                            )
                         }
                     }
 
@@ -3101,7 +3093,9 @@ class ChatRepositoryImpl @Inject constructor(
                                 clearThinking = reasoningParameters.openAICompatibleClearThinking
                             )
                         },
-                        streamOptions = chatCompletionStreamOptionsFor(platform)
+                        streamOptions = if (platform.requestClientType == ClientType.OLLAMA && platform.stream) {
+                            ChatCompletionStreamOptions()
+                        } else chatCompletionStreamOptionsFor(platform)
                     ),
                     sources = emptyList()
                 )
@@ -3130,9 +3124,7 @@ class ChatRepositoryImpl @Inject constructor(
                                 }
                                 reasoningParser.append(
                                     contentChunk = delta?.content,
-                                    reasoningChunk = delta?.reasoningContent
-                                        ?.takeIf { it.isNotEmpty() }
-                                        ?: delta?.reasoning
+                                    reasoningChunk = delta?.reasoningText
                                 ).forEach { state ->
                                     if (state is ApiState.Success) {
                                         outputText.append(state.textChunk)
@@ -3179,8 +3171,19 @@ class ChatRepositoryImpl @Inject constructor(
         userMessages: List<MessageV2>,
         assistantMessages: List<List<MessageV2>>,
         platform: PlatformV2,
+        runtime: String
     ): ConversationContext {
-        val policy = ProviderContextPolicy.forClientType(platform.requestClientType)
+        val base = ProviderContextPolicy.forClientType(platform.requestClientType)
+        // The raw history path used to cap all compatible servers at 6K even when a larger
+        // model window was known. Preserve the recent-turn and image rules, not that token cap.
+        val policy = if (userMessages.size <= 1) base else {
+            val window = contextWindowResolver?.resolve(platform)
+                ?: resolveContextWindowWithoutPersistence(platform.requestClientType, platform.model).tokens
+            val budget = ContextBudget.of(window, base)
+            val prompt = chatSystemPrompt(platform.systemPrompt, runtime, null, null).orEmpty()
+            val promptCost = ContextTokenCounter.forPlatform(platform).estimateText(prompt) + 4
+            base.copy(maxContextTokens = (budget.effectiveInputBudget - promptCost).coerceAtLeast(0), summaryTokenBudget = 0)
+        }
         val conversationContext = contextBuilder.buildContext(
             userMessages, assistantMessages, platform, policy, includeOmittedSummary = false
         )
@@ -3203,9 +3206,10 @@ class ChatRepositoryImpl @Inject constructor(
         platform: PlatformV2
     ): ProviderConversationSnapshot {
         indexVisualAssetsForMessages(userMessages + assistantMessages.flatten())
+        val runtime = currentRuntimeContextPrompt()
         return ProviderConversationSnapshot(
-            context = buildConversationContext(userMessages, assistantMessages, platform),
-            runtimeContextPrompt = currentRuntimeContextPrompt(),
+            context = buildConversationContext(userMessages, assistantMessages, platform, runtime),
+            runtimeContextPrompt = runtime,
             managedContext = null
         )
     }
@@ -3557,22 +3561,13 @@ class ChatRepositoryImpl @Inject constructor(
                     val outputText = StringBuilder()
                     anthropicAPI.streamChatMessage(prepared.request, platform.timeout, platform.providerEndpoint(traceContext.chatId)).collect { chunk ->
                         chunks += chunk
+                        chunk.thinkingStateOrNull()?.let { emit(it) }
                         when (chunk) {
                             is MessageStartResponseChunk -> emit(ApiState.ResponseStarted)
-                            is cn.nabr.chatwithchat.data.dto.anthropic.response.ContentDeltaResponseChunk -> {
-                                when (chunk.delta.type) {
-                                    cn.nabr.chatwithchat.data.dto.anthropic.response.ContentBlockType.THINKING_DELTA -> {
-                                        chunk.delta.thinking?.let { emit(ApiState.Thinking(it)) }
-                                    }
-
-                                    cn.nabr.chatwithchat.data.dto.anthropic.response.ContentBlockType.DELTA -> {
-                                        chunk.delta.text?.let { text ->
-                                            outputText.append(text)
-                                            emit(ApiState.Success(text))
-                                        }
-                                    }
-
-                                    else -> {}
+                            is ContentDeltaResponseChunk -> if (chunk.delta.type == ContentBlockType.DELTA) {
+                                chunk.delta.text?.let { text ->
+                                    outputText.append(text)
+                                    emit(ApiState.Success(text))
                                 }
                             }
 
@@ -4434,10 +4429,7 @@ private data class OpenAIChatCompletionsNativeRound(
 private fun List<ChatCompletionChunk>.toolContinuationReasoning(): String = asSequence()
     .flatMap { chunk -> chunk.choices.orEmpty().asSequence() }
     .filter { choice -> choice.index == 0 }
-    .mapNotNull { choice ->
-        choice.delta.reasoningContent?.takeIf { content -> content.isNotEmpty() }
-            ?: choice.delta.reasoning?.takeIf { content -> content.isNotEmpty() }
-    }
+    .mapNotNull { it.delta.reasoningText }
     .joinToString(separator = "")
 
 /**
@@ -4504,6 +4496,15 @@ private data class AnthropicNativeRound(
     val lostToolCallEvidence: LostToolCallEvidence,
     val usage: TokenUsageRecord?
 )
+
+private fun MessageResponseChunk.thinkingStateOrNull(): ApiState.Thinking? {
+    val text = when (this) {
+        is ContentStartResponseChunk -> contentBlock.takeIf { it.type == ContentBlockType.THINKING }?.thinking
+        is ContentDeltaResponseChunk -> delta.takeIf { it.type == ContentBlockType.THINKING_DELTA }?.thinking
+        else -> null
+    }
+    return text?.takeIf { it.isNotEmpty() }?.let { ApiState.Thinking(it) }
+}
 
 /**
  * Whether the message stopped for [reason].
@@ -4628,7 +4629,7 @@ private fun List<MessageSourceMetadata>.dedupeMessageSources(): List<MessageSour
  * 平台提示词和 Skill 随用户配置变化，运行时日期按天变化，记忆、摘要和额外指令每轮都可能不同。
  * 富文本契约约有 37K 字符，此前排在最后，位于每轮都变的记忆之后，因此永远落在缓存前缀之外。
  */
-private fun chatSystemPrompt(
+internal fun chatSystemPrompt(
     platformSystemPrompt: String?,
     runtimeContextPrompt: String?,
     memoryPrompt: String?,
@@ -4649,19 +4650,15 @@ private fun chatSystemPrompt(
 
 internal fun mergeSystemPrompt(basePrompt: String?, memoryPrompt: String?): String? = mergePromptSections(basePrompt, memoryPrompt)
 
-/**
- * 运行时上下文位于系统提示词的开头，而供应商的提示词缓存只认逐字节相同的前缀。此前这里带着秒和纳秒
- * （ISO_OFFSET_DATE_TIME），于是每次请求的前缀都是新的，缓存永远命中不了——OpenAI 的缓存命中率因此恒为 0%。
- * 现在只到日期，同一天内前缀保持不变，缓存才有机会复用。既然不再提供具体时刻，就明确说明这一点，
- * 而不是让模型拿日期去回答"现在几点"。文案也要压到和原来相当的长度：它进入每一次请求，字数直接算进输入 token。
- */
+/** Capture the sending device's clock once per request, after the stable prompt prefix. */
 internal fun currentRuntimeContextPrompt(): String {
-    val zone = ZoneId.systemDefault()
-    val today = ZonedDateTime.now(zone)
+    val now = ZonedDateTime.now(ZoneId.systemDefault())
     return "运行时上下文：\n" +
-        "- 当前本地日期：${today.format(RUNTIME_CONTEXT_DATE_FORMATTER)}（${zone.id}），不含具体时刻。\n" +
-        "- 日期、星期、时区问题用此上下文，不要外部查询；时刻未知时如实说明。"
+        "- 当前本地日期：${now.format(RUNTIME_CONTEXT_DATE_FORMATTER)}（${now.zone.id}，${now.format(RUNTIME_CONTEXT_TIME_FORMATTER)}）。\n" +
+        "- 日期、星期、时区和发送时刻以此为准，不要查询外部服务。"
 }
+
+private val RUNTIME_CONTEXT_TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm XXX", Locale.ROOT)
 
 private val RUNTIME_CONTEXT_DATE_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyy-MM-dd EEEE", Locale.SIMPLIFIED_CHINESE)

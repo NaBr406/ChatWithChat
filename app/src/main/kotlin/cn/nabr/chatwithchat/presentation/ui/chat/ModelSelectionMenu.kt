@@ -71,12 +71,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import cn.nabr.chatwithchat.R
+import cn.nabr.chatwithchat.data.cloud.CloudModelRef
+import cn.nabr.chatwithchat.data.cloud.onDevice
+import cn.nabr.chatwithchat.data.database.entity.PlatformV2
 import cn.nabr.chatwithchat.data.model.AvailableChatModel
+import cn.nabr.chatwithchat.data.model.ClientType
 import cn.nabr.chatwithchat.data.model.ReasoningCapability
 import cn.nabr.chatwithchat.data.model.ReasoningCapabilityProfile
 import cn.nabr.chatwithchat.data.model.ReasoningMode
 import cn.nabr.chatwithchat.data.model.reasoningCapabilityForModel
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
+import java.net.URI
 import kotlin.math.roundToInt
 
 data class ModelSelectionOption(
@@ -85,9 +90,12 @@ data class ModelSelectionOption(
     val model: String,
     val subtitle: String? = null,
     val selected: Boolean = false,
+    val isCloud: Boolean = false,
+    val accountEpoch: Long? = null,
     val reasoningCapability: ReasoningCapabilityProfile = ReasoningCapabilityProfile(
         capability = ReasoningCapability.UNKNOWN
-    )
+    ),
+    val isAccountDefault: Boolean = false
 )
 
 @Composable
@@ -104,7 +112,7 @@ fun ModelSelectionMenu(
     var isDialogComposed by remember { mutableStateOf(false) }
     var anchorBottomPx by remember { mutableIntStateOf(0) }
     val canOpen = enabled && options.isNotEmpty()
-    val selectedOption = options.firstOrNull { it.selected } ?: options.firstOrNull()
+    val selectedOption = options.firstOrNull { it.selected } ?: options.firstOrNull()?.takeUnless { it.isCloud || it.accountEpoch != null }
     val contentColor = if (canOpen) {
         MaterialTheme.colorScheme.onSurface
     } else {
@@ -138,7 +146,7 @@ fun ModelSelectionMenu(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = label,
+                text = if (selectedOption?.isCloud == true && selectedOption.model.isEmpty()) stringResource(R.string.cloud_default_model) else label,
                 modifier = Modifier.weight(1f, fill = false),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -167,7 +175,10 @@ fun ModelSelectionMenu(
                 selectedReasoningMode = selectedReasoningMode,
                 onDismissRequest = { expanded = false },
                 onDismissed = { isDialogComposed = false },
-                onOptionSelected = onOptionSelected,
+                onOptionSelected = { option ->
+                    if (option.isCloud || selectedOption?.isCloud == true) expanded = false
+                    onOptionSelected(option)
+                },
                 onReasoningModeSelected = { reasoningMode ->
                     expanded = false
                     onReasoningModeSelected(reasoningMode)
@@ -276,7 +287,6 @@ private fun ColumnScope.ModelSelectionPopup(
     var isReasoningExpanded by remember(activeSelection) { mutableStateOf(false) }
     val activeOption = options.firstOrNull { it.selectionKey == activeSelection }
         ?: initiallySelectedOption
-        ?: options.firstOrNull()
 
     Spacer(modifier = Modifier.heightIn(min = 4.dp))
     options.forEach { option ->
@@ -290,16 +300,22 @@ private fun ColumnScope.ModelSelectionPopup(
         )
     }
 
+    if (activeOption == null) return
+    val capability = activeOption.reasoningCapability
+    if (activeOption.isCloud && !capability.isConfigurable) return
+    val displayedMode = if (activeOption.isCloud && selectedReasoningMode !in capability.supportedModes) {
+        ReasoningMode.AUTO
+    } else {
+        selectedReasoningMode
+    }
     HorizontalDivider(
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         color = materialColors.separator
     )
 
-    val capability = activeOption?.reasoningCapability
-        ?: ReasoningCapabilityProfile(ReasoningCapability.UNKNOWN)
     ReasoningControlRow(
         capability = capability,
-        selectedReasoningMode = selectedReasoningMode,
+        selectedReasoningMode = displayedMode,
         expanded = isReasoningExpanded,
         onClick = { isReasoningExpanded = !isReasoningExpanded }
     )
@@ -326,7 +342,7 @@ private fun ColumnScope.ModelSelectionPopup(
                 ReasoningModeRow(
                     reasoningMode = reasoningMode,
                     capability = capability.capability,
-                    isSelected = reasoningMode == selectedReasoningMode,
+                    isSelected = reasoningMode == displayedMode,
                     onClick = { onReasoningModeSelected(reasoningMode) }
                 )
             }
@@ -367,21 +383,35 @@ private fun ModelOptionRow(
             }
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = option.label,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.titleMedium,
-            color = materialColors.primaryLabel
-        )
-        option.subtitle?.let { subtitle ->
+        val source = when {
+            option.isAccountDefault && option.model.isNotEmpty() -> stringResource(R.string.cloud_source_default)
+            option.isCloud -> stringResource(R.string.cloud_source)
+            option.accountEpoch != null -> stringResource(R.string.cloud_direct)
+            else -> null
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = if (option.isCloud && option.model.isEmpty()) stringResource(R.string.cloud_default_model) else option.label,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyLarge,
+                color = materialColors.primaryLabel
+            )
+            option.subtitle?.let { provider ->
+                Text(
+                    text = provider,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = materialColors.secondaryLabel
+                )
+            }
+        }
+        if (source != null) {
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = subtitle,
-                modifier = Modifier.widthIn(max = 96.dp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                text = source,
+                modifier = Modifier.widthIn(max = 84.dp),
                 style = MaterialTheme.typography.labelMedium,
                 color = materialColors.secondaryLabel
             )
@@ -420,14 +450,14 @@ private fun ReasoningControlRow(
     ) {
         Text(
             text = stringResource(R.string.reasoning_mode),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.bodyLarge,
             color = materialColors.primaryLabel
         )
         Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = summary,
             modifier = Modifier.weight(1f),
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.End,
             style = MaterialTheme.typography.bodyMedium,
@@ -459,7 +489,7 @@ private fun ReasoningModeRow(
         modifier = Modifier
             .padding(horizontal = 8.dp)
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(role = Role.RadioButton, onClick = onClick)
             .semantics { selected = isSelected }
@@ -480,22 +510,12 @@ private fun ReasoningModeRow(
             }
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = reasoningModeLabel(reasoningMode, capability),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleSmall,
-                color = materialColors.primaryLabel
-            )
-            Text(
-                text = reasoningModeDescription(reasoningMode, capability),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodySmall,
-                color = materialColors.secondaryLabel
-            )
-        }
+        Text(
+            text = reasoningModeLabel(reasoningMode, capability),
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyLarge,
+            color = materialColors.primaryLabel
+        )
     }
 }
 
@@ -567,23 +587,78 @@ private fun reasoningModeLabel(
     }
 }
 
-@Composable
-private fun reasoningModeDescription(
-    reasoningMode: ReasoningMode,
-    capability: ReasoningCapability
-): String {
-    if (capability == ReasoningCapability.TOGGLE && reasoningMode == ReasoningMode.MEDIUM) {
-        return stringResource(R.string.reasoning_mode_on_description)
+internal fun MainCloudState.chatModelOptions(
+    direct: List<ModelSelectionOption>,
+    useCloud: Boolean
+): List<ModelSelectionOption> {
+    val remote = when {
+        !connected -> emptyList()
+        !byok -> listOf(
+            ModelSelectionOption(
+                platformUid = "",
+                label = "",
+                model = "",
+                selected = useCloud,
+                isCloud = true,
+                accountEpoch = accountEpoch,
+                isAccountDefault = true
+            )
+        )
+        else -> {
+            val counts = cloudModels.groupingBy { it.upstreamModel }.eachCount()
+            cloudModels.map { model ->
+                ModelSelectionOption(
+                    platformUid = model.id,
+                    label = model.upstreamModel,
+                    model = model.upstreamModel,
+                    subtitle = model.label.takeIf { counts[model.upstreamModel] != 1 },
+                    selected = useCloud && displayedCloudModelId == model.id,
+                    isCloud = true,
+                    accountEpoch = accountEpoch,
+                    reasoningCapability = if (richTurns) {
+                        model.cloudReasoningCapability()
+                    } else {
+                        ReasoningCapabilityProfile(ReasoningCapability.UNKNOWN)
+                    },
+                    isAccountDefault = answerRole?.modelConfigId == model.id
+                )
+            }
+        }
     }
+    if (remote.isEmpty() && !useCloud) return direct
+    val selectedDirect = direct.firstOrNull { it.selected } ?: direct.firstOrNull()
+    return remote + direct.map { option ->
+        option.copy(
+            selected = !useCloud && option == selectedDirect,
+            accountEpoch = accountEpoch
+        )
+    }
+}
 
-    return when (reasoningMode) {
-        ReasoningMode.AUTO -> stringResource(R.string.reasoning_mode_auto_description)
-        ReasoningMode.OFF -> stringResource(R.string.reasoning_mode_off_description)
-        ReasoningMode.LOW -> stringResource(R.string.reasoning_mode_low_description)
-        ReasoningMode.MEDIUM -> stringResource(R.string.reasoning_mode_medium_description)
-        ReasoningMode.HIGH -> stringResource(R.string.reasoning_mode_high_description)
-        ReasoningMode.MAX -> stringResource(R.string.reasoning_mode_max_description)
+// An OpenAI-compatible endpoint is not necessarily OpenAI. Use the actual protocol,
+// host and upstream model, never the editable provider label or a same-named local model.
+private fun CloudModelRef.cloudReasoningCapability(): ReasoningCapabilityProfile {
+    val type = when (protocol) {
+        "anthropic" -> ClientType.ANTHROPIC
+        "gemini" -> ClientType.GOOGLE
+        "responses" -> ClientType.OPENAI
+        "openai" -> when (runCatching { URI(baseUrl).host?.lowercase() }.getOrNull()) {
+            "ollama.device.invalid" -> if (onDevice) ClientType.OLLAMA else ClientType.CUSTOM
+            "api.openai.com" -> ClientType.OPENAI
+            "api.groq.com" -> ClientType.GROQ
+            "open.bigmodel.cn" -> ClientType.GLM
+            "openrouter.ai" -> ClientType.OPENROUTER
+            else -> ClientType.CUSTOM
+        }
+        else -> return ReasoningCapabilityProfile(ReasoningCapability.UNKNOWN)
     }
+    return PlatformV2(
+        uid = id,
+        name = label,
+        compatibleType = type,
+        apiUrl = baseUrl,
+        model = upstreamModel
+    ).reasoningCapabilityForModel()
 }
 
 fun buildModelSelectionOptions(
@@ -623,7 +698,7 @@ fun AvailableChatModel.toSelectionOption(selected: Boolean = false): ModelSelect
     )
 
 private val ModelSelectionOption.selectionKey: String
-    get() = "$platformUid:$model"
+    get() = "$isCloud:$platformUid:$model"
 
 internal fun modelSelectionPopupWidthDp(screenWidthDp: Int): Int =
     (screenWidthDp - MODEL_SELECTION_HORIZONTAL_MARGIN_DP)

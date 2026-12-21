@@ -1,0 +1,5 @@
+!scripts
+!scripts/seed-local-accounts.ts
+!scripts/docker-private-tls-init.mjs
+!scripts/docker-private-preview-health.mjs
+!scripts/docker-private-preview-entrypoint.sh

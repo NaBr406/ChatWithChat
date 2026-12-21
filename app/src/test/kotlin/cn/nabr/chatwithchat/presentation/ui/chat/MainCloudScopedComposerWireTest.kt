@@ -66,7 +66,7 @@ class MainCloudScopedComposerWireTest {
         assertNull(cloudRunMemoryLabel(running.applyEvent(status(3,"interrupted")),true))
         assertNull(cloudRunMemoryLabel(running.applyCancellation(run.copy(status="cancelled",lastSeq=3)),true))
         for (missing in listOf(null,JsonPrimitive(false),JsonPrimitive("true"))) {
-            assertEquals("本轮使用此会话近期原文",cloudRunMemoryLabel(run.applyEvent(status(2,"succeeded",missing)),true))
+            assertNull(cloudRunMemoryLabel(run.applyEvent(status(2,"succeeded",missing)),true))
         }
         assertThrows(IllegalStateException::class.java) { run.applyEvent(status(2,"succeeded",JsonPrimitive(true),"other")) }
         val cold = Json { ignoreUnknownKeys = true }.decodeFromString<cn.nabr.chatwithchat.data.cloud.CloudChatRun>(
@@ -249,7 +249,7 @@ class MainCloudScopedComposerWireTest {
             val answer=checkNotNull(controller.settled().continuationAnswer)
             assertEquals("港灯平面角是 42.75 度。",answer.answer)
             assertEquals(sourceRef,answer.source)
-            assertTrue(cloudContinuationCitationNotice(answer.source).contains(run))
+            assertEquals(run, answer.source?.runId)
             controller.inspectContinuationCitation(answer)
             val quoted=controller.settled()
             assertEquals(original,quoted.continuationQuote?.text)

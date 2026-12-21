@@ -7,7 +7,8 @@ enum class ToolProgressStatus {
     Running,
     Finished,
     Failed,
-    Interrupted
+    Interrupted,
+    Waiting
 }
 
 /** Display metadata for a tool call, anchored in the saved reasoning text. */

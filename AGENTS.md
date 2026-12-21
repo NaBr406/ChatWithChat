@@ -263,6 +263,16 @@ fun provideChatRepository(...): ChatRepository = ChatRepositoryImpl(...)
 - **Serialization**: kotlinx.serialization
 - **UI**: Material 3 with dynamic theming
 
+## UI Design Specification
+
+Before adding or modifying any UI screen, flow, dialog, or component, read and follow the UI specification suite:
+
+- `docs/ui/DESIGN.md` — Design philosophy, information architecture (including cloud feature placement), color & WCAG AA contrast rules, glass degradation matrix, subtitle/radius constraints, and motion rules.
+- `docs/ui/UI_COMPONENTS.md` — Existing reusable components, modifiers, calling conventions, and selection guidelines.
+- `docs/ui/UI_REVIEW.md` — Mandatory PR review checklist, red-line prohibitions, P0–P3 severity rubric, and tracked legacy debt.
+
+**Highest-priority UI rule**: New features must reuse existing page structures and components first. Do not refactor unrelated existing UI when adding features, do not map internal server concepts directly into user-facing UI, and do not duplicate existing entry points.
+
 ## Testing
 
 Test files location:
@@ -270,3 +280,20 @@ Test files location:
 - Instrumented tests: `app/src/androidTest/kotlin/`
 
 Test naming: `methodName_condition_expectedResult` or simple descriptive names
+
+##attention
+调整 CWC 的长期产品目标与架构方向。
+
+CWC 应当提供统一的 AI 聊天产品体验，直连与云端属于两种执行方式。除客观依赖云端基础设施的能力外，所有用户可感知的功能均需要双向对齐。
+
+对齐必须是双向的。直连已有的功能需要在云端实现，云端已有且技术上能够在本地完成的功能也需要在直连实现。不得通过删除、隐藏、降级现有功能实现表面一致。
+
+优先复用现有成熟 UI 和业务逻辑，保留原有设计语言，不进行无关的视觉重设计。逐步消除重复的聊天界面、输入组件、模型管理、消息渲染及会话操作实现。
+
+允许两种模式采用不同的数据存储、网络传输、工具执行、任务调度和记忆引擎，但必须统一用户操作、业务语义、消息结构及状态表达。
+
+首先对 Android 客户端和 ChatWithChatServer 最新源码进行完整审查，覆盖所有设置项、菜单、长按操作、消息操作、工具调用和实际请求链路。建立可持续维护的功能对齐矩阵，明确每项功能的实现状态、差异、原因及验收标准。
+
+不得将当前服务端尚未实现、协议尚未支持、客户端尚未接入等工程缺口归类为云端固有限制。所有例外必须给出具体的技术依赖依据。
+
+后续新增功能默认要求同时支持直连和云端，并纳入双模式回归测试。

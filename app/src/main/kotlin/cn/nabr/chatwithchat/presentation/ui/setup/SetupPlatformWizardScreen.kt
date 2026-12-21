@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +49,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.model.ClientType
 import cn.nabr.chatwithchat.presentation.common.ProviderConnectionFields
+import cn.nabr.chatwithchat.presentation.common.ProviderFieldShape
+import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
+import cn.nabr.chatwithchat.presentation.common.settingsTextFieldColors
 import cn.nabr.chatwithchat.presentation.ui.setup.SetupViewModelV2.Companion.WIZARD_STEP_API_KEY
 import cn.nabr.chatwithchat.presentation.ui.setup.SetupViewModelV2.Companion.WIZARD_STEP_BASICS
 import cn.nabr.chatwithchat.presentation.ui.setup.SetupViewModelV2.Companion.WIZARD_TOTAL_STEPS
@@ -111,7 +115,9 @@ fun SetupPlatformWizardScreen(
     }
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .settingsCanvasBackground(),
         topBar = {
             SetupAppBar(
                 backAction = {
@@ -128,7 +134,8 @@ fun SetupPlatformWizardScreen(
                     }
                 }
             )
-        }
+        },
+        containerColor = Color.Transparent
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -362,9 +369,8 @@ private fun ApiKeyStep(
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
-            supportingText = {
-                Text(stringResource(R.string.api_key_supporting))
-            }
+            shape = ProviderFieldShape,
+            colors = settingsTextFieldColors()
         )
 
         // Help link based on client type
@@ -476,9 +482,9 @@ private fun SetupSaveStatusPanel(
             ) {
                 Text(
                     text = if (saveStatus.platformSaved) {
-                        stringResource(R.string.platform_save_refresh_failed, saveStatus.message)
+                        stringResource(R.string.provider_refresh_failed)
                     } else {
-                        stringResource(R.string.platform_save_failed, saveStatus.message)
+                        stringResource(R.string.provider_failed)
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error

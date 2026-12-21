@@ -3,6 +3,7 @@ package cn.nabr.chatwithchat.presentation.ui.chat
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.positionOnScreen
@@ -19,6 +20,28 @@ import org.junit.Test
 class ComposerActionMenuInstrumentedTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun cloudAttachmentButtonStaysVisibleAcrossCapabilityChanges() {
+        val available = mutableStateOf(false)
+        compose.setContent {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                ChatComposer(attachmentMenuAvailable = available.value, availableTextSkills = emptyList())
+            }
+        }
+        val context = compose.activity
+        val add = compose.onNodeWithContentDescription(context.getString(R.string.attach_file))
+        val document = compose.onNodeWithText(context.getString(R.string.choose_document))
+        add.assertIsDisplayed().performClick()
+        document.assertDoesNotExist()
+        compose.runOnIdle { available.value = true }
+        add.assertIsDisplayed().performClick()
+        document.assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.choose_image)).assertIsDisplayed()
+        compose.runOnIdle { available.value = false }
+        document.assertDoesNotExist()
+        add.assertIsDisplayed()
+    }
 
     @Test
     fun attachmentMenuStaysAboveComposerAndCanOpenSkillPicker() {

@@ -1,9 +1,38 @@
 package cn.nabr.chatwithchat.presentation.ui.chat
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MainCloudComposerRoutingTest {
+    @Test
+    fun accountAvailabilityAndCurrentRoomAreIndependent() {
+        val guest = MainCloudState()
+        assertFalse(guest.cloudHome)
+        assertTrue(guest.copy(restorePending = true).cloudHome)
+        assertTrue(guest.copy(needsLogin = true).cloudHome)
+        assertFalse(guest.copy(needsLogin = true).canStartCloud)
+        val signedIn = guest.copy(connected = true, selected = false)
+        assertTrue(signedIn.cloudHome)
+        assertTrue(signedIn.canStartCloud)
+        assertFalse(signedIn.copy(homeDirect = true).cloudHome)
+        assertFalse(signedIn.copy(busy = true).canStartCloud)
+        assertFalse(signedIn.copy(createUnconfirmed = true).canStartCloud)
+        assertFalse(signedIn.copy(deleteUnconfirmed = true).canStartCloud)
+        assertFalse(signedIn.copy(unresolved = true).canStartCloud)
+    }
+
+    @Test
+    fun missingCloudModelNeverSelectsTheLocalModel() {
+        val local = ModelSelectionOption("local", "Local", "model", selected = true)
+        val state = MainCloudState(connected = true, byok = true)
+        assertTrue(state.cloudHome)
+        assertFalse(state.canStartCloud)
+        assertFalse(state.chatModelOptions(listOf(local), true).single().selected)
+        assertTrue(state.chatModelOptions(listOf(local), false).single().selected)
+    }
+
     @Test fun unsupportedCloudDraftDoesNotCallCloudOrDirectExecutor() {
         for ((text, attachment, skill) in listOf(
             Triple("文字加一个本机附件", true, false),

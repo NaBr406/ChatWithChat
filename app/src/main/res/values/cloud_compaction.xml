@@ -1,0 +1,8 @@
+<resources>
+    <string name="cloud_compact_context">压缩上下文</string>
+    <string name="cloud_compact_confirm">使用 %1$s 整理较早的对话，可能产生模型费用。原始消息会保留。</string>
+    <string name="cloud_compact_action">压缩</string>
+    <string name="cloud_compact_complete">已压缩较早的 %1$d 轮对话。</string>
+    <string name="cloud_compact_unneeded">当前没有需要压缩的对话。</string>
+    <string name="cloud_compact_failed">未能确认压缩结果，请稍后重试。</string>
+</resources>

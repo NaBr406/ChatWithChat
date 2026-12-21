@@ -46,6 +46,7 @@ sealed interface McpUiMessage {
 
 data class McpServersUiState(
     val catalog: List<McpServerCatalogEntry> = emptyList(),
+    val isLoading: Boolean = false,
     val overrides: ToolEnablementOverrides = ToolEnablementOverrides(),
     val busyServerIds: Set<String> = emptySet(),
     val expandedServerIds: Set<String> = emptySet(),
@@ -68,7 +69,7 @@ class McpServersViewModel @Inject constructor(
     private val sessionGrants: ToolApprovalSessionGrants
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(McpServersUiState())
+    private val _uiState = MutableStateFlow(McpServersUiState(isLoading = true))
     val uiState: StateFlow<McpServersUiState> = _uiState.asStateFlow()
 
     private val _message = MutableStateFlow<McpUiMessage?>(null)
@@ -89,7 +90,7 @@ class McpServersViewModel @Inject constructor(
             val allowLowRiskOperations = settingRepository.fetchMcpAllowLowRiskOperations()
             _uiState.update { it.copy(allowLowRiskOperations = allowLowRiskOperations) }
             repository.observeCatalog().collect { catalog ->
-                _uiState.update { state -> state.copy(catalog = catalog) }
+                _uiState.update { state -> state.copy(catalog = catalog, isLoading = false) }
             }
         }
     }
@@ -155,12 +156,14 @@ class McpServersViewModel @Inject constructor(
         url: String,
         authToken: String,
         transport: McpTransport,
-        allowPrivateNetwork: Boolean
+        allowPrivateNetwork: Boolean,
+        onSaved: () -> Unit = {}
     ) {
         urlPolicy.validateOrNull(url, allowPrivateNetwork)?.let { rejection ->
-            _message.value = McpUiMessage.UrlRejected(rejection)
+            _draftProbe.value = McpUiMessage.UrlRejected(rejection)
             return
         }
+        _draftProbe.value = null
         _uiState.update { state -> state.copy(isAddingServer = true) }
         viewModelScope.launch {
             val created = repository.createServer(
@@ -173,6 +176,7 @@ class McpServersViewModel @Inject constructor(
             _uiState.update { state -> state.copy(isAddingServer = false) }
             _draftProbe.value = null
             _message.value = McpUiMessage.ServerAdded(created.displayName)
+            onSaved()
             // Sync immediately so the tool list is populated even though the server starts disabled.
             refresh(created.serverId)
         }

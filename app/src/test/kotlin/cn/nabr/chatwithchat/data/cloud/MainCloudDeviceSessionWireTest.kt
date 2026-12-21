@@ -1,5 +1,8 @@
 package cn.nabr.chatwithchat.data.cloud
 
+import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversation
+import cn.nabr.chatwithchat.presentation.ui.chat.ModelSelectionOption
+import cn.nabr.chatwithchat.presentation.ui.chat.chatModelOptions
 import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
 import java.io.File
@@ -13,8 +16,10 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.*
 import org.junit.Rule
@@ -137,6 +142,112 @@ class MainCloudDeviceSessionWireTest {
                 assertEquals(1, observed.count { it == "POST /api/auth/sign-out" })
                 assertTrue(failed.isEmpty())
             } finally { server.stop(0) }
+        }
+    }
+
+    @Test
+    fun homeSendCreatesOnceAndRestoredAccountCanReopenWithoutResending() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val password = "synthetic-local-fixture"
+            val (trust, tls) = testTls(files.root, password)
+            val thread = CloudChatThread("7edd63fa-ecaf-4fdc-b7e7-2157111c8aac", "Hello", 0)
+            val modelId = "1a70c655-c229-446c-9c41-a419c3e6400b"
+            val turn = AtomicReference<CloudChatRun?>()
+            val listStatus = AtomicInteger(200)
+            val creates = AtomicInteger()
+            val sends = AtomicInteger()
+            val server = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 1)
+            server.httpsConfigurator = HttpsConfigurator(tls)
+            server.createContext("/") { request ->
+                val body = request.requestBody.bufferedReader().use { it.readText() }
+                var status = 200
+                val current = thread.copy(revision = sends.get())
+                val response = when (request.requestMethod + " " + request.requestURI.path) {
+                    "GET /auth-mode" -> """{"mode":"account","registration":"closed","accountAuth":"better-auth-device-v1","accountByok":"openai-compatible-v1","accountByokRoles":["answer"]}"""
+                    "POST /api/auth/sign-in/email" -> {
+                        request.responseHeaders.add("Set-Cookie", "$CLOUD_SESSION_COOKIE_NAME=synthetic-loopback; Max-Age=2592000; Path=/; Secure; HttpOnly")
+                        """{"ok":true}"""
+                    }
+                    "GET /v1/me" -> """{"accountScope":"account:fixture-a"}"""
+                    "GET /v1/models" -> """{"models":[{"id":"$modelId","label":"Test model","upstreamModel":"fixture","revision":1,"baseUrl":"https://provider.example.com/v1"}]}"""
+                    "GET /v1/model-roles/answer" -> """{"modelConfigId":"$modelId","revision":1}"""
+                    "GET /v1/threads" -> {
+                        status = listStatus.get()
+                        val threads = if (creates.get() == 0) emptyList() else listOf(current)
+                        """{"accountScope":"account:fixture-a","threads":${Json.encodeToString(threads)}}"""
+                    }
+                    "POST /v1/threads" -> {
+                        creates.incrementAndGet()
+                        status = 201
+                        """{"thread":${Json.encodeToString(thread)}}"""
+                    }
+                    "GET /v1/threads/${thread.id}" -> Json.encodeToString(CloudChatSnapshot(current, listOfNotNull(turn.get())))
+                    "POST /v1/threads/${thread.id}/runs" -> {
+                        val draft = Json.decodeFromString<CloudChatDraft>(body)
+                        val result = CloudChatRun("5e30e176-1c99-4562-a5e7-030bcabcaef8", draft.clientTurnId,
+                            "succeeded", draft.input, "Reply", 2, modelConfigId = modelId)
+                        turn.set(result)
+                        status = 202
+                        Json.encodeToString(CloudChatStart(result, sends.incrementAndGet()))
+                    }
+                    else -> { status = 404; "{}" }
+                }
+                val bytes = response.toByteArray()
+                request.responseHeaders.set("Content-Type", "application/json")
+                request.sendResponseHeaders(status, bytes.size.toLong())
+                request.responseBody.use { it.write(bytes) }
+                request.close()
+            }
+            server.start()
+            val profile = MainCloudProfileStore(File(files.root, "profile"))
+            val vault = MainCloudSessionStore(File(files.root, "session"), InMemorySessionKeys())
+            val home = MainCloudConversation(this, profile, vault)
+            try {
+                assertTrue(home.configureOrigin("https://127.0.0.1:${server.address.port}", trust, trust.fingerprint))
+                home.selectCloud()
+                home.connect("fixture@example.invalid", password)
+                val signedIn = home.state.first { !it.busy }
+                assertTrue(signedIn.note, signedIn.cloudHome && signedIn.canStartCloud)
+                assertEquals(0, creates.get())
+                val direct = ModelSelectionOption(modelId, "Test model", "fixture", selected = true)
+                val options = signedIn.chatModelOptions(listOf(direct), true)
+                assertTrue(options.single { it.selected }.isCloud)
+                assertTrue(home.selectHomeModel(direct))
+                assertFalse(home.startCloudChat("local draft", signedIn))
+                assertTrue(home.selectHomeModel(options.single { it.isCloud }))
+                assertFalse(home.startCloudChat("stale", signedIn.copy(accountEpoch = -1)))
+                assertFalse(home.startCloudChat(" ", signedIn))
+                assertTrue(home.startCloudChat("Hello", signedIn))
+                assertFalse(home.startCloudChat("Hello", signedIn))
+                val sent = home.state.first { !it.busy }
+                assertFalse(sent.note, sent.unresolved)
+                assertNull(sent.pendingInput)
+                assertEquals("Hello", sent.runs.single().input)
+                assertEquals(thread.id, sent.threads.single().id)
+                home.close()
+                val restored = MainCloudConversation(this, profile, vault)
+                try {
+                    restored.restoreSavedSession()
+                    val account = restored.state.first { !it.busy }
+                    assertTrue(account.note, account.cloudHome && account.canStartCloud)
+                    restored.selectCloud()
+                    restored.openThread(account.threads.single().id)
+                    assertEquals("Reply", restored.state.first { !it.busy }.runs.single().text)
+                    assertEquals(1, creates.get())
+                    assertEquals(1, sends.get())
+                    listStatus.set(401)
+                    restored.refreshDrawer()
+                    val expired = restored.state.first { !it.connected }
+                    assertTrue(expired.cloudHome && expired.needsLogin)
+                    assertTrue(expired.threads.isEmpty() && expired.runs.isEmpty())
+                    assertFalse(restored.startCloudChat("stale account", account))
+                } finally {
+                    restored.close()
+                }
+            } finally {
+                home.close()
+                server.stop(0)
+            }
         }
     }
 

@@ -29,14 +29,26 @@ class ChatCompletionChunkTest {
     }
 
     @Test
+    fun `thinking is a fallback for empty reasoning fields`() {
+        val chunk = json.decodeFromString<ChatCompletionChunk>(
+            """{"choices":[{"index":0,"delta":{"reasoning_content":"","reasoning":"","thinking":"Plan","content":"Answer"}}]}"""
+        )
+
+        val delta = chunk.choices?.single()?.delta
+        assertEquals("Plan", delta?.reasoningText)
+        assertEquals("Answer", delta?.content)
+    }
+
+    @Test
     fun `non text reasoning fields do not discard visible content`() {
         val chunk = json.decodeFromString<ChatCompletionChunk>(
-            """{"choices":[{"index":0,"delta":{"reasoning_content":{"type":"summary"},"reasoning":["Plan"],"content":"Answer"}}]}"""
+            """{"choices":[{"index":0,"delta":{"reasoning_content":{"type":"summary"},"reasoning":["Plan"],"thinking":true,"content":"Answer"}}]}"""
         )
 
         val delta = chunk.choices?.single()?.delta
         assertNull(delta?.reasoningContent)
         assertNull(delta?.reasoning)
+        assertNull(delta?.reasoningText)
         assertEquals("Answer", delta?.content)
     }
 }

@@ -1,16 +1,10 @@
 package cn.nabr.chatwithchat.presentation.ui.setting
 
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Article
@@ -22,21 +16,18 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Thermostat
 import androidx.compose.material.icons.outlined.Timer
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -51,7 +42,6 @@ import cn.nabr.chatwithchat.presentation.common.SettingItem
 import cn.nabr.chatwithchat.presentation.common.SettingsMaterialGroup
 import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
-import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsSwitchColors
 import cn.nabr.chatwithchat.util.formatPlatformTimeout
 
@@ -94,10 +84,16 @@ fun PlatformSettingScreen(
                     .padding(innerPadding)
                     .verticalScroll(scrollState)
             ) {
-                PreferenceSwitchWithContainer(
-                    title = stringResource(R.string.enable_api),
-                    isChecked = platformData.enabled
-                ) { settingViewModel.toggleEnabled() }
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    SettingsRow(
+                        title = stringResource(R.string.enable_api),
+                        toggleValue = platformData.enabled,
+                        onClick = { settingViewModel.toggleEnabled() },
+                        trailingContent = {
+                            Switch(checked = platformData.enabled, onCheckedChange = null, colors = settingsSwitchColors())
+                        }
+                    )
+                }
                 CloudModelSyncSettings(platformData, cloudImportModels, settingViewModel::reloadCloudImportModels)
                 SettingsMaterialGroup(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -107,13 +103,9 @@ fun PlatformSettingScreen(
                             protocol = platformData.resolvedApiProtocol,
                             onChange = { settingViewModel.updatePlatform(platformData.copy(apiProtocol = it)) }
                         )
-                        ProviderToolStrategySelector(
-                            strategy = platformData.toolCallStrategy,
-                            onChange = { settingViewModel.updatePlatform(platformData.copy(toolCallStrategy = it)) }
-                        )
                     }
                     SettingItem(
-                        modifier = Modifier.height(64.dp),
+                        modifier = Modifier.heightIn(min = 64.dp),
                         title = stringResource(R.string.platform_name),
                         description = platformData.name,
                         enabled = platformData.enabled,
@@ -129,7 +121,7 @@ fun PlatformSettingScreen(
                         }
                     )
                     SettingItem(
-                        modifier = Modifier.height(64.dp),
+                        modifier = Modifier.heightIn(min = 64.dp),
                         title = stringResource(R.string.api_url),
                         description = platformData.apiUrl,
                         enabled = platformData.enabled,
@@ -145,12 +137,12 @@ fun PlatformSettingScreen(
                         }
                     )
                     SettingItem(
-                        modifier = Modifier.height(64.dp),
+                        modifier = Modifier.heightIn(min = 64.dp),
                         title = stringResource(R.string.api_key),
                         description = if (platformData.token.isNullOrEmpty()) {
                             stringResource(R.string.token_not_set)
                         } else {
-                            stringResource(R.string.token_set, platformData.token[0])
+                            stringResource(R.string.provider_key_set)
                         },
                         enabled = platformData.enabled,
                         onItemClick = settingViewModel::openApiTokenDialog,
@@ -166,7 +158,7 @@ fun PlatformSettingScreen(
                     )
                     val notSetText = stringResource(R.string.not_set)
                     SettingItem(
-                        modifier = Modifier.height(64.dp),
+                        modifier = Modifier.heightIn(min = 64.dp),
                         title = stringResource(R.string.temperature),
                         description = platformData.temperature?.toString() ?: notSetText,
                         enabled = platformData.enabled,
@@ -182,7 +174,7 @@ fun PlatformSettingScreen(
                         }
                     )
                     SettingItem(
-                        modifier = Modifier.height(64.dp),
+                        modifier = Modifier.heightIn(min = 64.dp),
                         title = stringResource(R.string.top_p),
                         description = platformData.topP?.toString() ?: notSetText,
                         enabled = platformData.enabled,
@@ -198,7 +190,7 @@ fun PlatformSettingScreen(
                         }
                     )
                     SettingItem(
-                        modifier = Modifier.height(64.dp),
+                        modifier = Modifier.heightIn(min = 64.dp),
                         title = stringResource(R.string.system_prompt),
                         description = platformData.systemPrompt,
                         enabled = platformData.enabled,
@@ -214,7 +206,7 @@ fun PlatformSettingScreen(
                         }
                     )
                     SettingItem(
-                        modifier = Modifier.height(64.dp),
+                        modifier = Modifier.heightIn(min = 64.dp),
                         title = stringResource(R.string.timeout),
                         description = formatPlatformTimeout(platformData.timeout, stringResource(R.string.off)),
                         enabled = platformData.enabled,
@@ -230,6 +222,21 @@ fun PlatformSettingScreen(
                         }
                     )
 
+                }
+
+                var advanced by rememberSaveable(platformData.uid) { mutableStateOf(false) }
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AdvancedSettingsRow(stringResource(R.string.provider_advanced), advanced) { advanced = !advanced }
+                    if (advanced) {
+                        SettingsMaterialGroup {
+                            Column(Modifier.padding(16.dp)) {
+                                ProviderToolStrategySelector(
+                                    strategy = platformData.toolCallStrategy,
+                                    onChange = { settingViewModel.updatePlatform(platformData.copy(toolCallStrategy = it)) }
+                                )
+                            }
+                        }
+                    }
                 }
 
                 PlatformNameDialog(dialogState, platformData.name, settingViewModel)
@@ -270,56 +277,4 @@ fun PlatformTopAppBar(
             }
         }
     )
-}
-
-@Composable
-fun PreferenceSwitchWithContainer(
-    title: String,
-    icon: ImageVector? = null,
-    isChecked: Boolean,
-    onClick: () -> Unit
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val materialColors = settingsMaterialColors()
-    SettingsMaterialGroup(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .toggleable(
-                    value = isChecked,
-                    onValueChange = { onClick() },
-                    interactionSource = interactionSource,
-                    indication = LocalIndication.current
-                )
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            icon?.let {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .padding(end = 12.dp)
-                        .size(22.dp),
-                    tint = materialColors.primaryLabel
-                )
-            }
-            Text(
-                modifier = Modifier.weight(1f),
-                text = title,
-                maxLines = 1,
-                style = MaterialTheme.typography.bodyLarge,
-                color = materialColors.primaryLabel
-            )
-            Switch(
-                checked = isChecked,
-                interactionSource = interactionSource,
-                onCheckedChange = null,
-                modifier = Modifier.padding(start = 12.dp),
-                colors = settingsSwitchColors()
-            )
-        }
-    }
 }

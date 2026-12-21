@@ -9,7 +9,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavGraphBuilder
@@ -21,30 +20,40 @@ import androidx.navigation.navArgument
 import androidx.navigation.navigation
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.textskill.PendingTextSkillSelection
+import cn.nabr.chatwithchat.presentation.ui.account.AccountConnectionScreen
+import cn.nabr.chatwithchat.presentation.ui.account.AccountDevicesScreen
+import cn.nabr.chatwithchat.presentation.ui.account.AccountHomeScreen
+import cn.nabr.chatwithchat.presentation.ui.account.AccountMemoryScreen
+import cn.nabr.chatwithchat.presentation.ui.account.AccountProfileScreen
+import cn.nabr.chatwithchat.presentation.ui.account.AccountSecurityScreen
+import cn.nabr.chatwithchat.presentation.ui.account.AccountSyncScreen
 import cn.nabr.chatwithchat.presentation.ui.chat.AttachmentPreviewScreen
 import cn.nabr.chatwithchat.presentation.ui.chat.ChatScreen
 import cn.nabr.chatwithchat.presentation.ui.chat.ChatShellScreen
 import cn.nabr.chatwithchat.presentation.ui.chat.ChatViewModel
 import cn.nabr.chatwithchat.presentation.ui.chat.EmptyChatScreen
-import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
 import cn.nabr.chatwithchat.presentation.ui.chat.encodePendingTextSkillSelections
 import cn.nabr.chatwithchat.presentation.ui.debug.DeveloperDebugScreen
-import cn.nabr.chatwithchat.presentation.ui.debug.VisualAssetDebugScreen
 import cn.nabr.chatwithchat.presentation.ui.debug.PromptTraceScreen
+import cn.nabr.chatwithchat.presentation.ui.debug.VisualAssetDebugScreen
+import cn.nabr.chatwithchat.presentation.ui.home.HomeViewModel
 import cn.nabr.chatwithchat.presentation.ui.main.MainLaunchDestination
 import cn.nabr.chatwithchat.presentation.ui.migrate.MigrateScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.AboutScreen
+import cn.nabr.chatwithchat.presentation.ui.setting.AddMcpServerScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.AddPlatformScreen
+import cn.nabr.chatwithchat.presentation.ui.setting.EditStickerScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.LicenseScreen
+import cn.nabr.chatwithchat.presentation.ui.setting.McpServersScreen
+import cn.nabr.chatwithchat.presentation.ui.setting.McpServersViewModel
 import cn.nabr.chatwithchat.presentation.ui.setting.ModelManagementScreen
-import cn.nabr.chatwithchat.presentation.ui.setting.PlatformHeadersScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.PlatformSettingScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.ScheduledTasksScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.SettingScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.SettingViewModelV2
-import cn.nabr.chatwithchat.presentation.ui.setting.McpServersScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.SkillsScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.StickerLibraryScreen
+import cn.nabr.chatwithchat.presentation.ui.setting.StickerLibraryViewModel
 import cn.nabr.chatwithchat.presentation.ui.setting.ToolSettingsScreen
 import cn.nabr.chatwithchat.presentation.ui.setup.SetupCompleteScreen
 import cn.nabr.chatwithchat.presentation.ui.setup.SetupPlatformListScreen
@@ -108,7 +117,6 @@ fun NavGraphBuilder.setupNavigation(
                 navController.getBackStackEntry(Route.SETUP_ROUTE)
             }
             val setupViewModel: SetupViewModelV2 = hiltViewModel(parentEntry)
-            val context = LocalContext.current
             val openHome: () -> Unit = {
                 navController.navigate(Route.CHAT_LIST) {
                     popUpTo(Route.SETUP_ROUTE) { inclusive = true }
@@ -121,9 +129,8 @@ fun NavGraphBuilder.setupNavigation(
                 onComplete = { navController.navigate(Route.SETUP_COMPLETE) },
                 onBrowseWithoutProvider = openHome,
                 onUseCloudAccount = {
-                    MainCloudConversationHost.forApplication(context).selectCloud()
                     openHome()
-                    navController.navigateToChatRoom(chatRoomId = 0, enabledPlatforms = emptyList())
+                    navController.navigate(Route.ACCOUNT)
                 }
             )
         }
@@ -172,6 +179,8 @@ fun NavGraphBuilder.homeScreenNavigation(navController: NavHostController) {
         ChatShellScreen(
             settingOnClick = { navController.navigate(Route.SETTING_ROUTE) { launchSingleTop = true } },
             onAboutClick = { navController.navigate(Route.ABOUT_PAGE) { launchSingleTop = true } },
+            onCloudChat = { navController.navigateToChatRoom(0, emptyList(), cloudRoom = true) },
+            onNewConversation = {},
             onExistingChatClick = { chatRoom ->
                 navController.navigateToChatRoom(chatRoom.id, chatRoom.enabledPlatform)
             },
@@ -194,9 +203,9 @@ fun NavGraphBuilder.homeScreenNavigation(navController: NavHostController) {
                     startNewChat(prompt, attachmentPaths, textSkills, true)
                 },
                 onAddProvider = { navController.navigate(Route.ADD_PLATFORM) },
-                onOpenPrivateCloud = {
-                    navController.navigateToChatRoom(chatRoomId = 0, enabledPlatforms = emptyList())
-                }
+                onCloudChat = { navController.navigateToChatRoom(0, emptyList(), cloudRoom = true) },
+                onAccount = { navController.navigate(Route.ACCOUNT) },
+                onManageModels = { navController.navigate(Route.MODEL_MANAGEMENT) }
             )
         }
     }
@@ -209,7 +218,8 @@ internal fun NavHostController.navigateToChatRoom(
     initialModel: String? = null,
     initialAttachmentPaths: List<String> = emptyList(),
     initialRequestId: Int = 0,
-    initialTextSkills: List<PendingTextSkillSelection> = emptyList()
+    initialTextSkills: List<PendingTextSkillSelection> = emptyList(),
+    cloudRoom: Boolean = false
 ) {
     val enabledPlatformString = enabledPlatforms.joinToString(",")
     val encodedInitialQuestion = Uri.encode(initialQuestion.orEmpty())
@@ -218,6 +228,7 @@ internal fun NavHostController.navigateToChatRoom(
     val encodedInitialTextSkills = Uri.encode(encodePendingTextSkillSelections(initialTextSkills))
     navigate(
         Route.CHAT_ROOM
+            .replace("{cloudRoom}", cloudRoom.toString())
             .replace(oldValue = "{chatRoomId}", newValue = "$chatRoomId")
             .replace(oldValue = "{enabledPlatforms}", newValue = enabledPlatformString)
             .replace(oldValue = "{initialQuestion}", newValue = encodedInitialQuestion)
@@ -263,6 +274,7 @@ fun NavGraphBuilder.chatScreenNavigation(navController: NavHostController) {
     composable(
         Route.CHAT_ROOM,
         arguments = listOf(
+            navArgument("cloudRoom") { type = NavType.BoolType; defaultValue = false },
             navArgument("chatRoomId") { type = NavType.IntType },
             navArgument("enabledPlatforms") { defaultValue = "" },
             navArgument("initialQuestion") { defaultValue = "" },
@@ -281,6 +293,8 @@ fun NavGraphBuilder.chatScreenNavigation(navController: NavHostController) {
         ChatShellScreen(
             settingOnClick = { navController.navigate(Route.SETTING_ROUTE) { launchSingleTop = true } },
             onAboutClick = { navController.navigate(Route.ABOUT_PAGE) { launchSingleTop = true } },
+            onCloudChat = { navController.navigateToChatRoom(0, emptyList(), cloudRoom = true) },
+            onNewConversation = { navController.popBackStack(Route.CHAT_LIST, false) },
             onExistingChatClick = { chatRoom ->
                 // 点到的就是正在看的这个会话时什么都不做，抽屉那边已经在关了。否则会走一遍 popUpTo：当前
                 // entry 连 ViewModel 一起销毁，再推一个参数完全相同的新 entry，消息重新查一遍、滚动位置
@@ -304,8 +318,15 @@ fun NavGraphBuilder.chatScreenNavigation(navController: NavHostController) {
                 )
             }
         ) { openDrawer, _, _ ->
+            val homeEntry = remember(it) { navController.getBackStackEntry(Route.CHAT_LIST) }
+            val home: HomeViewModel = hiltViewModel(homeEntry)
             ChatScreen(
                 chatViewModel = chatViewModel,
+                onAccount = { navController.navigate(Route.ACCOUNT) },
+                onNewConversation = { option ->
+                    if (!option.isCloud) home.updateLastSelectedModel(option.platformUid, option.model)
+                    navController.popBackStack(Route.CHAT_LIST, false)
+                },
                 onBackAction = openDrawer,
                 navigationIcon = Icons.Rounded.Menu,
                 navigationIconContentDescription = stringResource(R.string.open_chat_history)
@@ -315,6 +336,39 @@ fun NavGraphBuilder.chatScreenNavigation(navController: NavHostController) {
 }
 
 fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
+    composable(Route.ACCOUNT) {
+        AccountHomeScreen(
+            onBack = { navController.navigateUp() },
+            onSignedIn = { navController.popBackStack(Route.CHAT_LIST, false) },
+            onOpenProfile = { navController.navigate(Route.ACCOUNT_PROFILE) { launchSingleTop = true } },
+            onOpenDevices = { navController.navigate(Route.ACCOUNT_DEVICES) { launchSingleTop = true } },
+            onOpenSecurity = { navController.navigate(Route.ACCOUNT_SECURITY) { launchSingleTop = true } },
+            onOpenSync = { navController.navigate(Route.ACCOUNT_SYNC) { launchSingleTop = true } },
+            onOpenMemory = { navController.navigate(Route.ACCOUNT_MEMORY) { launchSingleTop = true } },
+            onOpenConnection = { navController.navigate(Route.ACCOUNT_CONNECTION) { launchSingleTop = true } }
+        )
+    }
+    composable(Route.ACCOUNT_PROFILE) {
+        AccountProfileScreen(onBack = { navController.navigateUp() })
+    }
+    composable(Route.ACCOUNT_DEVICES) {
+        AccountDevicesScreen(onBack = { navController.navigateUp() })
+    }
+    composable(Route.ACCOUNT_SECURITY) {
+        AccountSecurityScreen(
+            onBack = { navController.navigateUp() },
+            onOpenDevices = { navController.navigate(Route.ACCOUNT_DEVICES) { launchSingleTop = true } }
+        )
+    }
+    composable(Route.ACCOUNT_SYNC) {
+        AccountSyncScreen(onBack = { navController.navigateUp() })
+    }
+    composable(Route.ACCOUNT_MEMORY) {
+        AccountMemoryScreen(onBack = { navController.navigateUp() })
+    }
+    composable(Route.ACCOUNT_CONNECTION) {
+        AccountConnectionScreen(onBack = { navController.navigateUp() })
+    }
     navigation(startDestination = Route.SETTINGS, route = Route.SETTING_ROUTE) {
         composable(Route.SETTINGS) {
             val parentEntry = remember(it) {
@@ -323,6 +377,7 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
             val settingViewModel: SettingViewModelV2 = hiltViewModel(parentEntry)
             SettingScreen(
                 settingViewModel = settingViewModel,
+                onAccount = { navController.navigate(Route.ACCOUNT) },
                 onNavigationClick = { navController.navigateUp() },
                 onNavigateToAddPlatform = { navController.navigate(Route.ADD_PLATFORM) },
                 onNavigateToPlatformSetting = { platformUid ->
@@ -427,7 +482,29 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
             RetiredLegacyAiDestination { navController.navigateUp() }
         }
         composable(Route.STICKER_LIBRARY) {
-            StickerLibraryScreen(onNavigationClick = { navController.navigateUp() })
+            StickerLibraryScreen(
+                onNavigationClick = { navController.navigateUp() },
+                onEditStickerClick = { stickerId ->
+                    navController.navigate(
+                        Route.EDIT_STICKER.replace("{stickerId}", Uri.encode(stickerId))
+                    )
+                }
+            )
+        }
+        composable(
+            Route.EDIT_STICKER,
+            arguments = listOf(navArgument("stickerId") { type = NavType.StringType })
+        ) { backStackEntry ->
+            val stickerId = backStackEntry.arguments?.getString("stickerId").orEmpty()
+            val parentEntry = remember(backStackEntry) {
+                navController.getBackStackEntry(Route.STICKER_LIBRARY)
+            }
+            val stickerLibraryViewModel: StickerLibraryViewModel = hiltViewModel(parentEntry)
+            EditStickerScreen(
+                stickerId = stickerId,
+                stickerLibraryViewModel = stickerLibraryViewModel,
+                onNavigationClick = { navController.navigateUp() }
+            )
         }
         composable(Route.SCHEDULED_TASKS) {
             ScheduledTasksScreen(
@@ -440,7 +517,34 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
             SkillsScreen(onNavigationClick = { navController.navigateUp() })
         }
         composable(Route.MCP_SERVERS) {
-            McpServersScreen(onNavigationClick = { navController.navigateUp() })
+            McpServersScreen(
+                onNavigationClick = { navController.navigateUp() },
+                onAddServerClick = { hosted ->
+                    navController.navigate(
+                        Route.ADD_MCP_SERVER.replace("{hosted}", hosted.toString())
+                    )
+                }
+            )
+        }
+        composable(
+            Route.ADD_MCP_SERVER,
+            arguments = listOf(
+                navArgument("hosted") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                }
+            )
+        ) { backStackEntry ->
+            val hosted = backStackEntry.arguments?.getBoolean("hosted") == true
+            val parentEntry = remember(backStackEntry) {
+                navController.getBackStackEntry(Route.MCP_SERVERS)
+            }
+            val mcpServersViewModel: McpServersViewModel = hiltViewModel(parentEntry)
+            AddMcpServerScreen(
+                hosted = hosted,
+                viewModel = mcpServersViewModel,
+                onNavigationClick = { navController.navigateUp() }
+            )
         }
         composable(Route.LICENSE) {
             LicenseScreen(onNavigationClick = { navController.navigateUp() })

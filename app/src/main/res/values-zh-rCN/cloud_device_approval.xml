@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cloud_device_search_title">允许用此设备联网搜索？</string>
+    <string name="cloud_device_search_message">以下搜索词将发送给你设置的搜索服务。搜索结果和链接会发给当前云端会话和模型。</string>
+    <string name="cloud_device_time_title">允许分享此设备的时间？</string>
+    <string name="cloud_device_time_message">当前日期、时间和时区会发给当前云端会话和模型。</string>
+    <string name="cloud_device_page_title">允许读取此网页？</string>
+    <string name="cloud_device_page_message">此设备将访问以下搜索结果，并把网页正文发给当前云端会话。</string>
+    <string name="cloud_device_location_title">允许分享此设备的位置？</string>
+    <string name="cloud_device_location_message">将当前经纬度和定位精度发给此云端会话和模型。</string>
+    <string name="cloud_device_calendar_title">在此设备添加日程？</string>
+    <string name="cloud_device_alarm_title">在此设备设置闹钟？</string>
+    <string name="cloud_device_write_message">确认后将直接写入此设备，模型会收到执行结果。</string>
+    <string name="cloud_device_create_task_title">在此设备创建定时任务？</string>
+    <string name="cloud_device_update_task_title">修改此设备上的定时任务？</string>
+    <string name="cloud_device_list_tasks_title">允许查看此设备的定时任务？</string>
+    <string name="cloud_device_list_message">将此会话关联的本地任务指令和计划发给当前云端模型。</string>
+    <string name="cloud_device_task_message">任务会在此设备的独立本地会话执行，退出账号后仍有效。可在定时任务中管理。</string>
+    <string name="cloud_device_document_title">分享一份文档？</string>
+    <string name="cloud_device_document_message">只向当前云端会话分享你选中文件的正文。正文超过 32 KB 时不会发送。</string>
+    <string name="cloud_device_question_title">回答补充问题？</string>
+    <string name="cloud_device_question_message">你的回答会发给当前云端会话。</string>
+    <string name="cloud_device_choose">选择文件</string>
+    <string name="cloud_device_model_missing">此设备没有启用可用的匹配模型。</string>
+    <string name="cloud_device_title">标题</string>
+    <string name="cloud_device_start">开始</string>
+    <string name="cloud_device_end">结束</string>
+    <string name="cloud_device_minutes">时长（分钟）</string>
+    <string name="cloud_device_notes">备注</string>
+    <string name="cloud_device_place">地点</string>
+    <string name="cloud_device_all_day">全天</string>
+    <string name="cloud_device_label">标签</string>
+    <string name="cloud_device_hour">小时（0–23）</string>
+    <string name="cloud_device_minute">分钟</string>
+    <string name="cloud_device_days">重复（1 为周日，7 为周六）</string>
+    <string name="cloud_device_schedule">计划</string>
+    <string name="cloud_device_enabled">启用</string>
+    <string name="cloud_device_task_number">任务</string>
+    <string name="cloud_device_prompt">指令</string>
+    <string name="cloud_device_offset">跳过条数</string>
+    <string name="cloud_device_yes">是</string>
+    <string name="cloud_device_no">否</string>
+    <string name="cloud_device_field">%1$s：%2$s</string>
+</resources>

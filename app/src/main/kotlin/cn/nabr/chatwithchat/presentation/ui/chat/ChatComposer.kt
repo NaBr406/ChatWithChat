@@ -142,8 +142,9 @@ fun ChatComposer(
     backdrop: Backdrop? = null,
     inputState: TextFieldState = rememberTextFieldState(),
     chatEnabled: Boolean = true,
+    disabledHint: String? = null,
     sendButtonEnabled: Boolean = true,
-    showAttachmentButton: Boolean = true,
+    attachmentMenuAvailable: Boolean = true,
     isAttachmentImportInProgress: Boolean = false,
     selectedAttachments: List<ChatAttachmentDraft> = emptyList(),
     selectedTextSkills: List<SelectedTextSkill> = emptyList(),
@@ -176,12 +177,12 @@ fun ChatComposer(
     val hasQuestionText = inputState.text.isNotBlank()
     val hasSendableAttachment = selectedAttachments.any { it.status == ChatAttachmentDraft.Status.Ready }
     val hasUnreadyAttachment = selectedAttachments.any { it.status != ChatAttachmentDraft.Status.Ready }
-    var isAttachmentMenuExpanded by remember { mutableStateOf(false) }
-    var isAttachmentMenuMounted by remember { mutableStateOf(false) }
+    var isAttachmentMenuExpanded by remember(attachmentMenuAvailable) { mutableStateOf(false) }
+    var isAttachmentMenuMounted by remember(attachmentMenuAvailable) { mutableStateOf(false) }
     var attachmentButtonBounds by remember { mutableStateOf(Rect.Zero) }
     var isCopyingPickedAttachments by remember { mutableStateOf(false) }
     var pendingCameraPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
-    var isTextSkillSheetOpen by remember { mutableStateOf(false) }
+    var isTextSkillSheetOpen by remember(attachmentMenuAvailable) { mutableStateOf(false) }
     val isAttachmentBusy = isAttachmentImportInProgress || isCopyingPickedAttachments
     val canSend = canSubmitChatMessage(
         chatEnabled = chatEnabled,
@@ -398,7 +399,7 @@ fun ChatComposer(
                             if (inputState.text.isEmpty()) {
                                 Text(
                                     modifier = Modifier.alpha(0.7f),
-                                    text = if (chatEnabled) stringResource(R.string.ask_a_question) else stringResource(R.string.some_platforms_disabled),
+                                    text = if (chatEnabled) stringResource(R.string.ask_a_question) else disabledHint ?: stringResource(R.string.some_platforms_disabled),
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = materialColors.secondaryLabel
                                 )
@@ -408,78 +409,78 @@ fun ChatComposer(
                     }
                 )
             },
-            attachButton = if (showAttachmentButton) {
-                {
-                    Box(
-                        modifier = Modifier
-                            .size(ComposerAttachButtonSize)
-                            .onGloballyPositioned {
-                                attachmentButtonBounds = it.boundsInWindow()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        // Its own glass circle only while it stands outside the input. Once it has moved
-                        // inside, the input glass is already behind it and a second lens would stack.
-                        if (taskHeader == null) {
-                            Box(
-                                modifier = Modifier
-                                    .matchParentSize()
-                                    .graphicsLayer { alpha = 1f - composerExpansion.value.coerceIn(0f, 1f) }
-                                    .compactComposerGlass(backdrop?.let { LocalChatCompactGlassBackdrop.current ?: it })
-                            )
-                        }
+            attachButton = {
+                Box(
+                    modifier = Modifier
+                        .size(ComposerAttachButtonSize)
+                        .onGloballyPositioned {
+                            attachmentButtonBounds = it.boundsInWindow()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    // Its own glass circle only while it stands outside the input. Once it has moved
+                    // inside, the input glass is already behind it and a second lens would stack.
+                    if (taskHeader == null) {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
-                                .background(attachmentButtonColor, CircleShape)
+                                .matchParentSize()
+                                .graphicsLayer { alpha = 1f - composerExpansion.value.coerceIn(0f, 1f) }
+                                .compactComposerGlass(backdrop?.let { LocalChatCompactGlassBackdrop.current ?: it })
                         )
-                        IconButton(
-                            modifier = Modifier.size(ComposerAttachButtonSize),
-                            enabled = chatEnabled && !isAttachmentBusy,
-                            onClick = {
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .background(attachmentButtonColor, CircleShape)
+                    )
+                    IconButton(
+                        modifier = Modifier.size(ComposerAttachButtonSize),
+                        enabled = chatEnabled && !isAttachmentBusy,
+                        onClick = {
+                            if (attachmentMenuAvailable) {
                                 isAttachmentMenuMounted = true
                                 isAttachmentMenuExpanded = true
-                            },
-                            colors = IconButtonDefaults.iconButtonColors(
-                                contentColor = if (isAttachmentMenuExpanded) materialColors.primaryLabel else materialColors.secondaryLabel,
-                                disabledContentColor = materialColors.tertiaryLabel
-                            )
+                            } else {
+                                Toast.makeText(context, R.string.cloud_attachment_unavailable, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        colors = IconButtonDefaults.iconButtonColors(
+                            contentColor = if (isAttachmentMenuExpanded) materialColors.primaryLabel else materialColors.secondaryLabel,
+                            disabledContentColor = materialColors.tertiaryLabel
+                        )
+                    ) {
+                        Icon(
+                            modifier = Modifier.size(24.dp),
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = stringResource(R.string.attach_file)
+                        )
+                    }
+                    if (isAttachmentMenuMounted) {
+                        ComposerActionMenu(
+                            expanded = isAttachmentMenuExpanded,
+                            anchorBounds = attachmentButtonBounds,
+                            onDismissRequest = { isAttachmentMenuExpanded = false },
+                            onExitFinished = { isAttachmentMenuMounted = false }
                         ) {
-                            Icon(
-                                modifier = Modifier.size(24.dp),
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = stringResource(R.string.attach_file)
-                            )
-                        }
-                        if (isAttachmentMenuMounted) {
-                            ComposerActionMenu(
-                                expanded = isAttachmentMenuExpanded,
-                                anchorBounds = attachmentButtonBounds,
-                                onDismissRequest = { isAttachmentMenuExpanded = false },
-                                onExitFinished = { isAttachmentMenuMounted = false }
-                            ) {
-                                OverflowMenuItem(R.string.choose_image, Icons.Outlined.Image) {
-                                    isAttachmentMenuExpanded = false
-                                    launchImagePicker()
-                                }
-                                OverflowMenuItem(R.string.choose_document, Icons.Outlined.Description) {
-                                    isAttachmentMenuExpanded = false
-                                    launchDocumentPicker()
-                                }
-                                OverflowMenuItem(R.string.invoke_skill, Icons.Outlined.Extension) {
-                                    isAttachmentMenuExpanded = false
-                                    isTextSkillSheetOpen = true
-                                }
-                                OverflowMenuItem(R.string.take_photo, Icons.Outlined.PhotoCamera) {
-                                    isAttachmentMenuExpanded = false
-                                    launchCameraCapture()
-                                }
+                            OverflowMenuItem(R.string.choose_image, Icons.Outlined.Image) {
+                                isAttachmentMenuExpanded = false
+                                launchImagePicker()
+                            }
+                            OverflowMenuItem(R.string.choose_document, Icons.Outlined.Description) {
+                                isAttachmentMenuExpanded = false
+                                launchDocumentPicker()
+                            }
+                            OverflowMenuItem(R.string.invoke_skill, Icons.Outlined.Extension) {
+                                isAttachmentMenuExpanded = false
+                                isTextSkillSheetOpen = true
+                            }
+                            OverflowMenuItem(R.string.take_photo, Icons.Outlined.PhotoCamera) {
+                                isAttachmentMenuExpanded = false
+                                launchCameraCapture()
                             }
                         }
                     }
                 }
-            } else {
-                null
             },
             sendButton = {
                 Box(contentAlignment = Alignment.Center) {
@@ -571,26 +572,26 @@ private fun ComposerExpandingLayout(
     taskHeader: (@Composable () -> Unit)?,
     background: @Composable () -> Unit,
     input: @Composable () -> Unit,
-    attachButton: (@Composable () -> Unit)?,
+    attachButton: @Composable () -> Unit,
     sendButton: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Layout(
-        contents = listOf(background, taskHeader ?: {}, input, attachButton ?: {}, sendButton),
+        contents = listOf(background, taskHeader ?: {}, input, attachButton, sendButton),
         modifier = modifier.fillMaxWidth()
     ) { (backgroundMeasurables, headerMeasurables, inputMeasurables, attachMeasurables, sendMeasurables), constraints ->
         val (backgroundSurface, inputTarget) = backgroundMeasurables
         val fraction = expansion().coerceIn(0f, 1f)
         val width = constraints.maxWidth
-        val attachPlaceable = attachMeasurables.firstOrNull()?.measure(Constraints())
+        val attachPlaceable = attachMeasurables.first().measure(Constraints())
         val sendPlaceable = sendMeasurables.first().measure(Constraints())
 
         val hasHeader = headerMeasurables.isNotEmpty()
-        val attachSpace = attachPlaceable?.let { it.width + ComposerAttachGap.roundToPx() } ?: 0
+        val attachSpace = attachPlaceable.width + ComposerAttachGap.roundToPx()
         val collapsedLeft = if (hasHeader) 0 else attachSpace
         val containerLeft = lerp(collapsedLeft, 0, fraction)
         val textStart = ComposerTextStartInset.roundToPx()
-        val collapsedTextStart = if (hasHeader && attachPlaceable != null) attachSpace else collapsedLeft + textStart
+        val collapsedTextStart = if (hasHeader) attachSpace else collapsedLeft + textStart
         val textX = lerp(collapsedTextStart, textStart, fraction)
         val collapsedTextWidth = width - collapsedTextStart - ComposerCollapsedTextEndInset.roundToPx()
         val expandedTextWidth = width - textStart - ComposerExpandedTextEndInset.roundToPx()
@@ -625,7 +626,7 @@ private fun ComposerExpandingLayout(
                 x = textX,
                 y = headerHeight + lerp((collapsedHeight - textHeight) / 2, expandedTextTop, fraction)
             )
-            attachPlaceable?.let { placeable ->
+            attachPlaceable.let { placeable ->
                 val toolbarInset = (toolbarHeight - placeable.height) / 2
                 val collapsedTop = if (hasHeader) headerHeight + (inputHeight - placeable.height) / 2 else height - placeable.height
                 placeable.placeRelative(

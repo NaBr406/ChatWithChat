@@ -37,6 +37,21 @@ class CloudChatClientTest {
         assertThrows(IOException::class.java) { checkedMemoryChange(original.copy(memoryEnabled = null), true, enabled) }
     }
 
+    @Test fun titleRenameRequiresExactTitleAndCasVersion() {
+        val original = CloudChatThread(id, "old title", 2, temporary = false)
+        val renamed = original.copy(title = "new title", revision = 3)
+        assertEquals(renamed, checkedTitleChange(original, "  new title  ", renamed))
+        for (bad in listOf(
+            renamed.copy(id = turn),
+            renamed.copy(title = "old title"),
+            renamed.copy(revision = 2),
+            renamed.copy(revision = 4),
+            renamed.copy(archived = true),
+            renamed.copy(temporary = true)
+        )) assertThrows(IOException::class.java) { checkedTitleChange(original, "new title", bad) }
+        assertThrows(IOException::class.java) { checkedTitleChange(original.copy(archived = true), "new title", renamed) }
+    }
+
     @Test fun resumeAndCancellationKeepPartialTextAndMemoryDecision() {
         val buffer = Buffer().writeUtf8(
             "id: 2\ndata: {\"runId\":\"$id\",\"seq\":2,\"type\":\"status\",\"payload\":{\"status\":\"running\",\"memoryState\":\"recent\"}}\n\n" +

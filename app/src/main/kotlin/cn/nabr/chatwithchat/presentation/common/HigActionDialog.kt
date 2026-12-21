@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -49,6 +50,7 @@ fun HigActionDialog(
     isPrimaryActionEnabled: Boolean = true,
     primaryActionColor: Color = settingsInteractiveColor(),
     secondaryActionColor: Color = settingsInteractiveColor(),
+    maxWidth: Dp = 320.dp,
     content: @Composable ColumnScope.() -> Unit = {}
 ) {
     val materialColors = settingsMaterialColors()
@@ -72,7 +74,7 @@ fun HigActionDialog(
         ) {
             Surface(
                 modifier = modifier
-                    .widthIn(max = 320.dp)
+                    .widthIn(max = maxWidth)
                     .heightIn(max = maxDialogHeight)
                     .fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),

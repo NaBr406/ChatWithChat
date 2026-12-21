@@ -1,5 +1,7 @@
 package cn.nabr.chatwithchat.presentation.ui.setting
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -17,6 +19,7 @@ import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import cn.nabr.chatwithchat.presentation.common.isSettingsDarkTheme
+import cn.nabr.chatwithchat.presentation.common.rememberDeviceSupportsLiquidGlass
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 
 @Composable
@@ -27,6 +30,10 @@ internal fun Modifier.settingsLiquidGlass(
 ): Modifier {
     val colors = settingsMaterialColors()
     val isDark = isSettingsDarkTheme()
+    if (!rememberDeviceSupportsLiquidGlass()) {
+        val fallbackFill = if (emphasized) colors.controlFill else colors.grouped
+        return background(fallbackFill, shape).border(0.5.dp, colors.separatorStrong, shape)
+    }
     val tint = if (emphasized) {
         colors.controlFill.copy(alpha = if (isDark) 0.68f else 0.58f)
     } else {

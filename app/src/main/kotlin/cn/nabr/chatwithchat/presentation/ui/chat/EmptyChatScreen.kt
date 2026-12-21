@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
@@ -23,12 +24,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import cn.nabr.chatwithchat.data.textskill.TextSkillSelectionScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +45,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.model.ReasoningMode
 import cn.nabr.chatwithchat.data.textskill.PendingTextSkillSelection
+import cn.nabr.chatwithchat.presentation.common.settingsButtonColors
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
+import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.ui.home.HomeModelsState
 import cn.nabr.chatwithchat.presentation.ui.home.HomeViewModel
 import cn.nabr.chatwithchat.presentation.ui.home.canStartChat
@@ -60,78 +65,94 @@ fun EmptyChatScreen(
     onOpenDrawer: () -> Unit,
     onStartChat: (String, List<String>, List<PendingTextSkillSelection>) -> Boolean,
     onAddProvider: () -> Unit,
-    onOpenPrivateCloud: (() -> Unit)? = null
+    onCloudChat: () -> Unit,
+    onAccount: () -> Unit,
+    onManageModels: () -> Unit
 ) {
     val lastSelectedModel by homeViewModel.lastSelectedModel.collectAsStateWithLifecycle()
     val homeModelsState by homeViewModel.homeModelsState.collectAsStateWithLifecycle()
     val availableTextSkills by homeViewModel.availableTextSkills.collectAsStateWithLifecycle()
     val availableChatModels = homeModelsState.modelsOrEmpty()
-    val currentModelOptions = remember(availableChatModels, lastSelectedModel) {
+    val directOptions = remember(availableChatModels, lastSelectedModel) {
         buildModelSelectionOptions(
             models = availableChatModels,
             selectedPlatformUid = lastSelectedModel?.platformUid,
             selectedModel = lastSelectedModel?.model
         )
     }
+    val context = LocalContext.current
+    val session = remember(context.applicationContext) { MainCloudConversationHost.forApplication(context) }
+    val cloud by session.state.collectAsStateWithLifecycle()
+    val useCloud = cloud.cloudHome
+    val richComposer = !useCloud || cloud.richTurns
+    val scope = rememberCoroutineScope()
+    var preparing by remember(cloud.accountEpoch) { mutableStateOf(false) }
+    val currentModelOptions = cloud.chatModelOptions(directOptions, useCloud)
     val currentModelLabel = currentModelOptions.firstOrNull { it.selected }?.label
-        ?: currentModelOptions.firstOrNull()?.label
-        ?: stringResource(R.string.chat_models)
-    val currentReasoningMode = lastSelectedModel?.reasoningMode ?: ReasoningMode.AUTO
-    val inputState = rememberTextFieldState()
+        ?: if (useCloud) stringResource(R.string.chat_models) else currentModelOptions.firstOrNull()?.label ?: stringResource(R.string.chat_models)
+    val currentReasoningMode = if (useCloud) cloud.cloudReasoning[cloud.displayedCloudModelId] ?: ReasoningMode.AUTO
+        else lastSelectedModel?.reasoningMode ?: ReasoningMode.AUTO
+    val directInput = rememberTextFieldState()
+    val cloudInput = remember(cloud.accountEpoch) { TextFieldState() }
+    val inputState = if (useCloud) cloudInput else directInput
     val composerBackdrop = rememberLayerBackdrop()
     val glassSupported = rememberDeviceSupportsChatGlass()
     val composerDensity = LocalDensity.current
     var composerHeight by remember { mutableStateOf(68.dp) }
-    val context = LocalContext.current
-    val cloud = remember(context.applicationContext) { MainCloudConversationHost.forApplication(context) }
     val selectedAttachments by homeViewModel.emptyChatAttachments.collectAsStateWithLifecycle()
     val pendingTextSkills by homeViewModel.emptyChatTextSkills.collectAsStateWithLifecycle()
-    val canChat = homeModelsState.canStartChat() && currentModelOptions.isNotEmpty()
+    val restoring = cloud.busy && !cloud.connected
+    val canChat = if (useCloud) cloud.connected && cloud.cloudModelReady else homeModelsState.canStartChat() && directOptions.isNotEmpty()
+    val pendingCloud = cloud.unresolved || cloud.createUnconfirmed || cloud.deleteUnconfirmed
+    val needsModels = useCloud && cloud.connected && cloud.byok && cloud.cloudModels.isEmpty() && !cloud.busy
+    val missingLocalModel = !useCloud && homeModelsState is HomeModelsState.Ready && !canChat && !homeModelsState.shouldShowAddProvider()
+    val materialColors = settingsMaterialColors()
 
     ChatGlassScope(backdrop = composerBackdrop) {
         Scaffold(
             modifier = Modifier.settingsCanvasBackground(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             containerColor = Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onSurface,
+            contentColor = materialColors.primaryLabel,
             topBar = {
                 CenterAlignedTopAppBar(
                     modifier = Modifier.chatTopBarBackground(),
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = Color.Transparent,
                         scrolledContainerColor = Color.Transparent,
-                        navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
-                        titleContentColor = MaterialTheme.colorScheme.onSurface
+                        navigationIconContentColor = materialColors.primaryLabel,
+                        titleContentColor = materialColors.primaryLabel
                     ),
                     title = {
                         when {
-                            canChat -> {
+                            currentModelOptions.isNotEmpty() -> {
                                 ModelSelectionMenu(
                                     label = currentModelLabel,
                                     options = currentModelOptions,
                                     selectedReasoningMode = currentReasoningMode,
-                                    enabled = true,
+                                    enabled = !restoring && !cloud.busy,
                                     onOptionSelected = { option ->
-                                        homeViewModel.updateLastSelectedModel(option.platformUid, option.model, currentReasoningMode)
+                                        if (option.isCloud != useCloud && (selectedAttachments.isNotEmpty() || pendingTextSkills.isNotEmpty())) {
+                                            Toast.makeText(context, "请先处理当前附件和技能。", Toast.LENGTH_SHORT).show()
+                                        } else if (session.selectHomeModel(option) && !option.isCloud) {
+                                            homeViewModel.updateLastSelectedModel(option.platformUid, option.model, currentReasoningMode)
+                                        }
                                     },
-                                    onReasoningModeSelected = homeViewModel::updateLastSelectedReasoningMode
+                                    onReasoningModeSelected = { mode ->
+                                        if (useCloud) session.selectReasoning(mode) else homeViewModel.updateLastSelectedReasoningMode(mode)
+                                    }
                                 )
                             }
 
-                            homeModelsState.shouldShowAddProvider() -> {
+                            !useCloud && !restoring && homeModelsState.shouldShowAddProvider() -> {
                                 Text(
                                     text = stringResource(R.string.empty_chat_no_platforms),
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = materialColors.secondaryLabel
                                 )
                             }
 
                             else -> Unit
-                        }
-                    },
-                    actions = {
-                        onOpenPrivateCloud?.let { open ->
-                            TextButton(onClick = { cloud.selectCloud(); open() }) { Text("云聊天") }
                         }
                     },
                     navigationIcon = {
@@ -165,19 +186,54 @@ fun EmptyChatScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    if (homeModelsState is HomeModelsState.Loading) {
+                    if (restoring || (!useCloud && homeModelsState is HomeModelsState.Loading) || (useCloud && cloud.busy && !cloud.cloudModelReady)) {
                         CircularProgressIndicator()
                     } else {
                         Text(
-                            text = stringResource(R.string.empty_chat_title),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            text = when {
+                                useCloud && !cloud.connected -> if (cloud.restorePending) "暂时无法连接账号" else "请登录后继续"
+                                useCloud && cloud.generating -> "正在生成回复"
+                                useCloud && pendingCloud -> "请核对上一次操作的结果"
+                                missingLocalModel -> "还没有可用的本机模型"
+                                useCloud && !cloud.cloudModelReady -> if (cloud.cloudModels.isEmpty()) stringResource(R.string.cloud_models_empty) else stringResource(R.string.cloud_select_model)
+                                else -> stringResource(R.string.empty_chat_title)
+                            },
+                            style = if (canChat && !(useCloud && pendingCloud)) MaterialTheme.typography.headlineMedium
+                                else MaterialTheme.typography.titleMedium,
+                            color = materialColors.primaryLabel,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
                     }
                 }
 
-                if (canChat) {
+                if (restoring) return@Box
+                if (missingLocalModel || needsModels || useCloud && (!cloud.connected || pendingCloud)) {
+                    Button(
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+                        colors = settingsButtonColors(),
+                        onClick = {
+                            when {
+                                !useCloud -> onManageModels()
+                                !cloud.connected -> onAccount()
+                                pendingCloud -> {
+                                    session.selectCloud()
+                                    onCloudChat()
+                                }
+                                else -> onManageModels()
+                            }
+                        }
+                    ) {
+                        Text(when {
+                            !useCloud -> stringResource(R.string.model_management)
+                            !cloud.connected -> "账号设置"
+                            pendingCloud -> "返回会话"
+                            else -> stringResource(R.string.model_management)
+                        })
+                    }
+                } else if (canChat || (useCloud && cloud.cloudModels.isNotEmpty())) {
+                    if (useCloud) CloudAttachmentUploadStatus(
+                        session, Modifier.align(Alignment.BottomCenter).padding(bottom = composerHeight + 4.dp)
+                    )
                     ChatComposer(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -185,10 +241,11 @@ fun EmptyChatScreen(
                         backdrop = composerBackdrop.takeIf { glassSupported },
                         inputState = inputState,
                         chatEnabled = true,
-                        sendButtonEnabled = true,
-                        selectedAttachments = selectedAttachments,
-                        selectedTextSkills = pendingTextSkills.map(PendingTextSkillSelection::skill),
-                        availableTextSkills = availableTextSkills,
+                        sendButtonEnabled = !useCloud || (cloud.canStartCloud && !preparing),
+                        attachmentMenuAvailable = richComposer,
+                        selectedAttachments = if (!richComposer) emptyList() else selectedAttachments,
+                        selectedTextSkills = if (!richComposer) emptyList() else pendingTextSkills.map(PendingTextSkillSelection::skill),
+                        availableTextSkills = if (!richComposer) emptyList() else availableTextSkills,
                         onFilesSelected = { filePaths, copyFailureCount ->
                             val current = homeViewModel.emptyChatAttachments.value
                             val existingCandidates = current.map { attachment ->
@@ -201,7 +258,8 @@ fun EmptyChatScreen(
                                 existingIdentities = existingCandidates.mapTo(mutableSetOf()) { it.identity },
                                 existingBytes = existingCandidates.sumOf { it.sizeBytes.coerceAtLeast(0L) },
                                 candidates = candidates,
-                                maxBytes = FileUtils.MAX_UPLOAD_SIZE_BYTES
+                                maxBytes = if (useCloud) session.attachmentClient(cloud.accountEpoch)?.attachmentLimits?.turnBytes?.toLong()
+                                    ?: FileUtils.MAX_UPLOAD_SIZE_BYTES else FileUtils.MAX_UPLOAD_SIZE_BYTES
                             )
 
                             val existingPaths = current.mapTo(mutableSetOf()) { it.sourceFilePath }
@@ -239,8 +297,38 @@ fun EmptyChatScreen(
                         onTextSkillRemoved = { skill ->
                             homeViewModel.updateEmptyChatTextSkills(pendingTextSkills.removeTextSkillSelection(skill))
                         },
-                        onSendButtonClick = {
+                        onSendButtonClick = send@{
                             val prompt = inputState.text.toString().trim()
+                            if (useCloud) {
+                                if (preparing) return@send
+                                val target = cloud
+                                val files = selectedAttachments
+                                val picks = pendingTextSkills
+                                val field = cloudInput
+                                preparing = true
+                                scope.launch {
+                                    try {
+                                        val sent = session.prepareCloudTurn(context, target, prompt, files, picks.cloudCandidates()) { text, options ->
+                                            prompt == field.text.toString().trim() &&
+                                                files == homeViewModel.emptyChatAttachments.value &&
+                                                picks == homeViewModel.emptyChatTextSkills.value &&
+                                                session.startCloudChat(text, target, options, picks.filter { it.scope == TextSkillSelectionScope.SESSION })
+                                        }
+                                        if (sent) {
+                                            files.forEach(::discardDraftFiles)
+                                            homeViewModel.releaseEmptyChatDraft()
+                                            field.clearText()
+                                            onCloudChat()
+                                        } else {
+                                            Toast.makeText(context, session.state.value.note.ifBlank { "请检查账号和模型后重试" }, Toast.LENGTH_SHORT).show()
+                                        }
+                                    } finally {
+                                        preparing = false
+                                    }
+                                }
+                                return@send
+                            }
+                            if (session.state.value.cloudHome || session.state.value.accountEpoch != cloud.accountEpoch) return@send
                             val attachmentPaths = selectedAttachments.map { it.sourceFilePath }
                             if (prompt.isNotEmpty() || attachmentPaths.isNotEmpty()) {
                                 if (onStartChat(prompt, attachmentPaths, pendingTextSkills)) {
@@ -250,7 +338,7 @@ fun EmptyChatScreen(
                             }
                         }
                     )
-                } else if (homeModelsState.shouldShowAddProvider()) {
+                } else if (!useCloud && homeModelsState.shouldShowAddProvider()) {
                     Button(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -258,6 +346,7 @@ fun EmptyChatScreen(
                             .padding(horizontal = 24.dp, vertical = 16.dp)
                             .height(56.dp),
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                        colors = settingsButtonColors(),
                         onClick = onAddProvider
                     ) {
                         Text(text = stringResource(R.string.add_platform))

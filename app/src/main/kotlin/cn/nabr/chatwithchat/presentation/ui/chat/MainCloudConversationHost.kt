@@ -30,8 +30,8 @@ internal object MainCloudConversationHost {
             CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             MainCloudProfileStore(File(folder, MAIN_CLOUD_PROFILE_FILE)),
             MainCloudSessionStore(File(folder, "cloud-session-v1")),
-            migrate = { owner, client ->
-                migration.run(owner, entry.legacySources(), client::importLegacy)
+            migrate = { owner, client, onProgress ->
+                migration.run(owner, entry.legacySources(), onProgress, client::importLegacy)
             },
             connections = entry.accountConnections(),
             legacyMigration = migration,

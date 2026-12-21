@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -52,7 +51,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
@@ -89,7 +87,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider.getUriForFile
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.context.stripInternalStickerMarkers
 import cn.nabr.chatwithchat.data.database.entity.ACTIVE_REVISION_LATEST
@@ -108,8 +109,8 @@ import cn.nabr.chatwithchat.data.richcontent.interaction.RichInteractionIdentity
 import cn.nabr.chatwithchat.data.richcontent.openui.OpenUiEnvelope
 import cn.nabr.chatwithchat.data.token.TokenUsageRecord
 import cn.nabr.chatwithchat.presentation.common.OverflowMenu
+import cn.nabr.chatwithchat.presentation.common.OverflowMenuButton
 import cn.nabr.chatwithchat.presentation.common.OverflowMenuDivider
-import cn.nabr.chatwithchat.presentation.common.OverflowMenuIcon
 import cn.nabr.chatwithchat.presentation.common.OverflowMenuItem
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
@@ -134,6 +135,8 @@ fun ChatScreen(
     chatViewModel: ChatViewModel = hiltViewModel(),
     stickerAssetViewModel: StickerAssetViewModel = hiltViewModel(),
     onBackAction: () -> Unit,
+    onAccount: () -> Unit = {},
+    onNewConversation: (ModelSelectionOption) -> Unit = {},
     navigationIcon: ImageVector = Icons.AutoMirrored.Filled.ArrowBack,
     navigationIconContentDescription: String? = null
 ) {
@@ -141,6 +144,23 @@ fun ChatScreen(
     val clipboardManager = LocalClipboard.current
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
+    val handleOpenUi: (OpenUiHostAction) -> Unit = { event ->
+        chatViewModel.dispatchOpenUiAction(event)?.let { accepted ->
+            when (accepted.action) {
+                "OpenUrl" -> runCatching { uriHandler.openUri(accepted.value) }
+                    .onFailure { chatViewModel.reportOpenUiActionFailure() }
+                "CopyToClipboard" -> scope.launch {
+                    try {
+                        clipboardManager.setClipEntry(ClipEntry(ClipData.newPlainText(accepted.value, accepted.value)))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        chatViewModel.reportOpenUiActionFailure()
+                    }
+                }
+            }
+        }
+    }
     val navigationDescription = navigationIconContentDescription ?: stringResource(R.string.go_back)
 
     val cloud by chatViewModel.cloudConversation.state.collectAsStateWithLifecycle()
@@ -176,8 +196,23 @@ fun ChatScreen(
     val currentReasoningMode by chatViewModel.currentReasoningMode.collectAsStateWithLifecycle()
     val enabledPlatformLookup = remember(platformsInApp) { platformsInApp.associateBy { it.uid } }
     val directIdle = loadingStates.all { it == ChatViewModel.LoadingState.Idle }
-    val isIdle = directIdle && !cloud.generating
-    val canSubmitOrEdit = isIdle && !isPersistingCompletion && (!cloud.selected || !cloud.busy)
+    val cloudRoom = chatViewModel.isCloudRoom
+    val edit by chatViewModel.cloudEdit.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    if (cloudRoom && cloud.turnVersions && cloud.conversation && edit == null) {
+        LaunchedEffect(lifecycle, cloud.accountEpoch, cloud.conversationId) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    chatViewModel.cloudConversation.refreshIfChanged()
+                    kotlinx.coroutines.delay(5000L)
+                }
+            }
+        }
+    }
+    val richComposer = !cloudRoom || cloud.richTurns
+    val peerStop = if (cloudRoom) cloud.peerStopTarget else null
+    val isIdle = if (cloudRoom) !cloud.generating && peerStop == null else directIdle
+    val canSubmitOrEdit = isIdle && !isPersistingCompletion && (!cloudRoom || !cloud.busy)
     val directModelOptions = remember(availableChatModels, lastSelectedModel) {
         buildModelSelectionOptions(
             models = availableChatModels,
@@ -185,15 +220,11 @@ fun ChatScreen(
             selectedModel = lastSelectedModel?.model
         )
     }
-    val currentModelOptions = if (!cloud.selected) directModelOptions else cloud.cloudModels.map { model ->
-        ModelSelectionOption(platformUid = model.id, label = model.label, model = model.upstreamModel,
-            subtitle = if (cloud.answerRole?.modelConfigId == model.id) "云端 · 账号默认"
-                else "云端 · 文字聊天", selected = cloud.displayedCloudModelId == model.id)
-    }
+    val currentModelOptions = cloud.chatModelOptions(directModelOptions, cloudRoom)
     val canUseChat = directModelOptions.isNotEmpty() && chatPlatformModels.isNotEmpty()
     val currentModelLabel = currentModelOptions.firstOrNull { it.selected }?.label
-        ?: if (cloud.selected) {
-            if (cloud.byok) "选择云端模型" else "云端"
+        ?: if (cloudRoom) {
+            if (cloud.byok) stringResource(R.string.chat_models) else stringResource(R.string.cloud_default_model)
         } else currentModelOptions.firstOrNull()?.label ?: stringResource(R.string.chat_models)
 
     LaunchedEffect(attachmentNotice) {
@@ -204,37 +235,71 @@ fun ChatScreen(
     }
 
     val glassPolicy = remember(chatViewModel) { ChatGlassPolicy() }
-    val useOffscreenBackdrop = glassPolicy.requiresOffscreenCompositing(groupedMessages.assistantMessages, indexStates)
+    val useOffscreenBackdrop = if (cloudRoom) glassPolicy.requiresCloudLayer(cloud.runs)
+        else glassPolicy.requiresOffscreenCompositing(groupedMessages.assistantMessages, indexStates)
     // While generating, the list changes on every frame and each glass surface re-renders the whole chat
     // behind it. The small round buttons then sample the ambient canvas; the composer bar stays live.
     ChatGlassScope(liveCompactSurfaces = isIdle) {
         ChatContent(
             title = chatRoom.title,
             useOffscreenBackdrop = useOffscreenBackdrop,
-            taskChatId = chatRoom.id,
+            taskChatId = if (cloudRoom) 0 else chatRoom.id,
             currentModelLabel = currentModelLabel,
             currentModelOptions = currentModelOptions,
-            currentReasoningMode = if (cloud.selected) ReasoningMode.AUTO else currentReasoningMode,
-            isMenuItemEnabled = !cloud.selected && chatRoom.id > 0,
+            currentReasoningMode = if (cloudRoom) cloud.cloudReasoning[cloud.displayedCloudModelId] ?: ReasoningMode.AUTO else currentReasoningMode,
+            isMenuItemEnabled = !cloudRoom && chatRoom.id > 0,
             isContextCompacted = isContextCompacted,
             groupedMessages = groupedMessages,
             indexStates = indexStates,
             loadingStates = loadingStates,
             thinkingSlots = thinkingSlots,
             enabledPlatformLookup = enabledPlatformLookup,
-            canUseChat = if (cloud.selected) cloud.connected && cloud.cloudModelReady && cloud.conversation && cloud.snapshotFresh && !cloud.unresolved && !cloud.archived && !cloud.peerRunActive && !cloud.deleteUnconfirmed else canUseChat,
-            cloudMode = cloud.selected,
-            cloudControls = { MainCloudConversationControls(chatViewModel, cloud, directIdle && !isPersistingCompletion) },
-            cloudTranscript = { MainCloudTranscript(cloud, chatViewModel.cloudConversation) },
+            canUseChat = if (cloudRoom) cloud.connected && cloud.cloudModelReady && cloud.conversation && cloud.snapshotFresh && (!cloud.unresolved || cloud.generating) && !cloud.archived && !cloud.deleteUnconfirmed else canUseChat,
+            cloudMode = cloudRoom,
+            richComposer = richComposer,
+            cloudActions = if (cloudRoom) {
+                {
+                    CloudThreadMenu(
+                        state = cloud,
+                        session = chatViewModel.cloudConversation,
+                        canCompact = edit == null,
+                        onCompact = chatViewModel::compactCloudContext,
+                        onChatTitleItemClick = chatViewModel::openChatTitleDialog,
+                        onExportChatItemClick = { exportChat(context, chatViewModel) }
+                    )
+                }
+            } else null,
+            cloudControls = {
+                if (cloudRoom) {
+                    MainCloudConversationControls(chatViewModel, cloud, onAccount)
+                    CloudAttachmentUploadStatus(chatViewModel.cloudConversation)
+                    edit?.let { original ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp)) {
+                            Text(stringResource(R.string.cloud_editing_branch), style = MaterialTheme.typography.labelMedium)
+                            CloudMessageAttachments(original.attachments, modifier = Modifier.weight(1f),
+                                client = chatViewModel.cloudConversation.attachmentClient(cloud.accountEpoch))
+                            androidx.compose.material3.TextButton(onClick = chatViewModel::cancelCloudEdit) { Text(stringResource(R.string.cancel)) }
+                        }
+                    }
+                }
+            },
+            cloudCount = cloud.runs.size + if (cloud.pendingInput != null) 1 else 0,
+            cloudKey = { index -> cloud.runs.getOrNull(index)?.id ?: "pending-cloud-turn" },
+            cloudRounds = { cloud.roundNavigationItems() },
+            cloudTranscript = { index ->
+                CloudTurn(cloud, index, chatViewModel, handleOpenUi) { markdown ->
+                    scope.launch { clipboardManager.setClipEntry(ClipEntry(ClipData.newPlainText(markdown, markdown))) }
+                }
+            },
             isIdle = isIdle,
             canSubmitOrEdit = canSubmitOrEdit,
             isAttachmentImportInProgress = pendingSelectedAttachmentBatches > 0,
-            isLoaded = isLoaded,
-            inputState = if (cloud.selected) chatViewModel.cloudQuestion else chatViewModel.question,
-            selectedAttachments = if (cloud.selected) emptyList() else selectedAttachments,
-            selectedTextSkills = if (cloud.selected) emptyList() else selectedTextSkills,
-            availableTextSkills = availableTextSkills,
-            sessionTextSkills = sessionTextSkills,
+            isLoaded = if (cloudRoom) cloud.conversation else isLoaded,
+            inputState = if (cloudRoom) chatViewModel.cloudQuestion else chatViewModel.question,
+            selectedAttachments = if (!richComposer) emptyList() else selectedAttachments,
+            selectedTextSkills = if (!richComposer) emptyList() else selectedTextSkills,
+            availableTextSkills = if (!richComposer) emptyList() else availableTextSkills,
+            sessionTextSkills = if (!richComposer) emptyList() else sessionTextSkills,
             stickerAssetResolver = stickerAssetViewModel,
             onBackAction = onBackAction,
             onChatTitleItemClick = chatViewModel::openChatTitleDialog,
@@ -255,37 +320,36 @@ fun ChatScreen(
             bindRichInteraction = bindRichInteraction,
             onRichInteractionEvent = { identity, event -> chatViewModel.dispatchRichInteraction(identity, event) },
             bindOpenUi = { turn, platform -> chatViewModel.bindOpenUiDocument(turn, platform) },
-            onOpenUiAction = { event ->
-                chatViewModel.dispatchOpenUiAction(event)?.let { accepted ->
-                    when (accepted.action) {
-                        "OpenUrl" -> runCatching { uriHandler.openUri(accepted.value) }
-                            .onFailure { chatViewModel.reportOpenUiActionFailure() }
-                        "CopyToClipboard" -> scope.launch {
-                            try {
-                                clipboardManager.setClipEntry(ClipEntry(ClipData.newPlainText(accepted.value, accepted.value)))
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                chatViewModel.reportOpenUiActionFailure()
-                            }
-                        }
-                    }
-                }
-            },
+            onOpenUiAction = handleOpenUi,
             onFilesSelected = chatViewModel::addSelectedFiles,
             onFileRemoved = chatViewModel::removeSelectedFile,
             onTextSkillsSelected = chatViewModel::selectTextSkills,
             onTextSkillRemoved = chatViewModel::removeOneShotTextSkill,
             onSessionTextSkillEnabled = chatViewModel::setSessionTextSkillEnabled,
             onSessionTextSkillRemoved = chatViewModel::removeSessionTextSkill,
-            onStopButtonClick = chatViewModel::stopGeneration,
+            onStopButtonClick = {
+                if (cloudRoom) chatViewModel.cloudConversation.stop(peerStop) else chatViewModel.stopGeneration()
+            },
             onSendButtonClick = chatViewModel::askQuestion,
             onModelOptionSelected = { option ->
-                if (cloud.selected) chatViewModel.cloudConversation.chooseCloudModel(option.platformUid)
-                else chatViewModel.updateChatPlatformModelAndRemember(option.platformUid, option.model)
+                when {
+                    !canSubmitOrEdit -> Unit
+                    option.isCloud != cloudRoom -> {
+                        val hasDraft = (if (cloudRoom) chatViewModel.cloudQuestion.text.isNotBlank() || edit != null else
+                            chatViewModel.question.text.isNotBlank()) || selectedAttachments.isNotEmpty() ||
+                                pendingSelectedAttachmentBatches > 0 || selectedTextSkills.isNotEmpty()
+                        if (hasDraft) {
+                            Toast.makeText(context, "切换来源会新建对话，请处理当前草稿后再切换", Toast.LENGTH_SHORT).show()
+                        } else if (chatViewModel.cloudConversation.selectHomeModel(option)) {
+                            onNewConversation(option)
+                        }
+                    }
+                    cloudRoom -> chatViewModel.cloudConversation.selectHomeModel(option)
+                    else -> chatViewModel.updateChatPlatformModelAndRemember(option.platformUid, option.model)
+                }
             },
             onReasoningModeSelected = { mode ->
-                if (!cloud.selected) chatViewModel.updateChatReasoningModeAndRemember(mode)
+                if (cloudRoom) chatViewModel.cloudConversation.selectReasoning(mode) else chatViewModel.updateChatReasoningModeAndRemember(mode)
             },
             navigationIcon = navigationIcon,
             navigationIconContentDescription = navigationDescription
@@ -293,7 +357,7 @@ fun ChatScreen(
 
         if (isChatTitleDialogOpen) {
             ChatTitleDialog(
-                initialTitle = chatRoom.title,
+                initialTitle = if (cloudRoom) cloud.conversationTitle.orEmpty() else chatRoom.title,
                 onDefaultTitleMode = chatViewModel::generateDefaultChatTitle,
                 onConfirmRequest = { title -> chatViewModel.updateChatTitle(title) },
                 onDismissRequest = chatViewModel::closeChatTitleDialog
@@ -435,8 +499,13 @@ internal fun ChatContent(
     navigationIcon: ImageVector,
     navigationIconContentDescription: String,
     cloudMode: Boolean = false,
+    richComposer: Boolean = !cloudMode,
     cloudControls: @Composable () -> Unit = {},
-    cloudTranscript: @Composable () -> Unit = {}
+    cloudActions: (@Composable () -> Unit)? = null,
+    cloudCount: Int = 0,
+    cloudKey: (Int) -> String = { it.toString() },
+    cloudRounds: () -> List<RoundNavigationItem> = { emptyList() },
+    cloudTranscript: @Composable (Int) -> Unit = {}
 ) {
     val containerSize = LocalWindowInfo.current.containerSize
     val screenWidthDp = with(LocalDensity.current) { containerSize.width.toDp() }
@@ -453,15 +522,15 @@ internal fun ChatContent(
     var composerHeight by remember { mutableStateOf(68.dp) }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val lastMessageIndex = groupedMessages.userMessages.lastIndex
-    val bottomItemIndex = groupedMessages.userMessages.size + if (cloudMode) 1 else 0
+    val bottomItemIndex = if (cloudMode) cloudCount else groupedMessages.userMessages.size
     var isRoundNavigatorOpen by remember { mutableStateOf(false) }
-    val roundCount = groupedMessages.userMessages.size
+    val roundCount = bottomItemIndex
     // Built only while the navigator is open: rebuilding it for the whole chat on every token was wasted
     // work, since the top bar needs only the count. The last list is kept for the exit animation.
     val roundItemsCache = remember { arrayOfNulls<List<RoundNavigationItem>>(1) }
     val roundNavigationItems = if (isRoundNavigatorOpen) {
-        remember(groupedMessages, loadingStates, enabledPlatformLookup, indexStates) {
-            buildRoundNavigationItems(
+        remember(groupedMessages, loadingStates, enabledPlatformLookup, indexStates, cloudRounds) {
+            if (cloudMode) cloudRounds() else buildRoundNavigationItems(
                 groupedMessages = groupedMessages,
                 loadingStates = loadingStates,
                 enabledPlatformLookup = enabledPlatformLookup,
@@ -522,7 +591,7 @@ internal fun ChatContent(
     val programmaticScrollMutex = remember { Mutex() }
     val currentBottomItemIndex by rememberUpdatedState(bottomItemIndex)
     val turnKeyRegistry = remember { ChatTurnKeyRegistry() }
-    val turnKeys = remember(groupedMessages.userMessages) {
+    val turnKeys = if (cloudMode) List(cloudCount, cloudKey) else remember(groupedMessages.userMessages) {
         turnKeyRegistry.update(
             groupedMessages.userMessages.map { message ->
                 ChatTurnIdentity(persistedMessageId = message.id)
@@ -770,6 +839,7 @@ internal fun ChatContent(
                 roundCount = roundCount,
                 isRoundNavigatorOpen = isRoundNavigatorOpen,
                 isMenuItemEnabled = isMenuItemEnabled,
+                cloudActions = cloudActions,
                 isContextCompacted = isContextCompacted,
                 onBackAction = onBackAction,
                 navigationIcon = navigationIcon,
@@ -809,7 +879,7 @@ internal fun ChatContent(
                     // a new turn arrived the previous one moved to a different composable group and lost
                     // its remembered state (expanded blocks, highlighting, parsed Markdown).
                     items(
-                        count = groupedMessages.userMessages.size,
+                        count = if (cloudMode) 0 else groupedMessages.userMessages.size,
                         key = { index -> turnKeys[index] },
                         contentType = { "turn" }
                     ) { index ->
@@ -851,7 +921,7 @@ internal fun ChatContent(
                         )
                     }
 
-                    if (cloudMode) item(key = "private-cloud-transcript") { cloudTranscript() }
+                    if (cloudMode) items(count = cloudCount, key = cloudKey) { index -> cloudTranscript(index) }
                     item(key = CHAT_BOTTOM_KEY) {
                         Spacer(modifier = Modifier.height(1.dp))
                     }
@@ -937,6 +1007,8 @@ internal fun ChatContent(
                         backdrop = composerBackdrop,
                         inputState = inputState,
                         chatEnabled = canUseChat,
+                        disabledHint = if (cloudMode) stringResource(R.string.ask_a_question) else null,
+                        attachmentMenuAvailable = richComposer,
                         sendButtonEnabled = canSubmitOrEdit,
                         isGenerating = !isIdle,
                         onStopButtonClick = onStopButtonClick,
@@ -1317,6 +1389,7 @@ private data class ChatScrollViewport(
 @OptIn(ExperimentalMaterial3Api::class)
 private fun ChatTopBar(
     title: String,
+    cloudActions: (@Composable () -> Unit)?,
     currentModelLabel: String,
     currentModelOptions: List<ModelSelectionOption>,
     currentReasoningMode: ReasoningMode,
@@ -1335,8 +1408,6 @@ private fun ChatTopBar(
     onReasoningModeSelected: (ReasoningMode) -> Unit,
     onExportChatItemClick: () -> Unit
 ) {
-    var isDropDownMenuExpanded by remember { mutableStateOf(false) }
-
     CenterAlignedTopAppBar(
         modifier = Modifier.chatTopBarBackground(),
         colors = TopAppBarDefaults.topAppBarColors(
@@ -1371,22 +1442,17 @@ private fun ChatTopBar(
                     onClick = onRoundCountClick
                 )
             }
-            Box(contentAlignment = Alignment.Center) {
-                ChatGlassIconButton(
-                    onClick = { isDropDownMenuExpanded = isDropDownMenuExpanded.not() }
-                ) {
-                    OverflowMenuIcon(stringResource(R.string.options), isDropDownMenuExpanded)
+            if (cloudActions != null) {
+                cloudActions()
+            } else {
+                OverflowMenuButton(stringResource(R.string.options)) { dismiss ->
+                    ChatDropdownMenuItems(
+                        isMenuItemEnabled = isMenuItemEnabled,
+                        onDismissRequest = dismiss,
+                        onChatTitleItemClick = onChatTitleItemClick,
+                        onExportChatItemClick = onExportChatItemClick
+                    )
                 }
-
-                ChatDropdownMenu(
-                    isDropdownMenuExpanded = isDropDownMenuExpanded,
-                    isMenuItemEnabled = isMenuItemEnabled,
-                    isContextCompacted = isContextCompacted,
-                    onDismissRequest = { isDropDownMenuExpanded = false },
-                    onChatTitleItemClick = onChatTitleItemClick,
-                    onContextRangeItemClick = onContextRangeItemClick,
-                    onExportChatItemClick = onExportChatItemClick
-                )
             }
         },
         scrollBehavior = scrollBehavior
@@ -1394,28 +1460,20 @@ private fun ChatTopBar(
 }
 
 @Composable
-fun ChatDropdownMenu(
-    isDropdownMenuExpanded: Boolean,
+private fun ChatDropdownMenuItems(
     isMenuItemEnabled: Boolean,
-    isContextCompacted: Boolean,
     onDismissRequest: () -> Unit,
     onChatTitleItemClick: () -> Unit,
-    onContextRangeItemClick: () -> Unit,
     onExportChatItemClick: () -> Unit
 ) {
-    OverflowMenu(
-        expanded = isDropdownMenuExpanded,
-        onDismissRequest = onDismissRequest
-    ) {
-        OverflowMenuItem(R.string.update_chat_title, Icons.Outlined.Edit, enabled = isMenuItemEnabled) {
-            onDismissRequest()
-            onChatTitleItemClick()
-        }
-        OverflowMenuDivider()
-        OverflowMenuItem(R.string.export_chat, Icons.Outlined.IosShare, enabled = isMenuItemEnabled) {
-            onDismissRequest()
-            onExportChatItemClick()
-        }
+    OverflowMenuItem(R.string.update_chat_title, Icons.Outlined.Edit, enabled = isMenuItemEnabled) {
+        onDismissRequest()
+        onChatTitleItemClick()
+    }
+    OverflowMenuDivider()
+    OverflowMenuItem(R.string.export_chat, Icons.Outlined.IosShare, enabled = isMenuItemEnabled) {
+        onDismissRequest()
+        onExportChatItemClick()
     }
 }
 
@@ -1469,16 +1527,12 @@ private fun exportChat(context: Context, chatViewModel: ChatViewModel) {
 
 @Composable
 fun ScrollToBottomButton(onClick: () -> Unit) {
-    SmallFloatingActionButton(
-        modifier = Modifier.size(40.dp),
-        onClick = onClick,
-        shape = CircleShape,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-    ) {
+    val materialColors = settingsMaterialColors()
+    ChatGlassIconButton(onClick = onClick) {
         Icon(
             imageVector = Icons.Rounded.KeyboardArrowDown,
             contentDescription = stringResource(R.string.scroll_to_bottom_icon),
+            tint = materialColors.primaryLabel,
             modifier = Modifier.size(20.dp)
         )
     }

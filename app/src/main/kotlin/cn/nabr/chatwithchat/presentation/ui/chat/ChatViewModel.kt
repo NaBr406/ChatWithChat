@@ -10,6 +10,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import cn.nabr.chatwithchat.R
+import cn.nabr.chatwithchat.data.cloud.CloudChatRun
 import cn.nabr.chatwithchat.data.context.ContextStrategy
 import cn.nabr.chatwithchat.data.context.semanticAssistantContent
 import cn.nabr.chatwithchat.data.context.stripInternalStickerMarkers
@@ -76,7 +77,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -231,6 +231,9 @@ class ChatViewModel @Inject constructor(
     // User input used for the chat composer
     val question = TextFieldState()
     internal val cloudQuestion = TextFieldState()
+    private val _cloudEdit = MutableStateFlow<CloudChatRun?>(null)
+    internal val cloudEdit = _cloudEdit.asStateFlow()
+    private var preparingCloudTurn = false
 
     private val richInteractionHost = RichInteractionHostController(
         runtime = RichInteractionRuntime(RichUiComponents.registry.interactionRegistry),
@@ -348,14 +351,52 @@ class ChatViewModel @Inject constructor(
     )
     private var messageEditSessionVersion = 0L
 
+    internal val isCloudRoom = savedStateHandle.get<Boolean>("cloudRoom") == true && routeChatRoomId == 0 &&
+        enabledPlatformString.isBlank() && initialQuestion.isBlank() && initialAttachmentPaths.isEmpty()
     internal val cloudConversation = MainCloudConversationHost.forApplication(context)
 
     init {
-        if (routeChatRoomId > 0 || !initialQuestion.isNullOrBlank()) cloudConversation.selectDirect()
-        viewModelScope.launch {
-            cloudConversation.state.map { it.accountEpoch }.distinctUntilChanged().drop(1)
-                .collect { cloudQuestion.clearText() }
+        if (isCloudRoom) {
+            cloudConversation.selectCloud()
+            viewModelScope.launch {
+                var previousRoom: Pair<Long, String?>? = null
+                cloudConversation.state.map { Triple(it.accountEpoch, it.conversationId, it.initialSkills) }
+                    .distinctUntilChanged().collect { (epoch, id, _) ->
+                        val current = cloudConversation.state.value
+                        if (current.accountEpoch != epoch || current.conversationId != id) return@collect
+                        val room = epoch to id
+                        if (room != previousRoom) {
+                            previousRoom = room
+                            cancelCloudEdit()
+                            _selectedAttachments.value.forEach(::deleteDraftFiles)
+                            clearSelectedFiles()
+                            setOneShotTextSkills(emptyList())
+                        }
+                        // A server refresh is not a new user selection. Do not write it back.
+                        pendingSessionTextSkills.value = cloudConversation.sessionSkills()
+                        loadSessionTextSkills()
+                    }
+            }
+            viewModelScope.launch {
+                cloudConversation.state.map { it.rejectedInput }.distinctUntilChanged().collect { text ->
+                    if (text != null && cloudQuestion.text.isBlank()) {
+                        cloudQuestion.setTextAndPlaceCursorAtEnd(text)
+                        cloudConversation.consumeRejectedInput()
+                    }
+                }
+            }
+            viewModelScope.launch {
+                cloudConversation.skillOptions(textSkillPackageRepository, context.getString(R.string.cloud_source), context.getString(R.string.skill_original_device), home = false)
+                    .collect { options -> _availableTextSkills.value = options }
+            }
+            viewModelScope.launch { _availableChatModels.value = settingRepository.fetchEnabledChatModels() }
+        } else {
+            cloudConversation.selectDirect()
+            initializeDirectChat()
         }
+    }
+
+    private fun initializeDirectChat() {
         recoverInitialRequestIfNeeded()
         fetchChatRoom()
         viewModelScope.launch { fetchMessages() }
@@ -387,11 +428,6 @@ class ChatViewModel @Inject constructor(
         _indexStates.update { it + listOf(0) }
     }
 
-    internal fun selectCloudMode() {
-        if (isTurnInFlight() || chatTurnCoordinator.isLive(turnKey) || isInitialRequestInFlight) return
-        cloudConversation.selectCloud()
-    }
-
     internal fun askScopedContinuationFromComposer(threadId: String, grant: cn.nabr.chatwithchat.data.cloud.CloudMemorySelection) {
         if (isTurnInFlight() || chatTurnCoordinator.isLive(turnKey) || isInitialRequestInFlight) return
         val accepted = submitScopedComposerDraft(
@@ -399,8 +435,8 @@ class ChatViewModel @Inject constructor(
             displayedThreadId = threadId,
             displayedGrant = grant,
             text = cloudQuestion.text.toString(),
-            hasAttachments = false,
-            hasTextSkills = false,
+            hasAttachments = _pendingSelectedAttachmentBatches.value > 0 || _selectedAttachments.value.isNotEmpty() || _cloudEdit.value != null,
+            hasTextSkills = textSkillCandidates().isNotEmpty(),
             submit = cloudConversation::askContinuation
         )
         if (accepted) cloudQuestion.clearText()
@@ -408,28 +444,86 @@ class ChatViewModel @Inject constructor(
     }
 
     fun askQuestion() {
-        val cloud = cloudConversation.state.value
-        val questionText = (if (cloud.selected) cloudQuestion else question).text.toString()
+        val questionText = (if (isCloudRoom) cloudQuestion else question).text.toString()
         if (isTurnInFlight() || chatTurnCoordinator.isLive(turnKey)) return
-        routeMainComposer(
-            cloudSelected = cloud.selected,
-            text = questionText,
-            hasAttachments = !cloud.selected && (_pendingSelectedAttachmentBatches.value > 0 || _selectedAttachments.value.isNotEmpty()),
-            hasTextSkills = false,
-            direct = { askQuestionDirect(questionText) },
-            cloud = { text ->
-                if (!cloudConversation.draftFitsCurrentWire(text))
-                    cloudConversation.explain("这条消息编码后超过云端请求上限。请缩短文字；未发送。")
-                else if (cloudConversation.send(text)) cloudQuestion.clearText()
-                else cloudConversation.explain("请先登录并新建云会话；未确认的发送必须先核对。未改走直连。")
-            },
-            blockedCloud = {
-                val limit = cloudConversation.state.value.runInputMaxUtf8Bytes
-                val budget = limit?.let { "UTF-8 不超过 $it 字节" } ?: "4000 字符内"
-                cloudConversation.explain("云端只接受${budget}的纯文字，不发送附件、技能或本地工具。未发送。")
-            },
-            maxUtf8Bytes = cloudConversation.state.value.runInputMaxUtf8Bytes
-        )
+        if (isCloudRoom) submitCloudQuestion(questionText, _cloudEdit.value) else askQuestionDirect(questionText)
+    }
+
+    private fun canBranch(): Boolean {
+        if (!isCloudRoom || preparingCloudTurn) return false
+        if (cloudQuestion.text.isNotBlank() || _selectedAttachments.value.isNotEmpty() || _pendingSelectedAttachmentBatches.value > 0 ||
+            _oneShotTextSkills.value.isNotEmpty() || _cloudEdit.value != null) {
+            cloudConversation.explain("请先处理输入框中的草稿。")
+            return false
+        }
+        return true
+    }
+
+    internal fun compactCloudContext(target: CloudCompactTarget) {
+        if (!isCloudRoom || preparingCloudTurn || _cloudEdit.value != null) return
+        val builder = dagger.hilt.android.EntryPointAccessors.fromApplication(context, CloudComposerEntryPoint::class.java).turnContextBuilder()
+        cloudConversation.compactContext(target, builder) { count ->
+            when (count) {
+                null -> context.getString(R.string.cloud_compact_failed)
+                0 -> context.getString(R.string.cloud_compact_unneeded)
+                else -> context.getString(R.string.cloud_compact_complete, count)
+            }
+        }
+    }
+
+    internal fun editCloudTurn(run: CloudChatRun) {
+        if (!canBranch()) return
+        _cloudEdit.value = run
+        cloudQuestion.setTextAndPlaceCursorAtEnd(run.input)
+    }
+
+    internal fun cancelCloudEdit() {
+        _cloudEdit.value = null
+        cloudQuestion.clearText()
+    }
+
+    internal fun retryCloudTurn(run: CloudChatRun) {
+        if (canBranch()) submitCloudQuestion(run.input, run, retry = true)
+    }
+
+    internal fun quoteCloudMessage(content: String) {
+        if (canBranch()) cloudQuestion.setTextAndPlaceCursorAtEnd(content.lineSequence().joinToString("\n") { "> $it" } + "\n\n")
+    }
+
+    internal fun showCloudVersion(run: CloudChatRun, target: String?) {
+        if (target != null && canBranch()) cloudConversation.changeVersion(run, target)
+    }
+
+    internal fun branchCloudTurn(run: CloudChatRun) {
+        if (canBranch()) cloudConversation.branch(run)
+    }
+
+    private fun submitCloudQuestion(text: String, original: CloudChatRun?, retry: Boolean = false) {
+        val target = cloudConversation.state.value
+        if (preparingCloudTurn || target.busy || _pendingSelectedAttachmentBatches.value > 0) return
+        val files = _selectedAttachments.value
+        val skills = textSkillCandidates()
+        preparingCloudTurn = true
+        viewModelScope.launch {
+            try {
+                val sent = cloudConversation.prepareCloudTurn(
+                    context, target, text, files, skills, original, existingSkillThread = target.conversationId
+                ) { input, prompt ->
+                    if (files != _selectedAttachments.value || skills != textSkillCandidates() ||
+                        (!retry && (text != cloudQuestion.text.toString() || original != _cloudEdit.value))) false
+                    else if (original == null) cloudConversation.send(input, prompt)
+                    else cloudConversation.branch(original, input, prompt)
+                }
+                if (sent && !retry) {
+                    cancelCloudEdit()
+                    clearSelectedFiles()
+                    files.forEach(::deleteDraftFiles)
+                    setOneShotTextSkills(emptyList())
+                }
+            } finally {
+                preparingCloudTurn = false
+            }
+        }
     }
 
     private fun askQuestionDirect(questionText: String) {
@@ -470,12 +564,13 @@ class ChatViewModel @Inject constructor(
 
     /** Validates again against current host state before accepting a WebView callback. */
     fun dispatchOpenUiAction(event: OpenUiHostAction): OpenUiHostAction? {
-        for (turn in _groupedMessages.value.userMessages.indices) {
+        val indices = if (isCloudRoom) cloudConversation.state.value.runs.indices else _groupedMessages.value.userMessages.indices
+        for (turn in indices) {
             val platform = _indexStates.value.getOrElse(turn) { 0 }
             val source = richInteractionSource(turn, platform) ?: continue
             if (!richInteractionHost.canAcceptOpenUi(event, source, richInteractionDraftGate())) continue
             if (event.action == "ToAssistant") {
-                question.setTextAndPlaceCursorAtEnd(event.value)
+                interactionComposer().setTextAndPlaceCursorAtEnd(event.value)
             }
             return event
         }
@@ -500,7 +595,7 @@ class ChatViewModel @Inject constructor(
                 RichInteractionResult.Rejected("stale-source")
             } else {
                 val sourceLabel = _platformsInApp.value.firstOrNull { it.uid == identity.platformUid }?.name ?: identity.platformUid
-                question.setTextAndPlaceCursorAtEnd(
+                interactionComposer().setTextAndPlaceCursorAtEnd(
                     "${result.snapshot.text}\n\n${context.getString(R.string.rich_interaction_source, sourceLabel)}"
                 )
                 result
@@ -518,11 +613,14 @@ class ChatViewModel @Inject constructor(
         return accepted
     }
 
+    private fun interactionComposer() = if (isCloudRoom) cloudQuestion else question
+
     private fun richInteractionDraftGate() = RichInteractionDraftGate(
-        isBusy = _loadingStates.value.any { it == LoadingState.Loading } || chatTurnCoordinator.isLive(turnKey),
+        isBusy = if (isCloudRoom) !cloudConversation.state.value.canActOnCloudTurn || preparingCloudTurn
+            else _loadingStates.value.any { it == LoadingState.Loading } || chatTurnCoordinator.isLive(turnKey),
         isPersisting = _isPersistingCompletion.value,
-        isEditing = _messageEditSession.value != null,
-        hasDraftText = question.text.isNotEmpty(),
+        isEditing = _messageEditSession.value != null || _cloudEdit.value != null,
+        hasDraftText = interactionComposer().text.isNotEmpty(),
         hasAttachments = _selectedAttachments.value.isNotEmpty(),
         isImportingAttachments = _pendingSelectedAttachmentBatches.value > 0,
         hasQueuedQuestion = pendingQuestionText != null
@@ -535,6 +633,20 @@ class ChatViewModel @Inject constructor(
         requireSelected: Boolean = true,
         useLatestRevision: Boolean = false
     ): RichInteractionHostSource? {
+        if (isCloudRoom) {
+            val state = cloudConversation.state.value
+            val run = state.runs.getOrNull(turnIndex) ?: return null
+            if (platformIndex != 0 || !state.selected || !state.connected || !state.snapshotFresh || run.status != "succeeded") return null
+            return RichInteractionHostSource(
+                chatId = 0,
+                turnKey = "${state.accountEpoch}:${state.conversationId}:${run.id}",
+                platformUid = state.cloudModels.firstOrNull { it.id == run.modelConfigId }?.label ?: context.getString(R.string.assistant_message),
+                revisionKey = run.id,
+                revisionFingerprint = "${run.id}:${run.lastSeq}",
+                content = run.text.stripInternalStickerMarkers(),
+                isPersisted = true
+            )
+        }
         if (requireSelected && _indexStates.value.getOrElse(turnIndex) { 0 } != platformIndex) return null
         val user = messages.userMessages.getOrNull(turnIndex) ?: return null
         val candidate = messages.assistantMessages.getOrNull(turnIndex)?.getOrNull(platformIndex) ?: return null
@@ -559,7 +671,8 @@ class ChatViewModel @Inject constructor(
 
     private fun selectedRichInteractionLocation(identity: RichInteractionIdentity): Pair<Int, Int>? {
         val messages = _groupedMessages.value
-        for (turnIndex in messages.userMessages.indices) {
+        val indices = if (isCloudRoom) cloudConversation.state.value.runs.indices else messages.userMessages.indices
+        for (turnIndex in indices) {
             val platformIndex = _indexStates.value.getOrElse(turnIndex) { 0 }
             val source = richInteractionSource(turnIndex, platformIndex) ?: continue
             if (source.chatId == identity.chatId && source.turnKey == identity.turnKey && source.platformUid == identity.platformUid) {
@@ -688,10 +801,18 @@ class ChatViewModel @Inject constructor(
         if (_contextRangeSheet.value != null) openContextRangeSheet()
     }
 
-    fun generateDefaultChatTitle(): String? = chatRepository.generateDefaultChatTitle(_groupedMessages.value.userMessages)
+    fun generateDefaultChatTitle(): String? = if (isCloudRoom) {
+        chatRepository.generateDefaultChatTitle(
+            cloudConversation.state.value.runs
+                .filterNot { it.clientTurnId.startsWith("legacy_note_") }
+                .map { MessageV2(content = it.input, platformType = null) }
+        )
+    } else {
+        chatRepository.generateDefaultChatTitle(_groupedMessages.value.userMessages)
+    }
 
     fun retryChat(turnIndex: Int, requestedPlatformIndex: Int) {
-        if (cloudConversation.state.value.selected) return
+        if (isCloudRoom) return
         // A retry while a turn runs would blank a slot the stream still writes to, and the refused start
         // below would then clear the loading state, so the screen looked idle with the answer streaming.
         if (isTurnInFlight() || chatTurnCoordinator.isLive(turnKey)) return
@@ -848,7 +969,7 @@ class ChatViewModel @Inject constructor(
      * there would abort the save, which is the one thing a stop must not do.
      */
     fun stopGeneration() {
-        if (cloudConversation.state.value.selected) { cloudConversation.stop(); return }
+        if (isCloudRoom) { cloudConversation.stop(); return }
         if (_isPersistingCompletion.value) return
 
         val queuedQuestion = pendingQuestionText
@@ -891,6 +1012,10 @@ class ChatViewModel @Inject constructor(
     }
 
     fun updateChatTitle(title: String) {
+        if (isCloudRoom) {
+            cloudConversation.renameOpenedThread(title)
+            return
+        }
         // Should be only used for changing chat title after the chatroom is created.
         if (_chatRoom.value.id > 0) {
             _chatRoom.update { it.copy(title = title) }
@@ -926,12 +1051,18 @@ class ChatViewModel @Inject constructor(
         onAdmissionComplete: () -> Unit = {}
     ) {
         if (filePaths.isEmpty() && copyFailureCount <= 0) return
+        val target = cloudConversation.state.value.takeIf { isCloudRoom }
         _pendingSelectedAttachmentBatches.update { it + 1 }
         addDraftFiles(
             currentAttachments = { _selectedAttachments.value },
             mutateAttachments = { transform -> _selectedAttachments.update(transform) },
             filePaths = filePaths,
             copyFailureCount = copyFailureCount,
+            isTargetActive = {
+                target == null || cloudConversation.state.value.let {
+                    it.accountEpoch == target.accountEpoch && it.conversationId == target.conversationId
+                }
+            },
             onNotice = { notice -> _attachmentNotice.update { notice } },
             onAdmissionComplete = onAdmissionComplete,
             onFinished = {
@@ -1019,7 +1150,7 @@ class ChatViewModel @Inject constructor(
         editedMessage: MessageV2,
         attachments: List<ChatAttachmentDraft>
     ): Boolean {
-        if (cloudConversation.state.value.selected) return false
+        if (isCloudRoom) return false
         if (_isPersistingCompletion.value || _pendingMessageEditAttachmentBatches.value > 0) return false
         if (attachments.any { it.status != ChatAttachmentDraft.Status.Ready }) {
             _attachmentNotice.update { context.getString(R.string.wait_for_attachments_before_saving) }
@@ -1185,6 +1316,7 @@ class ChatViewModel @Inject constructor(
     }
 
     fun exportChat(): Pair<String, String> {
+        if (isCloudRoom) return exportCloudChat()
         // Build the chat history in Markdown format
         val chatHistoryMarkdown = buildString {
             appendLine("# ${context.getString(R.string.chat_export_title)}: \"${chatRoom.value.title}\"")
@@ -1212,9 +1344,49 @@ class ChatViewModel @Inject constructor(
         }
 
         // Save the Markdown file
-        val fileName = "export_${chatRoom.value.title}_${formatCurrentDate()}_${UUID.randomUUID().toString().take(8)}.md"
+        val safeTitle = sanitizeExportFileNamePart(chatRoom.value.title)
+        val fileName = "export_${safeTitle}_${formatCurrentDate()}_${UUID.randomUUID().toString().take(8)}.md"
         return Pair(fileName, chatHistoryMarkdown)
     }
+
+    private fun exportCloudChat(): Pair<String, String> {
+        val cloud = cloudConversation.state.value
+        val title = cloud.conversationTitle?.takeIf { it.isNotBlank() } ?: context.getString(R.string.untitled_chat)
+        val modelLabels = cloud.cloudModels.associate { it.id to it.label }
+        val fallbackModel = context.getString(R.string.cloud_source)
+        val chatHistoryMarkdown = buildString {
+            appendLine("# ${context.getString(R.string.chat_export_title)}: \"$title\"")
+            appendLine()
+            appendLine("**${context.getString(R.string.exported_on)}:** ${formatCurrentDateForExport()}")
+            appendLine()
+            appendLine("---")
+            appendLine()
+            appendLine("## ${context.getString(R.string.chat_history)}")
+            appendLine()
+            cloud.runs.forEach { run ->
+                if (run.clientTurnId.startsWith("legacy_note_")) {
+                    appendLine(context.getString(R.string.legacy_fact, run.input))
+                    appendLine()
+                } else {
+                    appendLine("**${context.getString(R.string.user_label)}:**")
+                    appendLine(run.input)
+                    appendLine()
+                    if (run.text.isNotBlank()) {
+                        val modelLabel = run.modelConfigId?.let { modelLabels[it] } ?: fallbackModel
+                        appendLine("**${context.getString(R.string.assistant_label)} ($modelLabel):**")
+                        appendLine(run.text)
+                        appendLine()
+                    }
+                }
+            }
+        }
+        val safeTitle = sanitizeExportFileNamePart(title)
+        val fileName = "export_${safeTitle}_${formatCurrentDate()}_${UUID.randomUUID().toString().take(8)}.md"
+        return Pair(fileName, chatHistoryMarkdown)
+    }
+
+    private fun sanitizeExportFileNamePart(raw: String): String =
+        raw.trim().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").ifBlank { "chat" }
 
     private fun completeChat(requestContext: ChatRequestContext = ChatRequestContext()) {
         val currentPlatformUid = currentChatPlatformUid() ?: return
@@ -1476,7 +1648,8 @@ class ChatViewModel @Inject constructor(
                         existingIdentities = existingCandidates.mapTo(mutableSetOf()) { it.identity },
                         existingBytes = existingCandidates.sumOf { it.sizeBytes.coerceAtLeast(0L) },
                         candidates = candidates,
-                        maxBytes = FileUtils.MAX_UPLOAD_SIZE_BYTES
+                        maxBytes = if (isCloudRoom) cloudConversation.attachmentClient(cloudConversation.state.value.accountEpoch)
+                            ?.attachmentLimits?.turnBytes?.toLong() ?: FileUtils.MAX_UPLOAD_SIZE_BYTES else FileUtils.MAX_UPLOAD_SIZE_BYTES
                     )
                     val existingPaths = current.mapTo(mutableSetOf()) { it.sourceFilePath }
                     attachmentPathsToDiscard(existingPaths, candidates, admission).forEach { filePath ->
@@ -1812,7 +1985,8 @@ class ChatViewModel @Inject constructor(
 
     private fun setPendingSessionTextSkills(selections: List<PendingTextSkillSelection>) {
         pendingSessionTextSkills.value = selections
-        savedStateHandle[PENDING_SESSION_TEXT_SKILLS_STATE_KEY] = encodePendingTextSkillSelections(selections)
+        if (isCloudRoom) cloudConversation.rememberSkills(selections)
+        else savedStateHandle[PENDING_SESSION_TEXT_SKILLS_STATE_KEY] = encodePendingTextSkillSelections(selections)
     }
 
     /**
@@ -1897,7 +2071,7 @@ class ChatViewModel @Inject constructor(
 
     private fun setOneShotTextSkills(skills: List<SelectedTextSkill>) {
         _oneShotTextSkills.value = skills
-        savedStateHandle[ONE_SHOT_TEXT_SKILLS_STATE_KEY] = TEXT_SKILL_SELECTION_JSON.encodeToString(skills)
+        if (!isCloudRoom) savedStateHandle[ONE_SHOT_TEXT_SKILLS_STATE_KEY] = TEXT_SKILL_SELECTION_JSON.encodeToString(skills)
     }
 
     private fun restoreQueuedQuestion(questionText: String) {
@@ -2109,7 +2283,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private fun maybeSendInitialQuestion() {
-        if (cloudConversation.state.value.selected) return
+        if (isCloudRoom) return
         if (!initialRequestRecoveryComplete) return
         if (launchState.initialQuestionConsumed) return
         if (isInitialRequestInFlight) return

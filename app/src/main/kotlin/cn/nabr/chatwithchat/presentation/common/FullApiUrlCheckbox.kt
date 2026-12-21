@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,6 +33,7 @@ fun FullApiUrlCheckbox(
     helpInTooltip: Boolean = false,
     compact: Boolean = false
 ) {
+    val materialColors = settingsMaterialColors()
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -51,13 +51,13 @@ fun FullApiUrlCheckbox(
                     checked = checked,
                     onCheckedChange = null,
                     enabled = enabled,
-                    colors = if (compact) settingsCheckboxColors() else CheckboxDefaults.colors(),
+                    colors = settingsCheckboxColors(),
                     modifier = if (compact) Modifier.scale(COMPACT_CHECKBOX_SCALE) else Modifier
                 )
                 Text(
                     text = stringResource(if (compact) R.string.use_full_api_url_compact else R.string.use_full_api_url),
                     style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
-                    color = if (compact) settingsMaterialColors().secondaryLabel else MaterialTheme.colorScheme.onSurface,
+                    color = if (compact) materialColors.secondaryLabel else materialColors.primaryLabel,
                     modifier = Modifier.padding(start = if (compact) 6.dp else 8.dp, end = 2.dp)
                 )
             }
@@ -69,7 +69,7 @@ fun FullApiUrlCheckbox(
             Text(
                 text = stringResource(R.string.use_full_api_url_supporting),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = materialColors.secondaryLabel
             )
         }
     }

@@ -18,7 +18,22 @@ import kotlinx.serialization.json.Json
 internal data class LegacySource(val id: String, val room: Int? = null, val next: Int = 1)
 
 @Serializable
-internal data class LegacyBatch(val lastMessage: Int, val pending: List<LegacySource>)
+internal data class LegacyBatch(
+    val lastMessage: Int,
+    val pending: List<LegacySource>,
+    val completedChats: Int = 0,
+    val completedNotes: Int = 0
+)
+
+internal data class LegacyProgress(
+    val completedChats: Int,
+    val totalChats: Int,
+    val completedNotes: Int,
+    val totalNotes: Int
+) {
+    val fraction: Float
+        get() = (completedChats + completedNotes).toFloat() / (totalChats + totalNotes).coerceAtLeast(1)
+}
 
 internal interface LegacySources {
     suspend fun discover(): LegacyBatch
@@ -60,18 +75,49 @@ internal class AutomaticLegacyMigration(private val file: File) {
 
     internal suspend fun claim(owner: String): Boolean = lock.withLock { claimOrRead(owner).owner == owner }
 
-    suspend fun run(owner: String, sources: LegacySources, upload: suspend (LegacyPart) -> Boolean): LegacyResult = lock.withLock {
+    suspend fun run(
+        owner: String,
+        sources: LegacySources,
+        onProgress: (LegacyProgress) -> Unit = {},
+        upload: suspend (LegacyPart) -> Boolean
+    ): LegacyResult = lock.withLock {
         val state = claimOrRead(owner)
         if (state.owner != owner) return@withLock LegacyResult()
         val batch = state.batch ?: sources.discover().also { save(Checkpoint(owner, it)) }
         if (batch.pending.isEmpty()) return@withLock LegacyResult()
         val pending = batch.pending.associateBy { it.id }.toMutableMap()
         var changed = false
-        var completed = 0
-        fun checkpoint() = save(Checkpoint(owner, batch.copy(pending = pending.values.toList())))
+        val remainingChats = pending.values.count { it.room != null }
+        var progress = LegacyProgress(
+            batch.completedChats,
+            batch.completedChats + remainingChats,
+            batch.completedNotes,
+            batch.completedNotes + pending.size - remainingChats
+        )
+        fun checkpoint() {
+            val updated = batch.copy(
+                pending = pending.values.toList(),
+                completedChats = progress.completedChats,
+                completedNotes = progress.completedNotes
+            )
+            save(Checkpoint(owner, updated))
+        }
+        // Count a room once, after all of its parts have been acknowledged. A skipped
+        // or already imported source is resolved; retryable failures stay outstanding.
+        fun resolve(source: LegacySource) {
+            pending.remove(source.id)
+            progress = if (source.room == null) {
+                progress.copy(completedNotes = progress.completedNotes + 1)
+            } else {
+                progress.copy(completedChats = progress.completedChats + 1)
+            }
+            onProgress(progress)
+        }
+        onProgress(progress)
+        var processed = 0
         for (source in batch.pending) {
-            currentCoroutineContext().ensureActive()
             try {
+                currentCoroutineContext().ensureActive()
                 val parts = sources.parts(source, batch.lastMessage)
                 for (part in parts) {
                     if (part.part < source.next) continue
@@ -79,13 +125,17 @@ internal class AutomaticLegacyMigration(private val file: File) {
                     if (upload(part)) changed = true
                     pending[source.id] = source.copy(next = part.part + 1)
                 }
-                pending.remove(source.id)
+                resolve(source)
             } catch (cancel: CancellationException) {
+                checkpoint()
                 throw cancel
             } catch (error: CloudChatHttpException) {
                 when {
-                    error.code == "idempotency_conflict" -> pending.remove(source.id) // previous manual import
-                    error.status == 401 || error.code == "account_changed" -> throw error
+                    error.code == "idempotency_conflict" -> resolve(source) // previous manual import
+                    error.status == 401 || error.code == "account_changed" -> {
+                        checkpoint()
+                        throw error
+                    }
                     error.status == 429 || error.status >= 500 -> break
                 }
             } catch (_: java.io.IOException) {
@@ -94,7 +144,7 @@ internal class AutomaticLegacyMigration(private val file: File) {
                 // A malformed local source must not prevent unrelated chats from migrating.
                 continue
             }
-            if (++completed % 16 == 0) checkpoint()
+            if (++processed % 16 == 0) checkpoint()
         }
         checkpoint()
         LegacyResult(changed, pending.isNotEmpty())

@@ -117,7 +117,7 @@ fun ModelManagementScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (cloudState.connected && (cloudState.answerRoleAvailable || cloudState.nativeMemoryRoles.isNotEmpty())) {
+            if (cloudState.connected && cloudState.answerRoleAvailable) {
                 item(key = "cwc-account-cloud-model-roles") { CloudAccountModelRoles(cloud, cloudState) }
             }
             items(state.platforms, key = { it.uid }) { platform ->
@@ -257,7 +257,7 @@ private fun PlatformModelGroup(
                     Text(
                         modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp),
                         text = if (platform.modelRefreshStatus == PlatformModelRefreshStatus.FAILED) {
-                            stringResource(R.string.model_refresh_failed_inline, platform.modelRefreshError.orEmpty())
+                            stringResource(R.string.provider_models_unavailable)
                         } else {
                             stringResource(R.string.no_available_models)
                         },

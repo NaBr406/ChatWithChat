@@ -4,6 +4,7 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.WindowInsets
 import android.view.WindowManager
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,7 +50,6 @@ import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.tool.AskUserQuestion
 import cn.nabr.chatwithchat.data.tool.AskUserQuestionAnswer
 import cn.nabr.chatwithchat.data.tool.AskUserQuestionBroker
-import cn.nabr.chatwithchat.presentation.common.isSettingsDarkTheme
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextFieldColors
 
@@ -100,11 +100,11 @@ fun AskUserQuestionDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = maxBubbleHeight)
-                .chatSelectionGlass(shape, tintAlpha = if (isSettingsDarkTheme()) 0.72f else 0.78f),
+                .heightIn(max = maxBubbleHeight),
             shape = shape,
-            color = Color.Transparent,
+            color = materialColors.grouped,
             contentColor = materialColors.primaryLabel,
+            border = BorderStroke(0.5.dp, materialColors.separatorStrong),
             tonalElevation = 0.dp,
             shadowElevation = 0.dp
         ) {

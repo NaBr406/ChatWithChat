@@ -14,14 +14,24 @@ internal class ChatGlassPolicy(
     private val checkedContentByTurn = mutableMapOf<Int, String>()
     private var needsOffscreenLayer = false
 
+    fun requiresCloudLayer(runs: List<cn.nabr.chatwithchat.data.cloud.CloudChatRun>): Boolean {
+        if (needsOffscreenLayer) return true
+        return inspect(runs.size) { runs[it].text }
+    }
+
     fun requiresOffscreenCompositing(
         assistantMessages: List<List<MessageV2>>,
         selectedPlatformIndices: List<Int>
     ): Boolean {
         if (needsOffscreenLayer) return true
-        assistantMessages.forEachIndexed { turnIndex, messages ->
-            val message = messages.getOrNull(selectedPlatformIndices.getOrElse(turnIndex) { 0 })
-            val content = message?.effectiveContent().orEmpty()
+        return inspect(assistantMessages.size) { turnIndex ->
+            assistantMessages[turnIndex].getOrNull(selectedPlatformIndices.getOrElse(turnIndex) { 0 })?.effectiveContent().orEmpty()
+        }
+    }
+
+    private inline fun inspect(size: Int, contentAt: (Int) -> String): Boolean {
+        repeat(size) { turnIndex ->
+            val content = contentAt(turnIndex)
             if (checkedContentByTurn[turnIndex] != content) {
                 if (containsOpenUi(content.stripInternalStickerMarkers())) {
                     // A retiring WebView can still be attached after rollback or a revision switch.
@@ -32,7 +42,7 @@ internal class ChatGlassPolicy(
                 checkedContentByTurn[turnIndex] = content
             }
         }
-        checkedContentByTurn.keys.removeAll { it >= assistantMessages.size }
+        checkedContentByTurn.keys.removeAll { it >= size }
         return false
     }
 }

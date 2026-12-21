@@ -31,7 +31,11 @@ class CloudModelConsentPolicyTest {
         assertNull(prepareCloudModel(local.copy(apiUrl = "https://127.0.0.1:8080/v1"), local.model))
         assertNull(prepareCloudModel(local.copy(apiUrl = "https://provider.example.com/v1?token=synthetic"), local.model))
         assertNull(prepareCloudModel(local.copy(token = "short"), local.model))
-        assertNull(prepareCloudModel(local.copy(apiProtocol = ApiProtocol.OPENAI_RESPONSES), local.model))
+        val responses = local.copy(apiProtocol = ApiProtocol.OPENAI_RESPONSES)
+        assertNull(prepareCloudModel(responses, local.model))
+        val plan = checkNotNull(prepareCloudModel(responses, local.model, setOf("responses")))
+        assertEquals("responses", plan.protocol)
+        assertEquals(valid.baseUrl, plan.baseUrl)
     }
 
     @Test
@@ -50,6 +54,39 @@ class CloudModelConsentPolicyTest {
     }
 
     @Test
+    fun explicitFullRouteAndHeadersRequireSupportAndFreshConsent() {
+        val route = "https://provider.example.com/team/v2.1/chat/generate"
+        val secret = "private-header-value"
+        val full = local.copy(isFullApiUrl = true, apiUrl = route, customHeaders = "X-Project: $secret\nX-Client: app")
+        assertNull(prepareCloudModel(full, local.model, supportsHeaders = true))
+        assertNull(prepareCloudModel(full, local.model, supportsFullOpenAiUrl = true))
+        val plan = checkNotNull(prepareCloudModel(full, local.model, supportsHeaders = true, supportsFullOpenAiUrl = true))
+        assertEquals(route, plan.baseUrl)
+        assertEquals(true, plan.isFullApiUrl)
+        assertFalse(plan.toString().contains(secret))
+        assertFalse(plan.toString().contains(checkNotNull(full.token)))
+        val changed = full.copy(customHeaders = "X-Project: changed")
+        assertFalse(plan == prepareCloudModel(changed, local.model, supportsHeaders = true, supportsFullOpenAiUrl = true))
+        val standard = local.copy(isFullApiUrl = true, apiUrl = local.apiUrl + "/chat/completions")
+        assertEquals(prepareCloudModel(local, local.model), prepareCloudModel(standard, local.model))
+        for (invalid in listOf("https://ollama.device.invalid/v1", "https://127.0.0.1/predict", "$route?key=secret", "$route/../path", "$route/responses")) {
+            assertNull(prepareCloudModel(full.copy(apiUrl = invalid), local.model, supportsHeaders = true, supportsFullOpenAiUrl = true))
+        }
+    }
+
+    @Test
+    fun sensitiveAndAmbiguousHeadersNeverBecomeUploadable() {
+        val key = checkNotNull(local.token)
+        for (bad in listOf("Host", "Authorization", "Cookie", "X-Forwarded-Host", "x-api-key", "X-Goog-Api-Key", "X-Session-Token", "X-CWC-Account-Scope")) {
+            assertNull(cloudModelHeaders("$bad: value", key))
+        }
+        assertNull(cloudModelHeaders("X-App: $key", key))
+        assertNull(cloudModelHeaders("X-App: one\nx-app: two", key))
+        assertNull(cloudModelHeaders("X-App: one\r\nmalformed", key))
+        assertEquals(mapOf("x-app" to "one:two"), cloudModelHeaders("X-App: one:two", key))
+    }
+
+    @Test
     fun optInMetadataIsEncryptedAndRemovedWithTheDeviceSession() {
         val at = MainCloudProfile(CloudChatOrigin.parse("https://instance.example.com"))
         val meta = CloudModelRef("11111111-1111-1111-1111-111111111111", "synthetic consent label", "synthetic-model",
@@ -60,9 +97,11 @@ class CloudModelConsentPolicyTest {
         val keys = InMemorySessionKeys()
         val file = File(files.root, "secure")
         val storage = MainCloudSessionStore(file, keys)
-        storage.write(at, MainCloudSavedSession("account:synthetic", bearer, listOf(consent)))
+        val custom = CloudModelLink("custom", meta.copy(id = "22222222-2222-2222-2222-222222222222",
+            baseUrl = "https://provider.example.com/team/v2.1/generate", isFullApiUrl = true))
+        storage.write(at, MainCloudSavedSession("account:synthetic", bearer, listOf(consent, custom)))
         val persisted = (MainCloudSessionStore(file, keys).read(at) as MainCloudSessionRead.Valid).value
-        assertEquals(listOf(consent), persisted.modelLinks)
+        assertEquals(listOf(consent, custom), persisted.modelLinks)
         assertFalse(file.readBytes().toString(Charsets.ISO_8859_1).contains(meta.label))
         val replay = file.readBytes()
         storage.clear()

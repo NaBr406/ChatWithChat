@@ -1,0 +1,11 @@
+<resources>
+    <string name="cloud_edit_and_branch">编辑并创建分支</string>
+    <string name="cloud_branch_here">从这里分支</string>
+    <string name="cloud_tool_waiting">等待确认</string>
+    <string name="cloud_editing_branch">编辑消息</string>
+    <string name="cloud_quote_message">引用</string>
+    <string name="cloud_share">分享</string>
+    <string name="cloud_reasoning_tokens">推理 token</string>
+    <string name="cloud_select_model">请选择模型</string>
+    <string name="cloud_device_tools_unavailable">当前服务不支持互动提问和表情包，请更新服务后重新打开应用。</string>
+</resources>

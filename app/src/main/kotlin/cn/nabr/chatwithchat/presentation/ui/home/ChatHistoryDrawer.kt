@@ -3,6 +3,7 @@ package cn.nabr.chatwithchat.presentation.ui.home
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,6 +82,13 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
+data class CloudHistoryEntry(val id: String, val title: String, val archived: Boolean, val running: Boolean)
+
+internal data class CloudHistorySections(val active: List<CloudHistoryEntry>, val archived: List<CloudHistoryEntry>)
+
+internal fun List<CloudHistoryEntry>.sections(): CloudHistorySections =
+    CloudHistorySections(active = filterNot { it.archived }, archived = filter { it.archived })
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatHistoryDrawer(
@@ -97,7 +105,10 @@ fun ChatHistoryDrawer(
     onDuplicateSelected: () -> Unit,
     onDeleteSelected: () -> Unit,
     onSettingsClick: () -> Unit,
-    onAboutClick: () -> Unit
+    onAboutClick: () -> Unit,
+    cloudHistory: List<CloudHistoryEntry> = emptyList(),
+    headerStatus: @Composable () -> Unit = {},
+    onCloudClick: (String) -> Unit = {}
 ) {
     val groupedChats = remember(chatListState.chats) { groupChatsByUpdatedAt(chatListState.chats) }
     val materialColors = settingsMaterialColors()
@@ -128,6 +139,14 @@ fun ChatHistoryDrawer(
                     topContentPadding = headerHeight,
                     chatListState = chatListState,
                     groupedChats = groupedChats,
+                    cloudHistory = if (chatListState.isSelectionMode) {
+                        emptyList()
+                    } else {
+                        cloudHistory.filter {
+                            it.title.contains(searchQuery.trim(), ignoreCase = true)
+                        }
+                    },
+                    onCloudClick = onCloudClick,
                     platformState = platformState,
                     searchQuery = searchQuery,
                     onChatClick = onChatClick,
@@ -156,6 +175,7 @@ fun ChatHistoryDrawer(
                             onQueryChange = onSearchQueryChanged,
                             onClearSearch = onClearSearch
                         )
+                        if (searchQuery.isBlank()) headerStatus()
                     }
                 }
             }
@@ -182,6 +202,8 @@ private fun ChatHistoryList(
     topContentPadding: Dp,
     chatListState: HomeViewModel.ChatListState,
     groupedChats: List<ChatHistoryGroup>,
+    cloudHistory: List<CloudHistoryEntry>,
+    onCloudClick: (String) -> Unit,
     platformState: List<PlatformV2>,
     searchQuery: String,
     onChatClick: (ChatRoomV2) -> Unit,
@@ -193,7 +215,22 @@ private fun ChatHistoryList(
         contentPadding = PaddingValues(top = topContentPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (chatListState.chats.isEmpty() && searchQuery.isNotBlank()) {
+        val (activeCloudHistory, archivedCloudHistory) = cloudHistory.sections()
+        if (activeCloudHistory.isNotEmpty()) {
+            item(key = "cloud-header") { ChatHistorySectionHeader(stringResource(R.string.cloud_source)) }
+            items(activeCloudHistory, key = { "cloud-${it.id}" }) { entry ->
+                ChatHistoryRow(
+                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { onCloudClick(entry.id) },
+                    title = entry.title,
+                    platformLabel = null,
+                    isSelectionMode = false,
+                    selected = false,
+                    isRunning = entry.running
+                )
+            }
+        }
+
+        if (cloudHistory.isEmpty() && chatListState.chats.isEmpty() && searchQuery.isNotBlank()) {
             item {
                 Text(
                     modifier = Modifier
@@ -202,7 +239,7 @@ private fun ChatHistoryList(
                     text = stringResource(R.string.no_search_results),
                     textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = settingsMaterialColors().secondaryLabel
                 )
             }
         }
@@ -255,6 +292,21 @@ private fun ChatHistoryList(
                 )
             }
         }
+        if (archivedCloudHistory.isNotEmpty()) {
+            item(key = "cloud-archived-header") {
+                ChatHistorySectionHeader(stringResource(R.string.cloud_archived_section))
+            }
+            items(archivedCloudHistory, key = { "cloud-${it.id}" }) { entry ->
+                ChatHistoryRow(
+                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { onCloudClick(entry.id) },
+                    title = entry.title,
+                    platformLabel = null,
+                    isSelectionMode = false,
+                    selected = false,
+                    isRunning = false
+                )
+            }
+        }
     }
 }
 
@@ -266,7 +318,7 @@ fun ChatHistorySectionHeader(title: String) {
             .padding(start = 4.dp, top = 12.dp, bottom = 2.dp),
         text = title,
         style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f)
+        color = settingsMaterialColors().secondaryLabel.copy(alpha = 0.82f)
     )
 }
 
@@ -274,7 +326,7 @@ fun ChatHistorySectionHeader(title: String) {
 fun ChatHistoryRow(
     modifier: Modifier = Modifier,
     title: String,
-    platformLabel: String,
+    platformLabel: String?,
     isSelectionMode: Boolean,
     selected: Boolean,
     /**
@@ -291,7 +343,7 @@ fun ChatHistoryRow(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
         color = if (selected) settingsMaterialColors().primaryLabel.copy(alpha = 0.08f) else Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        contentColor = settingsMaterialColors().primaryLabel
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
@@ -324,14 +376,16 @@ fun ChatHistoryRow(
                         )
                     }
                 }
-                Text(
-                    modifier = Modifier.padding(top = 4.dp),
-                    text = platformLabel,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (platformLabel != null) {
+                    Text(
+                        modifier = Modifier.padding(top = 4.dp),
+                        text = platformLabel,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = settingsMaterialColors().secondaryLabel
+                    )
+                }
             }
         }
     }
@@ -528,7 +582,7 @@ private fun DrawerActionRow(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
         color = Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        contentColor = settingsMaterialColors().primaryLabel
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),

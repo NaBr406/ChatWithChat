@@ -1,0 +1,8 @@
+<resources>
+    <string name="cloud_compact_context">Compact context</string>
+    <string name="cloud_compact_confirm">Use %1$s to summarize earlier turns? Model charges may apply. Original messages will be kept.</string>
+    <string name="cloud_compact_action">Compact</string>
+    <string name="cloud_compact_complete">Summarized %1$d earlier turns.</string>
+    <string name="cloud_compact_unneeded">There is no earlier context to compact.</string>
+    <string name="cloud_compact_failed">Could not confirm compaction. Try again later.</string>
+</resources>

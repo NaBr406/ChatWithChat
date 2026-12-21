@@ -1,11 +1,16 @@
 package cn.nabr.chatwithchat.presentation.ui.main
 
+import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
+import cn.nabr.chatwithchat.data.cloud.CLOUD_QUESTION_CHAT_ID
+import cn.nabr.chatwithchat.presentation.ui.chat.AskUserQuestionDialog
 import cn.nabr.chatwithchat.presentation.common.HigActionDialog
 import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
 import java.net.URI
@@ -17,18 +22,38 @@ internal fun AccountConnectionOffer() {
     val state by connections.state.collectAsStateWithLifecycle()
     val cloud by session.state.collectAsStateWithLifecycle()
     if (!cloud.connected) return
+    val context = LocalContext.current
+    LaunchedEffect(state.generation, state.deviceToolsUnavailable) {
+        if (state.deviceToolsUnavailable && connections.consumeDeviceToolsNotice(state.generation)) {
+            Toast.makeText(context, R.string.cloud_device_tools_unavailable, Toast.LENGTH_LONG).show()
+        }
+    }
+    val questions by connections.questions.queued.collectAsStateWithLifecycle()
+    questions.firstOrNull { it.chatId == CLOUD_QUESTION_CHAT_ID }?.let { question ->
+        AskUserQuestionDialog(
+            pending = question,
+            onSubmit = { answers -> connections.questions.submit(question.requestId, answers) },
+            onCancel = { connections.questions.cancel(question.requestId) }
+        )
+        return
+    }
     state.prompt?.let { prompt ->
         val request = prompt.approval
-        HigActionDialog(
-            title = stringResource(R.string.mcp_cloud_request),
-            message = stringResource(R.string.mcp_cloud_target, request.host, request.name),
-            detail = request.arguments.toString(),
-            primaryActionLabel = stringResource(R.string.mcp_cloud_allow),
-            onPrimaryAction = { connections.decide(prompt, true) },
-            onDismissRequest = { connections.decide(prompt, false) },
-            secondaryActionLabel = stringResource(R.string.mcp_cloud_deny),
-            onSecondaryAction = { connections.decide(prompt, false) }
-        )
+        if (request.kind == "device") {
+            if (request.threadId != null && request.threadId != cloud.conversationId) return
+            key(prompt) { CloudDeviceApproval(connections, prompt) }
+        } else {
+            HigActionDialog(
+                title = stringResource(R.string.mcp_cloud_request),
+                message = stringResource(R.string.mcp_cloud_target, request.host, request.name),
+                detail = request.arguments.toString(),
+                primaryActionLabel = stringResource(R.string.mcp_cloud_allow),
+                onPrimaryAction = { connections.decide(prompt, true) },
+                onDismissRequest = { connections.decide(prompt, false) },
+                secondaryActionLabel = stringResource(R.string.mcp_cloud_deny),
+                onSecondaryAction = { connections.decide(prompt, false) }
+            )
+        }
         return
     }
     val offer = state.offer ?: return

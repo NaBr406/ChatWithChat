@@ -41,7 +41,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val StickerBlockShape = RoundedCornerShape(8.dp)
+private val StickerBlockShape = RoundedCornerShape(10.dp)
 private val StickerMessageSize = 152.dp
 private const val STICKER_PREVIEW_CACHE_ENTRIES = 8
 private const val STICKER_PREVIEW_LOG_TAG = "StickerPreview"

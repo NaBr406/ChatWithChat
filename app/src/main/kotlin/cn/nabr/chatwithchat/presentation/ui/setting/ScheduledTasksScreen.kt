@@ -21,12 +21,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -34,14 +32,12 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -75,7 +71,6 @@ import cn.nabr.chatwithchat.data.schedule.parseChatTaskSchedule
 import cn.nabr.chatwithchat.presentation.common.AppleBlue
 import cn.nabr.chatwithchat.presentation.common.AppleOrange
 import cn.nabr.chatwithchat.presentation.common.ApplePurple
-import cn.nabr.chatwithchat.presentation.common.AppleRed
 import cn.nabr.chatwithchat.presentation.common.AppleTeal
 import cn.nabr.chatwithchat.presentation.common.HigActionDialog
 import cn.nabr.chatwithchat.presentation.common.OverflowMenuButton
@@ -194,7 +189,7 @@ internal fun ScheduledTasksScreen(
                     title = stringResource(R.string.task_delete, selectedTask.title),
                     message = null,
                     primaryActionLabel = stringResource(R.string.delete),
-                    primaryActionColor = AppleRed,
+                    primaryActionColor = MaterialTheme.colorScheme.error,
                     onPrimaryAction = {
                         viewModel.delete(selectedTask)
                         dismiss()
@@ -363,25 +358,29 @@ private fun taskCadence(schedule: ScheduleSpec?): String = when (schedule) {
 @Composable
 private fun ScheduledTaskDetails(task: ChatScheduledTask, onDismiss: () -> Unit) {
     val colors = settingsMaterialColors()
-    AlertDialog(
+    HigActionDialog(
+        title = task.title,
+        message = null,
+        primaryActionLabel = stringResource(R.string.close),
+        onPrimaryAction = onDismiss,
         onDismissRequest = onDismiss,
-        containerColor = colors.grouped,
-        title = { Text(task.title) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(taskNextRun(task), color = colors.secondaryLabel)
-                Text("${task.schedule} · ${task.zoneId}", color = colors.secondaryLabel)
-                task.lastStatus?.let { Text(it, color = colors.secondaryLabel) }
-                if (task.chatId == null) Text(stringResource(R.string.task_chat_deleted), color = colors.secondaryLabel)
-                Spacer(Modifier.height(4.dp))
-                Text(task.prompt)
+        maxWidth = 380.dp
+    ) {
+        Spacer(Modifier.height(12.dp))
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(taskNextRun(task), style = MaterialTheme.typography.bodyMedium, color = colors.secondaryLabel)
+            Text("${task.schedule} · ${task.zoneId}", style = MaterialTheme.typography.bodyMedium, color = colors.secondaryLabel)
+            task.lastStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.secondaryLabel) }
+            if (task.chatId == null) {
+                Text(stringResource(R.string.task_chat_deleted), style = MaterialTheme.typography.bodyMedium, color = colors.secondaryLabel)
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } }
-    )
+            Spacer(Modifier.height(4.dp))
+            Text(task.prompt, style = MaterialTheme.typography.bodyMedium, color = colors.primaryLabel)
+        }
+    }
 }
 
 @Composable
@@ -394,51 +393,53 @@ private fun ScheduledTaskEditor(
     var prompt by rememberSaveable { mutableStateOf(task.prompt) }
     var schedule by rememberSaveable { mutableStateOf(task.schedule) }
     val colors = settingsTextFieldColors()
-    AlertDialog(
+    HigActionDialog(
+        title = stringResource(R.string.edit),
+        message = null,
+        primaryActionLabel = stringResource(R.string.save),
+        onPrimaryAction = { onSave(title, prompt, schedule) },
         onDismissRequest = onDismiss,
-        containerColor = settingsMaterialColors().grouped,
-        title = { Text(stringResource(R.string.edit)) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(stringResource(R.string.task_title)) },
-                    singleLine = true,
-                    colors = colors
-                )
-                OutlinedTextField(
-                    value = prompt,
-                    onValueChange = { prompt = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(stringResource(R.string.task_prompt)) },
-                    minLines = 2,
-                    maxLines = 6,
-                    colors = colors
-                )
-                OutlinedTextField(
-                    value = schedule,
-                    onValueChange = { schedule = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(stringResource(R.string.task_schedule)) },
-                    supportingText = { Text(stringResource(R.string.task_schedule_examples)) },
-                    singleLine = true,
-                    colors = colors
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = title.isNotBlank() && prompt.isNotBlank() && schedule.isNotBlank(),
-                onClick = { onSave(title, prompt, schedule) }
-            ) { Text(stringResource(R.string.save)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } }
-    )
+        secondaryActionLabel = stringResource(R.string.cancel),
+        onSecondaryAction = onDismiss,
+        isPrimaryActionEnabled = title.isNotBlank() && prompt.isNotBlank() && schedule.isNotBlank(),
+        maxWidth = 400.dp
+    ) {
+        Spacer(Modifier.height(14.dp))
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.task_title)) },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                colors = colors
+            )
+            OutlinedTextField(
+                value = prompt,
+                onValueChange = { prompt = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.task_prompt)) },
+                minLines = 2,
+                maxLines = 6,
+                shape = RoundedCornerShape(10.dp),
+                colors = colors
+            )
+            OutlinedTextField(
+                value = schedule,
+                onValueChange = { schedule = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.task_schedule)) },
+                supportingText = { Text(stringResource(R.string.task_schedule_examples)) },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                colors = colors
+            )
+        }
+    }
 }
 
 private class TaskListEntry(val task: ChatScheduledTask) {

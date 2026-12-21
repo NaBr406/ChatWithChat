@@ -1,5 +1,6 @@
 package cn.nabr.chatwithchat.presentation.ui.home
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -16,10 +17,14 @@ import cn.nabr.chatwithchat.data.repository.SettingRepository
 import cn.nabr.chatwithchat.data.textskill.PendingTextSkillSelection
 import cn.nabr.chatwithchat.data.textskill.SelectedTextSkill
 import cn.nabr.chatwithchat.data.textskill.TextSkillPackageRepository
-import cn.nabr.chatwithchat.data.textskill.toSelectableTextSkills
+import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.presentation.ui.chat.ChatAttachmentDraft
 import cn.nabr.chatwithchat.presentation.ui.chat.ChatTurnCoordinator
+import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
+import cn.nabr.chatwithchat.presentation.ui.chat.isAccountSkill
+import cn.nabr.chatwithchat.presentation.ui.chat.skillOptions
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -61,6 +66,7 @@ class HomeViewModel @Inject constructor(
     private val settingRepository: SettingRepository,
     private val textSkillPackageRepository: TextSkillPackageRepository,
     private val chatTurnCoordinator: ChatTurnCoordinator,
+    @param:ApplicationContext private val skillContext: Context,
     private val savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
@@ -119,8 +125,12 @@ class HomeViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            textSkillPackageRepository.packages.collect { packages ->
-                _availableTextSkills.value = packages.toSelectableTextSkills()
+            val session = MainCloudConversationHost.forApplication(skillContext)
+            session.skillOptions(textSkillPackageRepository, skillContext.getString(R.string.cloud_source), skillContext.getString(R.string.skill_original_device), home = true).collect { options ->
+                _availableTextSkills.value = options
+                _emptyChatTextSkills.update { picks ->
+                    picks.filterNot { it.skill.isAccountSkill && it.skill !in options }
+                }
             }
         }
         viewModelScope.launch {

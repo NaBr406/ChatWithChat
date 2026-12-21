@@ -111,12 +111,15 @@ internal fun ThinkingBlockContent(
     isAnswerVisible: Boolean,
     initiallyExpanded: Boolean,
     toolProgress: List<ToolProgressState> = emptyList(),
+    showToolCards: Boolean = false,
     onRetryAfterToolPermission: (() -> Unit)? = null
 ) {
     if (thoughts.isBlank() && toolProgress.isEmpty()) return
 
     val materialColors = settingsMaterialColors()
-    val runningTool = toolProgress.lastOrNull { it.status == ToolProgressStatus.Running }.takeIf { isLoading }
+    val runningTool = toolProgress.lastOrNull {
+        it.status == ToolProgressStatus.Running || it.status == ToolProgressStatus.Waiting
+    }.takeIf { isLoading }
     val isActive = isThinking || runningTool != null
     val headerLabel = runningTool?.primaryText() ?: stringResource(
         if (isThinking) R.string.thinking_in_progress_compact else R.string.thinking_complete
@@ -244,7 +247,7 @@ internal fun ThinkingBlockContent(
                         }
                     }
                     if (state == null || isWaitingForText) break
-                    key(index) { ToolActivityLine(state, onRetryAfterToolPermission) }
+                    key(index) { ToolActivityLine(state, onRetryAfterToolPermission, showToolCards) }
                     start = end
                 }
             }

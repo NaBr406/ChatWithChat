@@ -1,0 +1,14 @@
+<resources>
+    <string name="cloud_attachment_progress">Uploading %1$d/%2$d · %3$d%%</string>
+    <string name="cloud_attachment_retry">Upload failed. Retry to resume.</string>
+    <string name="cloud_attachment_cancelled">Upload cancelled. Attachments are still in your draft.</string>
+    <string name="cloud_attachment_limit">Too many or oversized attachments. Remove some and try again.</string>
+    <string name="cloud_attachment_storage">Not enough storage. Free up space and try again.</string>
+    <string name="cloud_attachment_unreadable">Could not read all of %1$s. Check the file or split it and try again.</string>
+    <string name="cloud_attachment_context">Attachments exceed the available model context. Split them into smaller messages.</string>
+    <string name="cloud_attachment_download">Could not download the attachment. Check the connection and retry.</string>
+    <string name="cloud_attachment_saved">Attachment saved</string>
+    <string name="cloud_attachment_save_failed">Could not save the file. Check storage and retry.</string>
+    <string name="cloud_attachment_question">Please review the attachments.</string>
+    <string name="cloud_attachment_unavailable">Attachments and skills are unavailable. Update the server and reopen the app.</string>
+</resources>

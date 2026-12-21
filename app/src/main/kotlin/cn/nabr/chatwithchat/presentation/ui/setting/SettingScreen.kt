@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,12 +43,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -85,6 +89,7 @@ import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsSwitchColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextFieldColors
+import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,6 +97,7 @@ fun SettingScreen(
     modifier: Modifier = Modifier,
     settingViewModel: SettingViewModelV2 = hiltViewModel(),
     onNavigationClick: () -> Unit,
+    onAccount: () -> Unit,
     onNavigateToAddPlatform: () -> Unit,
     onNavigateToPlatformSetting: (String) -> Unit,
     onNavigateToModelManagement: () -> Unit,
@@ -103,6 +109,7 @@ fun SettingScreen(
     onNavigateToMcpServers: () -> Unit,
     onNavigateToAboutPage: () -> Unit
 ) {
+    val cloud by MainCloudConversationHost.forApplication(LocalContext.current).state.collectAsStateWithLifecycle()
     val platformState by settingViewModel.platformState.collectAsStateWithLifecycle()
     val dialogState by settingViewModel.dialogState.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
@@ -140,6 +147,21 @@ fun SettingScreen(
                 .consumeWindowInsets(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
+            SettingsSection(title = stringResource(R.string.cloud_account)) {
+                SettingsRow(
+                    title = cloud.accountEmail ?: stringResource(
+                        when {
+                            cloud.connected -> R.string.cloud_account_manage
+                            cloud.profileInvalid -> R.string.cloud_connection
+                            cloud.restorePending -> R.string.cloud_reconnect
+                            else -> R.string.cloud_sign_in_or_register
+                        }
+                    ),
+                    leadingIcon = Icons.Outlined.Person,
+                    leadingIconTint = AppleBlue,
+                    onClick = onAccount
+                )
+            }
             SettingsSection(title = stringResource(R.string.settings_section_models_providers)) {
                 SettingsRow(
                     title = stringResource(R.string.add_platform),
@@ -426,19 +448,26 @@ private fun ToolCatalogEntry.settingsIcon(): ImageVector = when (settings.iconKe
 
 private val SETTINGS_ROW_MIN_HEIGHT = 48.dp
 
-/**
- * A titled run of settings cards. Each row inside gets its own card instead of the group sharing one
- * card with hairline dividers, which is what keeps the list from reading as a dense iOS table.
- */
 @Composable
-private fun SettingsSection(
+internal fun SettingsSectionHeading(
     title: String,
+    modifier: Modifier = Modifier,
     helpText: String? = null,
-    content: @Composable ColumnScope.() -> Unit
+    topPadding: Dp = 28.dp,
+    bottomPadding: Dp = 16.dp,
+    horizontalPadding: Dp = 16.dp
 ) {
     val materialColors = settingsMaterialColors()
     Row(
-        modifier = Modifier.padding(start = 16.dp, top = 28.dp, end = 16.dp, bottom = 16.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                start = horizontalPadding,
+                top = topPadding,
+                end = horizontalPadding,
+                bottom = bottomPadding
+            )
+            .semantics { heading() },
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -451,6 +480,19 @@ private fun SettingsSection(
             SettingsHelpTooltipIcon(helpText = helpText)
         }
     }
+}
+
+/**
+ * A titled run of settings cards. Each row inside gets its own card instead of the group sharing one
+ * card with hairline dividers, which is what keeps the list from reading as a dense iOS table.
+ */
+@Composable
+internal fun SettingsSection(
+    title: String,
+    helpText: String? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    SettingsSectionHeading(title = title, helpText = helpText)
     Column(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         content = content
@@ -458,21 +500,24 @@ private fun SettingsSection(
 }
 
 @Composable
-private fun SettingsRow(
+internal fun SettingsRow(
     title: String,
     onClick: () -> Unit,
     leadingIcon: ImageVector? = null,
     leadingIconTint: Color? = null,
     toggleValue: Boolean? = null,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
     titleTrailingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null
 ) {
     val materialColors = settingsMaterialColors()
     val interactionModifier = if (toggleValue == null) {
-        Modifier.clickable(onClick = onClick)
+        Modifier.clickable(enabled = enabled, onClick = onClick)
     } else {
         Modifier.toggleable(
             value = toggleValue,
+            enabled = enabled,
             role = Role.Switch,
             onValueChange = { onClick() }
         )
@@ -507,10 +552,12 @@ private fun SettingsRow(
                 Text(
                     modifier = Modifier.weight(1f, fill = false),
                     text = title,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = materialColors.primaryLabel
+                    color = when {
+                        !enabled -> materialColors.secondaryLabel
+                        destructive -> MaterialTheme.colorScheme.error
+                        else -> materialColors.primaryLabel
+                    }
                 )
                 if (titleTrailingContent != null) {
                     Spacer(modifier = Modifier.size(6.dp))
@@ -527,6 +574,21 @@ private fun SettingsRow(
             }
         }
     }
+}
+
+@Composable
+internal fun AdvancedSettingsRow(title: String, expanded: Boolean, onClick: () -> Unit) {
+    SettingsRow(
+        title = title,
+        onClick = onClick,
+        trailingContent = {
+            Text(
+                text = stringResource(if (expanded) R.string.collapse else R.string.expand),
+                style = MaterialTheme.typography.labelMedium,
+                color = settingsMaterialColors().secondaryLabel
+            )
+        }
+    )
 }
 
 @Composable
@@ -667,7 +729,7 @@ private fun AnySearchApiKeyItem(
 }
 
 @Composable
-private fun SettingsSelectionCheckmark(selected: Boolean) {
+internal fun SettingsSelectionCheckmark(selected: Boolean) {
     Box(
         modifier = Modifier.size(24.dp),
         contentAlignment = Alignment.Center
@@ -770,7 +832,7 @@ fun DeletePlatformDialog(
         title = stringResource(R.string.delete_platform),
         message = stringResource(R.string.delete_platform_confirmation),
         primaryActionLabel = stringResource(R.string.delete),
-        primaryActionColor = AppleRed,
+        primaryActionColor = MaterialTheme.colorScheme.error,
         onPrimaryAction = settingViewModel::confirmDelete,
         onDismissRequest = settingViewModel::closeDeleteDialog,
         secondaryActionLabel = stringResource(R.string.cancel),

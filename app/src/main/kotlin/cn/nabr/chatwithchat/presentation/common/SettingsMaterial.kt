@@ -1,6 +1,8 @@
 package cn.nabr.chatwithchat.presentation.common
 
+import android.app.ActivityManager
 import android.content.Context
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -191,6 +193,29 @@ fun Modifier.settingsCanvasBackground(): Modifier {
             // double-adds under BlendMode.Plus.
             clipRect { drawCanvasGlow(phase.floatValue, geometry.value, glowAlpha) }
         }
+}
+
+private const val LIQUID_GLASS_MIN_TOTAL_MEMORY_BYTES = 3L * 1024 * 1024 * 1024
+
+/**
+ * Whether this device should render real-time blurred liquid glass surfaces.
+ *
+ * Low-memory devices and battery saver use a solid/bordered fallback without real-time blur.
+ */
+fun deviceSupportsLiquidGlass(context: Context): Boolean {
+    val activityManager = context.getSystemService(ActivityManager::class.java)
+    val powerManager = context.getSystemService(PowerManager::class.java)
+    if (activityManager?.isLowRamDevice == true) return false
+    if (powerManager?.isPowerSaveMode == true) return false
+    val memoryInfo = ActivityManager.MemoryInfo()
+    activityManager?.getMemoryInfo(memoryInfo)
+    return memoryInfo.totalMem == 0L || memoryInfo.totalMem >= LIQUID_GLASS_MIN_TOTAL_MEMORY_BYTES
+}
+
+@Composable
+fun rememberDeviceSupportsLiquidGlass(): Boolean {
+    val context = LocalContext.current
+    return remember(context) { deviceSupportsLiquidGlass(context) }
 }
 
 private fun Context.animatorsEnabled(): Boolean =

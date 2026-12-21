@@ -453,3 +453,24 @@ private fun MessageV2.hasAssistantFailure(): Boolean {
     val content = effectiveContent()
     return isAssistantErrorMessage(content) || stripAssistantErrorNote(content) != content
 }
+
+internal fun MainCloudState.roundNavigationItems(): List<RoundNavigationItem> =
+    List(runs.size + if (pendingInput == null) 0 else 1) { index ->
+        val run = runs.getOrNull(index)
+        val answered = run?.status == "succeeded" && run.text.isNotBlank()
+        RoundNavigationItem(
+            turnIndex = index,
+            displayNumber = index + 1,
+            questionPreview = (run?.input ?: pendingInput.orEmpty()).replace(WHITESPACE_RUN, " ").trim(),
+            status = when {
+                run == null || run.isStreaming -> RoundStatus.Generating
+                answered -> RoundStatus.Completed
+                run.text.isNotBlank() -> RoundStatus.Partial
+                else -> RoundStatus.Failed
+            },
+            hasSuccessfulAnswer = answered,
+            totalTokens = 0,
+            isEstimated = false,
+            platformUsages = emptyList()
+        )
+    }

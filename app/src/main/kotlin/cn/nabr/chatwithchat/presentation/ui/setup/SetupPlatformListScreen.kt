@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -29,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -39,6 +42,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.database.entity.PlatformV2
 import cn.nabr.chatwithchat.presentation.common.PrimaryLongButton
+import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
+import cn.nabr.chatwithchat.presentation.common.settingsTextButtonColors
 
 @Composable
 fun SetupPlatformListScreen(
@@ -52,16 +57,18 @@ fun SetupPlatformListScreen(
     val platforms by setupViewModel.platforms.collectAsStateWithLifecycle()
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
-        topBar = { SetupAppBar() }
+        modifier = modifier
+            .fillMaxSize()
+            .settingsCanvasBackground(),
+        topBar = { SetupAppBar() },
+        containerColor = Color.Transparent
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .padding(innerPadding)
                 .fillMaxSize()
         ) {
-            // Header
-            PlatformListHeader()
+            if (platforms.isNotEmpty()) PlatformListHeader()
 
             // Platform list or empty state
             if (platforms.isEmpty()) {
@@ -81,21 +88,20 @@ fun SetupPlatformListScreen(
             if (platforms.isEmpty() && onUseCloudAccount != null) {
                 TextButton(
                     onClick = onUseCloudAccount,
+                    colors = settingsTextButtonColors(),
                     modifier = Modifier.align(Alignment.CenterHorizontally)
                 ) { Text(stringResource(R.string.setup_use_cloud_account)) }
             }
             if (platforms.isEmpty() && onBrowseWithoutProvider != null) {
                 TextButton(
                     onClick = onBrowseWithoutProvider,
+                    colors = settingsTextButtonColors(),
                     modifier = Modifier.align(Alignment.CenterHorizontally)
                 ) { Text(stringResource(R.string.setup_browse_without_direct_provider)) }
             }
-            // Next button
-            PrimaryLongButton(
-                enabled = platforms.isNotEmpty(),
-                onClick = onComplete,
-                text = stringResource(R.string.next)
-            )
+            if (platforms.isNotEmpty()) {
+                PrimaryLongButton(enabled = true, onClick = onComplete, text = stringResource(R.string.next))
+            }
         }
     }
 }
@@ -114,11 +120,6 @@ private fun PlatformListHeader(modifier: Modifier = Modifier) {
             text = stringResource(R.string.your_platforms),
             style = MaterialTheme.typography.headlineMedium
         )
-        Text(
-            modifier = Modifier.padding(4.dp),
-            text = stringResource(R.string.platform_select_description),
-            style = MaterialTheme.typography.bodyLarge
-        )
     }
 }
 
@@ -130,6 +131,7 @@ private fun EmptyPlatformState(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center

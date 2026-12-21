@@ -3,15 +3,13 @@ package cn.nabr.chatwithchat.presentation.ui.setting
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -23,19 +21,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.presentation.common.FullApiUrlCheckbox
+import cn.nabr.chatwithchat.presentation.common.HigActionDialog
 import cn.nabr.chatwithchat.presentation.common.SecretVisibilityToggle
-import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsSliderColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextButtonColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextFieldColors
@@ -162,50 +157,33 @@ private fun PlatformNameDialog(
     onConfirmRequest: (name: String) -> Unit
 ) {
     var platformName by remember { mutableStateOf(initialValue) }
-    val configuration = LocalWindowInfo.current
-    val screenWidth = with(LocalDensity.current) { configuration.containerSize.width.toDp() }
-    val screenHeight = with(LocalDensity.current) { configuration.containerSize.height.toDp() }
 
-    AlertDialog(
-        containerColor = settingsMaterialColors().grouped,
-        titleContentColor = settingsMaterialColors().primaryLabel,
-        textContentColor = settingsMaterialColors().secondaryLabel,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier
-            .widthIn(max = screenWidth - 40.dp)
-            .heightIn(max = screenHeight - 80.dp),
-        title = { Text(text = stringResource(R.string.platform_name)) },
-        text = {
-            OutlinedTextField(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                colors = settingsTextFieldColors(),
-                value = platformName,
-                onValueChange = { platformName = it },
-                label = { Text(stringResource(R.string.platform_name)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                supportingText = {
-                    Text(stringResource(R.string.platform_name_supporting))
-                }
-            )
-        },
+    HigActionDialog(
+        title = stringResource(R.string.platform_name),
+        message = null,
+        primaryActionLabel = stringResource(R.string.confirm),
+        onPrimaryAction = { onConfirmRequest(platformName) },
         onDismissRequest = onDismissRequest,
-        confirmButton = {
-            TextButton(
-                enabled = platformName.isNotBlank(),
-                onClick = { onConfirmRequest(platformName) },
-                colors = settingsTextButtonColors()
-            ) {
-                Text(stringResource(R.string.confirm))
+        secondaryActionLabel = stringResource(R.string.cancel),
+        onSecondaryAction = onDismissRequest,
+        isPrimaryActionEnabled = platformName.isNotBlank(),
+        maxWidth = 380.dp
+    ) {
+        Spacer(modifier = Modifier.height(14.dp))
+        OutlinedTextField(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            colors = settingsTextFieldColors(),
+            value = platformName,
+            onValueChange = { platformName = it },
+            label = { Text(stringResource(R.string.platform_name)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            supportingText = {
+                Text(stringResource(R.string.platform_name_supporting))
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismissRequest, colors = settingsTextButtonColors()) {
-                Text(stringResource(R.string.cancel))
-            }
-        }
-    )
+        )
+    }
 }
 
 @Composable
@@ -217,65 +195,42 @@ private fun APIUrlDialog(
 ) {
     var apiUrl by remember { mutableStateOf(initialValue) }
     var isFullApiUrl by remember { mutableStateOf(initialIsFullApiUrl) }
-    val configuration = LocalWindowInfo.current
-    val screenWidth = with(LocalDensity.current) { configuration.containerSize.width.toDp() }
-    val screenHeight = with(LocalDensity.current) { configuration.containerSize.height.toDp() }
 
-    AlertDialog(
-        containerColor = settingsMaterialColors().grouped,
-        titleContentColor = settingsMaterialColors().primaryLabel,
-        textContentColor = settingsMaterialColors().secondaryLabel,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier
-            .widthIn(max = screenWidth - 40.dp)
-            .heightIn(max = screenHeight - 80.dp),
-        title = { Text(text = stringResource(R.string.api_url)) },
-        text = {
-            Column {
-                Text(
-                    text = stringResource(if (isFullApiUrl) R.string.use_full_api_url_supporting else R.string.api_url_cautions)
-                )
-                OutlinedTextField(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = settingsTextFieldColors(),
-                    value = apiUrl,
-                    singleLine = true,
-                    isError = apiUrl.isValidUrl().not(),
-                    onValueChange = { apiUrl = it },
-                    label = {
-                        Text(stringResource(R.string.api_url))
-                    },
-                    supportingText = {
-                        if (apiUrl.isValidUrl().not()) {
-                            Text(text = stringResource(R.string.invalid_api_url))
-                        }
-                    }
-                )
-                FullApiUrlCheckbox(
-                    checked = isFullApiUrl,
-                    onCheckedChange = { isFullApiUrl = it }
-                )
-            }
-        },
+    HigActionDialog(
+        title = stringResource(R.string.api_url),
+        message = stringResource(if (isFullApiUrl) R.string.use_full_api_url_supporting else R.string.api_url_cautions),
+        primaryActionLabel = stringResource(R.string.confirm),
+        onPrimaryAction = { onConfirmRequest(apiUrl, isFullApiUrl) },
         onDismissRequest = onDismissRequest,
-        confirmButton = {
-            TextButton(
-                enabled = apiUrl.isNotBlank() && apiUrl.isValidUrl() && (isFullApiUrl || apiUrl.endsWith("/")),
-                onClick = { onConfirmRequest(apiUrl, isFullApiUrl) },
-                colors = settingsTextButtonColors()
-            ) {
-                Text(stringResource(R.string.confirm))
+        secondaryActionLabel = stringResource(R.string.cancel),
+        onSecondaryAction = onDismissRequest,
+        isPrimaryActionEnabled = apiUrl.isNotBlank() && apiUrl.isValidUrl() && (isFullApiUrl || apiUrl.endsWith("/")),
+        maxWidth = 380.dp
+    ) {
+        OutlinedTextField(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 14.dp, bottom = 8.dp),
+            shape = RoundedCornerShape(10.dp),
+            colors = settingsTextFieldColors(),
+            value = apiUrl,
+            singleLine = true,
+            isError = apiUrl.isValidUrl().not(),
+            onValueChange = { apiUrl = it },
+            label = {
+                Text(stringResource(R.string.api_url))
+            },
+            supportingText = {
+                if (apiUrl.isValidUrl().not()) {
+                    Text(text = stringResource(R.string.invalid_api_url))
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismissRequest, colors = settingsTextButtonColors()) {
-                Text(stringResource(R.string.cancel))
-            }
-        }
-    )
+        )
+        FullApiUrlCheckbox(
+            checked = isFullApiUrl,
+            onCheckedChange = { isFullApiUrl = it }
+        )
+    }
 }
 
 @Composable
@@ -285,66 +240,49 @@ private fun APIKeyDialog(
 ) {
     var token by remember { mutableStateOf("") }
     var tokenVisible by remember { mutableStateOf(false) }
-    val configuration = LocalWindowInfo.current
-    val screenWidth = with(LocalDensity.current) { configuration.containerSize.width.toDp() }
-    val screenHeight = with(LocalDensity.current) { configuration.containerSize.height.toDp() }
 
-    AlertDialog(
-        containerColor = settingsMaterialColors().grouped,
-        titleContentColor = settingsMaterialColors().primaryLabel,
-        textContentColor = settingsMaterialColors().secondaryLabel,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier
-            .widthIn(max = screenWidth - 40.dp)
-            .heightIn(max = screenHeight - 80.dp),
-        title = { Text(text = stringResource(R.string.api_key)) },
-        text = {
-            OutlinedTextField(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                colors = settingsTextFieldColors(),
-                value = token,
-                onValueChange = { token = it },
-                label = { Text(stringResource(R.string.api_key)) },
-                singleLine = true,
-                visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = { SecretVisibilityToggle(visible = tokenVisible, onToggle = { tokenVisible = !tokenVisible }) },
-                keyboardOptions = KeyboardOptions(
-                    autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done
-                )
-            )
-        },
+    // The field always opens empty, so confirming it blank used to wipe a working key. Clearing is now
+    // its own explicit button.
+    HigActionDialog(
+        title = stringResource(R.string.api_key),
+        message = null,
+        primaryActionLabel = stringResource(R.string.confirm),
+        onPrimaryAction = { onConfirmRequest(token) },
         onDismissRequest = onDismissRequest,
-        // The field always opens empty, so confirming it blank used to wipe a working key. Clearing is now
-        // its own explicit button.
-        confirmButton = {
+        secondaryActionLabel = stringResource(R.string.cancel),
+        onSecondaryAction = onDismissRequest,
+        isPrimaryActionEnabled = token.isNotBlank(),
+        maxWidth = 380.dp
+    ) {
+        Spacer(modifier = Modifier.height(14.dp))
+        OutlinedTextField(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            colors = settingsTextFieldColors(),
+            value = token,
+            onValueChange = { token = it },
+            label = { Text(stringResource(R.string.api_key)) },
+            singleLine = true,
+            visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = { SecretVisibilityToggle(visible = tokenVisible, onToggle = { tokenVisible = !tokenVisible }) },
+            keyboardOptions = KeyboardOptions(
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Done
+            )
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
             TextButton(
-                onClick = { onConfirmRequest(token) },
-                enabled = token.isNotBlank(),
+                onClick = { onConfirmRequest("") },
                 colors = settingsTextButtonColors()
             ) {
-                Text(stringResource(R.string.confirm))
-            }
-        },
-        dismissButton = {
-            Row {
-                TextButton(
-                    onClick = { onConfirmRequest("") },
-                    colors = settingsTextButtonColors()
-                ) {
-                    Text(stringResource(R.string.clear_token))
-                }
-                TextButton(
-                    onClick = onDismissRequest,
-                    colors = settingsTextButtonColors()
-                ) {
-                    Text(stringResource(R.string.cancel))
-                }
+                Text(stringResource(R.string.clear_token))
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -353,63 +291,46 @@ private fun TimeoutDialog(
     onDismissRequest: () -> Unit,
     onConfirmRequest: (timeoutSeconds: Int) -> Unit
 ) {
-    val configuration = LocalWindowInfo.current
-    val screenWidth = with(LocalDensity.current) { configuration.containerSize.width.toDp() }
-    val screenHeight = with(LocalDensity.current) { configuration.containerSize.height.toDp() }
     var timeoutSeconds by remember { mutableStateOf(initialValue.toString()) }
     val parsedTimeout = timeoutSeconds.toIntOrNull()
     val isValidTimeout = parsedTimeout != null && parsedTimeout >= 0
 
-    AlertDialog(
-        containerColor = settingsMaterialColors().grouped,
-        titleContentColor = settingsMaterialColors().primaryLabel,
-        textContentColor = settingsMaterialColors().secondaryLabel,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier
-            .widthIn(max = screenWidth - 40.dp)
-            .heightIn(max = screenHeight - 80.dp),
-        title = { Text(text = stringResource(R.string.timeout)) },
-        text = {
-            OutlinedTextField(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                colors = settingsTextFieldColors(),
-                value = timeoutSeconds,
-                onValueChange = { timeoutSeconds = it },
-                label = { Text(stringResource(R.string.timeout_seconds_label)) },
-                singleLine = true,
-                isError = !isValidTimeout,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Number,
-                    imeAction = ImeAction.Done
-                ),
-                supportingText = {
-                    Text(
-                        text = if (isValidTimeout) {
-                            stringResource(R.string.timeout_setting_description)
-                        } else {
-                            stringResource(R.string.timeout_invalid)
-                        }
-                    )
-                }
-            )
-        },
+    HigActionDialog(
+        title = stringResource(R.string.timeout),
+        message = null,
+        primaryActionLabel = stringResource(R.string.confirm),
+        onPrimaryAction = { onConfirmRequest(parsedTimeout!!) },
         onDismissRequest = onDismissRequest,
-        confirmButton = {
-            TextButton(
-                enabled = isValidTimeout,
-                onClick = { onConfirmRequest(parsedTimeout!!) },
-                colors = settingsTextButtonColors()
-            ) {
-                Text(stringResource(R.string.confirm))
+        secondaryActionLabel = stringResource(R.string.cancel),
+        onSecondaryAction = onDismissRequest,
+        isPrimaryActionEnabled = isValidTimeout,
+        maxWidth = 380.dp
+    ) {
+        Spacer(modifier = Modifier.height(14.dp))
+        OutlinedTextField(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            colors = settingsTextFieldColors(),
+            value = timeoutSeconds,
+            onValueChange = { timeoutSeconds = it },
+            label = { Text(stringResource(R.string.timeout_seconds_label)) },
+            singleLine = true,
+            isError = !isValidTimeout,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Done
+            ),
+            supportingText = {
+                Text(
+                    text = if (isValidTimeout) {
+                        stringResource(R.string.timeout_setting_description)
+                    } else {
+                        stringResource(R.string.timeout_invalid)
+                    }
+                )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismissRequest, colors = settingsTextButtonColors()) {
-                Text(stringResource(R.string.cancel))
-            }
-        }
-    )
+        )
+    }
 }
 
 @Composable
@@ -418,104 +339,80 @@ private fun TemperatureDialog(
     onDismissRequest: () -> Unit,
     onConfirmRequest: (temp: Float?) -> Unit
 ) {
-    val configuration = LocalWindowInfo.current
-    val screenWidth = with(LocalDensity.current) { configuration.containerSize.width.toDp() }
-    val screenHeight = with(LocalDensity.current) { configuration.containerSize.height.toDp() }
     var textFieldTemperature by remember { mutableStateOf(temperature?.let { "%.1f".format(it) } ?: "") }
     var sliderTemperature by remember { mutableFloatStateOf(temperature ?: 1F) }
     var isUnset by remember { mutableStateOf(temperature == null) }
 
-    AlertDialog(
-        containerColor = settingsMaterialColors().grouped,
-        titleContentColor = settingsMaterialColors().primaryLabel,
-        textContentColor = settingsMaterialColors().secondaryLabel,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier
-            .widthIn(max = screenWidth - 40.dp)
-            .heightIn(max = screenHeight - 80.dp),
-        title = { Text(text = stringResource(R.string.temperature_setting)) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState())
-            ) {
-                Text(stringResource(R.string.temperature_setting_description))
-                OutlinedTextField(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = settingsTextFieldColors(),
-                    value = textFieldTemperature,
-                    onValueChange = { t ->
-                        textFieldTemperature = t
-                        if (t.isBlank()) {
-                            isUnset = true
-                        } else {
-                            val converted = t.toFloatOrNull()
-                            converted?.let {
-                                sliderTemperature = it.coerceIn(0F, 2F)
-                                isUnset = false
-                            }
+    HigActionDialog(
+        title = stringResource(R.string.temperature_setting),
+        message = stringResource(R.string.temperature_setting_description),
+        primaryActionLabel = stringResource(R.string.confirm),
+        onPrimaryAction = { onConfirmRequest(if (isUnset) null else sliderTemperature) },
+        onDismissRequest = onDismissRequest,
+        secondaryActionLabel = stringResource(R.string.cancel),
+        onSecondaryAction = onDismissRequest,
+        maxWidth = 380.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 14.dp, bottom = 8.dp),
+                shape = RoundedCornerShape(10.dp),
+                colors = settingsTextFieldColors(),
+                value = textFieldTemperature,
+                onValueChange = { t ->
+                    textFieldTemperature = t
+                    if (t.isBlank()) {
+                        isUnset = true
+                    } else {
+                        val converted = t.toFloatOrNull()
+                        converted?.let {
+                            sliderTemperature = it.coerceIn(0F, 2F)
+                            isUnset = false
                         }
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    label = {
-                        Text(stringResource(R.string.temperature))
-                    },
-                    placeholder = {
-                        Text(stringResource(R.string.not_set))
                     }
-                )
-                Slider(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    value = sliderTemperature,
-                    valueRange = 0F..2F,
-                    steps = 19,
-                    enabled = !isUnset,
-                    colors = settingsSliderColors(),
-                    onValueChange = { t ->
-                        val rounded = (t * 10).roundToInt() / 10F
-                        sliderTemperature = rounded
-                        textFieldTemperature = "%.1f".format(rounded)
-                        isUnset = false
-                    }
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                label = {
+                    Text(stringResource(R.string.temperature))
+                },
+                placeholder = {
+                    Text(stringResource(R.string.not_set))
+                }
+            )
+            Slider(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                value = sliderTemperature,
+                valueRange = 0F..2F,
+                steps = 19,
+                enabled = !isUnset,
+                colors = settingsSliderColors(),
+                onValueChange = { t ->
+                    val rounded = (t * 10).roundToInt() / 10F
+                    sliderTemperature = rounded
+                    textFieldTemperature = "%.1f".format(rounded)
+                    isUnset = false
+                }
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = {
+                        textFieldTemperature = ""
+                        isUnset = true
+                    },
+                    colors = settingsTextButtonColors()
                 ) {
-                    TextButton(
-                        onClick = {
-                            textFieldTemperature = ""
-                            isUnset = true
-                        },
-                        colors = settingsTextButtonColors()
-                    ) {
-                        Text(stringResource(R.string.reset))
-                    }
+                    Text(stringResource(R.string.reset))
                 }
             }
-        },
-        onDismissRequest = onDismissRequest,
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirmRequest(if (isUnset) null else sliderTemperature) },
-                colors = settingsTextButtonColors()
-            ) {
-                Text(stringResource(R.string.confirm))
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismissRequest,
-                colors = settingsTextButtonColors()
-            ) {
-                Text(stringResource(R.string.cancel))
-            }
         }
-    )
+    }
 }
 
 @Composable
@@ -524,104 +421,80 @@ private fun TopPDialog(
     onDismissRequest: () -> Unit,
     onConfirmRequest: (topP: Float?) -> Unit
 ) {
-    val configuration = LocalWindowInfo.current
-    val screenWidth = with(LocalDensity.current) { configuration.containerSize.width.toDp() }
-    val screenHeight = with(LocalDensity.current) { configuration.containerSize.height.toDp() }
     var textFieldTopP by remember { mutableStateOf(topP?.let { "%.1f".format(it) } ?: "") }
     var sliderTopP by remember { mutableFloatStateOf(topP ?: 1F) }
     var isUnset by remember { mutableStateOf(topP == null) }
 
-    AlertDialog(
-        containerColor = settingsMaterialColors().grouped,
-        titleContentColor = settingsMaterialColors().primaryLabel,
-        textContentColor = settingsMaterialColors().secondaryLabel,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier
-            .widthIn(max = screenWidth - 40.dp)
-            .heightIn(max = screenHeight - 80.dp),
-        title = { Text(text = stringResource(R.string.top_p_setting)) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState())
-            ) {
-                Text(stringResource(R.string.top_p_setting_description))
-                OutlinedTextField(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = settingsTextFieldColors(),
-                    value = textFieldTopP,
-                    onValueChange = { p ->
-                        textFieldTopP = p
-                        if (p.isBlank()) {
-                            isUnset = true
-                        } else {
-                            p.toFloatOrNull()?.let {
-                                val rounded = (it.coerceIn(0.1F, 1F) * 10).roundToInt() / 10F
-                                sliderTopP = rounded
-                                isUnset = false
-                            }
+    HigActionDialog(
+        title = stringResource(R.string.top_p_setting),
+        message = stringResource(R.string.top_p_setting_description),
+        primaryActionLabel = stringResource(R.string.confirm),
+        onPrimaryAction = { onConfirmRequest(if (isUnset) null else sliderTopP) },
+        onDismissRequest = onDismissRequest,
+        secondaryActionLabel = stringResource(R.string.cancel),
+        onSecondaryAction = onDismissRequest,
+        maxWidth = 380.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 14.dp, bottom = 8.dp),
+                shape = RoundedCornerShape(10.dp),
+                colors = settingsTextFieldColors(),
+                value = textFieldTopP,
+                onValueChange = { p ->
+                    textFieldTopP = p
+                    if (p.isBlank()) {
+                        isUnset = true
+                    } else {
+                        p.toFloatOrNull()?.let {
+                            val rounded = (it.coerceIn(0.1F, 1F) * 10).roundToInt() / 10F
+                            sliderTopP = rounded
+                            isUnset = false
                         }
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    label = {
-                        Text(stringResource(R.string.top_p))
-                    },
-                    placeholder = {
-                        Text(stringResource(R.string.not_set))
                     }
-                )
-                Slider(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    value = sliderTopP,
-                    valueRange = 0.1F..1F,
-                    steps = 8,
-                    enabled = !isUnset,
-                    colors = settingsSliderColors(),
-                    onValueChange = { t ->
-                        val rounded = (t * 10).roundToInt() / 10F
-                        sliderTopP = rounded
-                        textFieldTopP = "%.1f".format(rounded)
-                        isUnset = false
-                    }
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                label = {
+                    Text(stringResource(R.string.top_p))
+                },
+                placeholder = {
+                    Text(stringResource(R.string.not_set))
+                }
+            )
+            Slider(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                value = sliderTopP,
+                valueRange = 0.1F..1F,
+                steps = 8,
+                enabled = !isUnset,
+                colors = settingsSliderColors(),
+                onValueChange = { t ->
+                    val rounded = (t * 10).roundToInt() / 10F
+                    sliderTopP = rounded
+                    textFieldTopP = "%.1f".format(rounded)
+                    isUnset = false
+                }
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = {
+                        textFieldTopP = ""
+                        isUnset = true
+                    },
+                    colors = settingsTextButtonColors()
                 ) {
-                    TextButton(
-                        onClick = {
-                            textFieldTopP = ""
-                            isUnset = true
-                        },
-                        colors = settingsTextButtonColors()
-                    ) {
-                        Text(stringResource(R.string.reset))
-                    }
+                    Text(stringResource(R.string.reset))
                 }
             }
-        },
-        onDismissRequest = onDismissRequest,
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirmRequest(if (isUnset) null else sliderTopP) },
-                colors = settingsTextButtonColors()
-            ) {
-                Text(stringResource(R.string.confirm))
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismissRequest,
-                colors = settingsTextButtonColors()
-            ) {
-                Text(stringResource(R.string.cancel))
-            }
         }
-    )
+    }
 }
 
 @Composable
@@ -630,57 +503,33 @@ private fun SystemPromptDialog(
     onDismissRequest: () -> Unit,
     onConfirmRequest: (text: String) -> Unit
 ) {
-    val configuration = LocalWindowInfo.current
-    val screenWidth = with(LocalDensity.current) { configuration.containerSize.width.toDp() }
-    val screenHeight = with(LocalDensity.current) { configuration.containerSize.height.toDp() }
     var textFieldPrompt by remember { mutableStateOf(prompt) }
 
-    AlertDialog(
-        containerColor = settingsMaterialColors().grouped,
-        titleContentColor = settingsMaterialColors().primaryLabel,
-        textContentColor = settingsMaterialColors().secondaryLabel,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier
-            .widthIn(max = screenWidth - 40.dp)
-            .heightIn(max = screenHeight - 80.dp),
-        title = { Text(text = stringResource(R.string.system_prompt_setting)) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState())
-            ) {
-                Text(stringResource(R.string.system_prompt_description))
-                OutlinedTextField(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = settingsTextFieldColors(),
-                    value = textFieldPrompt,
-                    onValueChange = { textFieldPrompt = it },
-                    label = {
-                        Text(stringResource(R.string.system_prompt))
-                    }
-                )
-            }
-        },
+    HigActionDialog(
+        title = stringResource(R.string.system_prompt_setting),
+        message = stringResource(R.string.system_prompt_description),
+        primaryActionLabel = stringResource(R.string.confirm),
+        onPrimaryAction = { onConfirmRequest(textFieldPrompt) },
         onDismissRequest = onDismissRequest,
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirmRequest(textFieldPrompt) },
-                colors = settingsTextButtonColors()
-            ) {
-                Text(stringResource(R.string.confirm))
+        secondaryActionLabel = stringResource(R.string.cancel),
+        onSecondaryAction = onDismissRequest,
+        maxWidth = 420.dp
+    ) {
+        OutlinedTextField(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 14.dp),
+            shape = RoundedCornerShape(10.dp),
+            colors = settingsTextFieldColors(),
+            value = textFieldPrompt,
+            onValueChange = { textFieldPrompt = it },
+            minLines = 3,
+            maxLines = 8,
+            label = {
+                Text(stringResource(R.string.system_prompt))
             }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismissRequest,
-                colors = settingsTextButtonColors()
-            ) {
-                Text(stringResource(R.string.cancel))
-            }
-        }
-    )
+        )
+    }
 }
 
 @Composable
@@ -701,32 +550,14 @@ private fun DeletePlatformDialog(
     onDismissRequest: () -> Unit,
     onConfirmRequest: () -> Unit
 ) {
-    val configuration = LocalWindowInfo.current
-    val screenWidth = with(LocalDensity.current) { configuration.containerSize.width.toDp() }
-    val screenHeight = with(LocalDensity.current) { configuration.containerSize.height.toDp() }
-
-    AlertDialog(
-        containerColor = settingsMaterialColors().grouped,
-        titleContentColor = settingsMaterialColors().primaryLabel,
-        textContentColor = settingsMaterialColors().secondaryLabel,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier
-            .widthIn(max = screenWidth - 40.dp)
-            .heightIn(max = screenHeight - 80.dp),
-        title = { Text(text = stringResource(R.string.delete_platform)) },
-        text = {
-            Text(stringResource(R.string.delete_platform_confirmation))
-        },
+    HigActionDialog(
+        title = stringResource(R.string.delete_platform),
+        message = stringResource(R.string.delete_platform_confirmation),
+        primaryActionLabel = stringResource(R.string.delete),
+        primaryActionColor = MaterialTheme.colorScheme.error,
+        onPrimaryAction = onConfirmRequest,
         onDismissRequest = onDismissRequest,
-        confirmButton = {
-            TextButton(onClick = onConfirmRequest, colors = settingsTextButtonColors()) {
-                Text(stringResource(R.string.delete))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismissRequest, colors = settingsTextButtonColors()) {
-                Text(stringResource(R.string.cancel))
-            }
-        }
+        secondaryActionLabel = stringResource(R.string.cancel),
+        onSecondaryAction = onDismissRequest
     )
 }

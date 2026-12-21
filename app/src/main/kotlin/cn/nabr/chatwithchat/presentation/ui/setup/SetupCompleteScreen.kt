@@ -15,6 +15,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -25,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.presentation.common.PrimaryLongButton
 import cn.nabr.chatwithchat.presentation.common.Route
+import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 import cn.nabr.chatwithchat.presentation.icons.Done
 
 @Composable
@@ -37,8 +39,11 @@ fun SetupCompleteScreen(
     val screenWidth = with(LocalDensity.current) { configuration.containerSize.width.toDp() }
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
-        topBar = { SetupAppBar(onBackAction) }
+        modifier = modifier
+            .fillMaxSize()
+            .settingsCanvasBackground(),
+        topBar = { SetupAppBar(onBackAction) },
+        containerColor = Color.Transparent
     ) { innerPadding ->
         Column(
             modifier = modifier

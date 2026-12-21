@@ -7,6 +7,7 @@ import cn.nabr.chatwithchat.data.network.apiPath
 import cn.nabr.chatwithchat.data.network.chatUrl
 import cn.nabr.chatwithchat.data.network.providerEndpoint
 import java.net.URI
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
 import kotlinx.serialization.Serializable
@@ -30,16 +31,28 @@ internal fun canonicalCloudModelBase(value: String): String? {
     return "https://" + host + path
 }
 
+private val fullPath = Regex("/[A-Za-z0-9_-][A-Za-z0-9._~-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*")
+
+private fun validModelAddress(value: String, protocol: String, full: Boolean): Boolean {
+    if (!full) return canonicalCloudModelBase(value) == value
+    if (protocol != "openai" || value.length > 2000) return false
+    val uri = runCatching { URI(value) }.getOrNull() ?: return false
+    val origin = canonicalCloudModelBase("https://${uri.host}") ?: return false
+    val path = uri.rawPath ?: return false
+    return value == origin + path && fullPath.matches(path) &&
+        !path.endsWith("/responses") && !path.endsWith("/messages") && !path.endsWith("/chat/completions")
+}
+
 private fun String.validLabel(max: Int) =
     length in 1..max && isNotBlank() && none(Char::isISOControl) && Charsets.UTF_8.newEncoder().canEncode(this)
 
-internal val cloudByokProtocols = setOf("openai", "anthropic", "gemini")
+internal val cloudByokProtocols = setOf("openai", "anthropic", "gemini", "responses")
 
 internal fun validCloudProviderKey(key: String): Boolean = key.length in 16..512 && key.all { it in '!'..'~' }
 
 @Serializable
-internal data class CloudDeviceInfo(val id: String, val current: Boolean, val createdAt: String, val expiresAt: String) {
-    fun valid(): Boolean = id.matches(deviceIdFormat) && runCatching {
+internal data class CloudDeviceInfo(val id: String, val current: Boolean, val createdAt: String, val expiresAt: String, val name: String? = null) {
+    fun valid(): Boolean = id.matches(deviceIdFormat) && (name == null || name.validLabel(60)) && runCatching {
         createdAt.length <= 32 && expiresAt.length <= 32 && createdAt.endsWith('Z') && expiresAt.endsWith('Z') &&
             Instant.parse(expiresAt).isAfter(Instant.parse(createdAt))
     }.getOrDefault(false)
@@ -50,15 +63,17 @@ internal data class CloudDeviceInfo(val id: String, val current: Boolean, val cr
 
 @Serializable
 internal data class CloudModelRef(val id: String, val label: String, val upstreamModel: String,
-    val revision: Int, val baseUrl: String, val protocol: String = "openai") {
+    val revision: Int, val baseUrl: String, val protocol: String = "openai", val isFullApiUrl: Boolean = false) {
     fun valid(): Boolean = id.matches(modelConfigIdFormat) && revision >= 1 && protocol in cloudByokProtocols &&
-        label.validLabel(80) && upstreamModel.validLabel(128) && canonicalCloudModelBase(baseUrl) == baseUrl
+        label.validLabel(80) && upstreamModel.validLabel(128) && (onDevice || validModelAddress(baseUrl, protocol, isFullApiUrl))
 }
 
-@Serializable internal data class CloudModels(val models: List<CloudModelRef>)
+@Serializable internal data class CloudModels(val models: List<CloudModelRef>, val customHeadersSupported: Boolean = false,
+    val fullOpenAiUrlSupported: Boolean = false)
 @Serializable internal data class CloudModelReply(val model: CloudModelRef)
 @Serializable internal class CloudModelUpload(val label: String, val baseUrl: String,
-    val upstreamModel: String, val key: String, val protocol: String = "openai", val clientImportId: String? = null)
+    val upstreamModel: String, val key: String, val protocol: String = "openai", val clientImportId: String? = null,
+    val customHeaders: Map<String, String>? = null, val isFullApiUrl: Boolean = false)
 @Serializable internal class CloudModelRotate(val expectedRevision: Int, val key: String)
 @Serializable internal data class CloudModelDelete(val expectedRevision: Int)
 @Serializable internal data class CloudModelDeleted(val deleted: Boolean)
@@ -68,23 +83,59 @@ internal data class CloudModelUploadPlan(
     val label: String,
     val baseUrl: String,
     val upstreamModel: String,
-    val protocol: String = "openai"
+    val protocol: String = "openai",
+    val headerConsent: CloudHeaderConsent? = null,
+    val isFullApiUrl: Boolean = false
 ) {
     fun valid(): Boolean = platformUid.isNotBlank() && label.validLabel(80) &&
-        upstreamModel.validLabel(128) && protocol in cloudByokProtocols && canonicalCloudModelBase(baseUrl) == baseUrl
+        upstreamModel.validLabel(128) && protocol in cloudByokProtocols && validModelAddress(baseUrl, protocol, isFullApiUrl)
 }
 
-/**
- * Only expose settings the server can reproduce. Derive the cloud base from
- * the actual Android OpenAI-compatible request URL; don't invent a path.
- * Vendor-specialized/native adapters and custom headers stay on-device.
- */
+// This comparison is local to the confirmation flow. Neither the values nor a digest go into
+// model links, import IDs, saved state or the consent UI.
+internal class CloudHeaderConsent(headers: Map<String, String>) {
+    private val digest = MessageDigest.getInstance("SHA-256").digest(
+        headers.toSortedMap().entries.joinToString("\n") { (name, value) -> "$name:$value" }.encodeToByteArray()
+    )
+
+    override fun equals(other: Any?) = other is CloudHeaderConsent && MessageDigest.isEqual(digest, other.digest)
+    override fun hashCode() = digest.contentHashCode()
+    override fun toString() = "CloudHeaderConsent(redacted)"
+}
+
+private val headerName = Regex("[A-Za-z][A-Za-z0-9-]{0,62}")
+private val sensitiveHeader = Regex("(?:^|-)(?:auth(?:orization)?|api-?key|key|token|secret|cookie|password|credential|signature|session-token|bearer)(?:-|$)")
+private val reservedHeader = Regex("^x-(?:api-key$|goog-|forwarded|real-ip|client-ip|original-|rewrite-|http-|method-|proxy-|host|auth|cwc-|amz-|envoy-|accel-|remote-|cluster-|scheme|url|target-|destination-)")
+private val extraHeaders = setOf("http-referer", "user-agent", "openai-organization", "openai-project", "openai-beta", "anthropic-beta")
+
+internal fun cloudModelHeaders(raw: String, key: String): Map<String, String>? {
+    val headers = mutableMapOf<String, String>()
+    if (raw.length > 4096) return null
+    for (line in raw.lineSequence()) {
+        if (line.isBlank()) continue
+        val separator = line.indexOf(':')
+        if (separator <= 0) return null
+        val name = line.substring(0, separator).trim().lowercase(Locale.ROOT)
+        val value = line.substring(separator + 1).trim()
+        if (!headerName.matches(name) || name in headers || headers.size >= 12 || line.contains(key) ||
+            (name !in extraHeaders && (!name.startsWith("x-") || reservedHeader.containsMatchIn(name) || sensitiveHeader.containsMatchIn(name))) ||
+            value.length !in 1..1024 || value.any { it !in ' '..'~' }
+        ) return null
+        headers[name] = value
+    }
+    val size = headers.entries.sumOf { (name, value) -> name.length + value.length + value.count { it == '"' || it == '\\' } + 6 }
+    return headers.takeIf { size + 1 <= 2800 }
+}
+
+// Normalize standard suffixes. Custom OpenAI routes require explicit server support.
 internal fun prepareCloudModel(
-    platform: PlatformV2, model: String, advertised: Set<String> = setOf("openai")
+    platform: PlatformV2, model: String, advertised: Set<String> = setOf("openai"),
+    supportsHeaders: Boolean = false,
+    supportsFullOpenAiUrl: Boolean = false
 ): CloudModelUploadPlan? {
-    if (platform.customHeaders.isNotBlank() || platform.isFullApiUrl ||
-        platform.token?.let(::validCloudProviderKey) != true) return null
-    val configured = canonicalCloudModelBase(platform.apiUrl.trim()) ?: return null
+    val key = platform.token?.takeIf(::validCloudProviderKey) ?: return null
+    val headers = cloudModelHeaders(platform.customHeaders, key) ?: return null
+    if (headers.isNotEmpty() && !supportsHeaders) return null
     val id = model.trim()
     val endpoint = platform.providerEndpoint()
     val protocol: String
@@ -92,7 +143,7 @@ internal fun prepareCloudModel(
     val route: String
     when (platform.resolvedApiProtocol) {
         ApiProtocol.OPENAI_CHAT_COMPLETIONS -> {
-            if (platform.requestClientType !in setOf(ClientType.CUSTOM, ClientType.OPENROUTER)) return null
+            if (platform.requestClientType == ClientType.OLLAMA) return null
             protocol = "openai"
             suffix = "/chat/completions"
             route = endpoint.chatUrl(endpoint.apiPath("chat/completions"))
@@ -108,10 +159,25 @@ internal fun prepareCloudModel(
             suffix = "/models/" + id + ":streamGenerateContent"
             route = endpoint.chatUrl("v1beta" + suffix)
         }
-        ApiProtocol.OPENAI_RESPONSES -> return null
+        ApiProtocol.OPENAI_RESPONSES -> {
+            protocol = "responses"
+            suffix = "/responses"
+            route = endpoint.chatUrl("v1/responses")
+        }
     }
-    if (protocol !in advertised || !route.endsWith(suffix)) return null
-    val base = canonicalCloudModelBase(route.removeSuffix(suffix)) ?: return null
-    if (URI(configured).host != URI(base).host) return null
-    return CloudModelUploadPlan(platform.uid, platform.name.trim(), base, id, protocol).takeIf { it.valid() }
+    if (protocol !in advertised) return null
+    val full = !route.endsWith(suffix)
+    val base = if (full) route else canonicalCloudModelBase(route.removeSuffix(suffix)) ?: return null
+    if (full) {
+        if (!platform.isFullApiUrl || !supportsFullOpenAiUrl || !validModelAddress(route, protocol, true)) return null
+    } else if (platform.isFullApiUrl) {
+        if (route != base + suffix) return null
+    } else {
+        val configured = canonicalCloudModelBase(platform.apiUrl.trim()) ?: return null
+        if (URI(configured).host != URI(base).host) return null
+    }
+    val visible = listOf(platform.name, route, id)
+    if (visible.any { it.contains(key) } || headers.values.any { v -> v.length >= 8 && visible.any { v in it } }) return null
+    val consent = headers.takeIf { it.isNotEmpty() }?.let(::CloudHeaderConsent)
+    return CloudModelUploadPlan(platform.uid, platform.name.trim(), base, id, protocol, consent, full).takeIf { it.valid() }
 }

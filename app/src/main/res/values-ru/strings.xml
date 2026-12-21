@@ -16,7 +16,6 @@
     <string name="google_description">Gemini 背后的团队。</string>
     <string name="next">下一步</string>
     <string name="enter_api_key">输入 API 密钥</string>
-    <string name="token_input_description">输入所选平台的 API 密钥。本应用不会收集这些数据；密钥和聊天记录只会保存在你的设备上，除 API 端点外不会发送到其他服务器。</string>
     <string name="clear_token">清除密钥</string>
     <string name="need_help">需要帮助？</string>
     <string name="openai_api_key">OpenAI API 密钥</string>
@@ -233,7 +232,6 @@
     <string name="client_type_custom_desc">自定义 OpenAI 兼容端点</string>
     <string name="api_url_hint" translatable="false">https://api.example.com</string>
     <string name="api_key_hint" translatable="false">sk-...</string>
-    <string name="api_key_supporting">你的 API 密钥只会保存在本地</string>
     <string name="model">模型</string>
     <string name="model_supporting">请严格输入 API 规定的模型标识符</string>
     <string name="save">保存</string>
@@ -258,7 +256,6 @@
     <string name="step_model">模型</string>
     <string name="step_x_of_y">第 %1$d 步，共 %2$d 步</string>
     <string name="platform_basics_description">为平台命名并验证 API URL</string>
-    <string name="api_key_description">输入 API 密钥。它只会保存在你的设备上。</string>
     <string name="api_key_optional_note">本地提供商（如 Ollama）可以不填 API 密钥</string>
     <string name="model_description">输入要使用的模型标识符</string>
     <string name="model_examples">示例：gpt-4o、claude-sonnet-4-20250514、gemini-1.5-pro</string>

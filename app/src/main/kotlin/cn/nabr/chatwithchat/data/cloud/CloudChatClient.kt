@@ -1,7 +1,9 @@
 package cn.nabr.chatwithchat.data.cloud
 
+import cn.nabr.chatwithchat.data.tool.ToolSource
 import java.io.IOException
 import java.net.Proxy
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
@@ -11,6 +13,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -78,12 +81,60 @@ internal data class CloudChatRun(
     val memoryState: String? = null,
     // Deliberately live SSE-only until the server defines a persisted success receipt.
     @kotlinx.serialization.Transient val accountMemoryUsed: Boolean? = null,
-    val modelConfigId: String? = null
+    val modelConfigId: String? = null,
+    val reasoning: String = "",
+    val toolEvents: List<CloudToolEvent> = emptyList(),
+    val attachments: JsonArray = JsonArray(emptyList()),
+    val versions: CloudTurnVersions? = null,
+    val usage: CloudActualUsage? = null
+)
+
+@Serializable
+internal data class CloudActualUsage(
+    val input: Int? = null,
+    val output: Int? = null,
+    val cached: Int? = null,
+    val reasoning: Int? = null
+)
+
+@Serializable
+internal data class CloudTurnVersions(
+    val position: Int,
+    val total: Int,
+    val previous: String? = null,
+    val next: String? = null
+)
+
+@Serializable
+private data class VersionChange(
+    val expectedRevision: Int,
+    val runId: String,
+    val targetId: String? = null,
+    val text: String? = null,
+    val thoughts: String? = null
+)
+
+@Serializable
+private data class ThreadRevision(val revision: Int)
+
+@Serializable
+internal data class CloudToolEvent(
+    val id: String,
+    val name: String,
+    val status: String,
+    val result: String? = null,
+    val sources: List<ToolSource.PublicUrl> = emptyList(),
+    val thoughtOffset: Int? = null,
+    val sticker: DeviceSticker? = null
 )
 
 @Serializable
 internal data class CloudChatDraft(val clientTurnId: String, val expectedRevision: Int, val input: String,
-    val modelConfigId: String? = null, val mcpTools: List<String>? = null)
+    val modelConfigId: String? = null, val mcpTools: List<String>? = null, val context: JsonObject? = null,
+    val replaceRunId: String? = null, val deviceInference: Boolean? = null)
+
+@Serializable
+private data class BranchRequest(val expectedRevision: Int, val runId: String, val inclusive: Boolean)
 
 @Serializable
 internal data class CloudChatSnapshot(val thread: CloudChatThread, val runs: List<CloudChatRun>)
@@ -94,17 +145,36 @@ internal data class CloudChatStart(val run: CloudChatRun, val revision: Int)
 @Serializable
 internal data class CloudChatEvent(val runId: String, val seq: Int, val type: String, val payload: JsonObject)
 
+private val cloudEventTypes = setOf("delta", "reasoning", "tool", "status")
+private val cloudToolStatuses = setOf("running", "waiting", "succeeded", "failed")
+
+private fun CloudChatEvent.requiredString(key: String): String =
+    (payload[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?: throw IOException("Invalid cloud stream event")
+
 // The decision is an optional status field. Later deltas, terminal status
 // and a cancel reply may omit it; they do not undo the earlier decision.
 internal fun CloudChatRun.applyEvent(event: CloudChatEvent): CloudChatRun {
     check(id == event.runId && event.seq == lastSeq + 1)
     return when (event.type) {
-        "delta" -> copy(
-            text = text + (event.payload["text"] as JsonPrimitive).content,
+        "delta" -> copy(text = text + event.requiredString("text"), lastSeq = event.seq)
+        "reasoning" -> copy(
+            reasoning = reasoning + event.requiredString("text"),
+            // Pin recovered tools before appending new reasoning; they must not drift with the tail.
+            toolEvents = if (toolEvents.isNotEmpty() && toolEvents.first().thoughtOffset == null) {
+                toolEvents.map { it.copy(thoughtOffset = it.thoughtOffset ?: reasoning.length) }
+            } else toolEvents,
             lastSeq = event.seq
         )
+        "tool" -> {
+            val tool = cloudJson.decodeFromJsonElement(CloudToolEvent.serializer(), event.payload)
+            if (tool.id.isBlank() || tool.name.isBlank() || tool.status !in cloudToolStatuses) {
+                throw IOException("Invalid cloud tool event")
+            }
+            copy(toolEvents = toolEvents + tool.copy(thoughtOffset = tool.thoughtOffset ?: reasoning.length), lastSeq = event.seq)
+        }
         "status" -> copy(
-            status = (event.payload["status"] as JsonPrimitive).content,
+            status = event.requiredString("status"),
             lastSeq = event.seq,
             memoryState = (event.payload["memoryState"] as? JsonPrimitive)
                 ?.takeIf { it.isString }?.content ?: memoryState,
@@ -119,13 +189,21 @@ internal fun CloudChatRun.applyEvent(event: CloudChatEvent): CloudChatRun {
 }
 
 internal fun CloudChatRun.applyCancellation(reply: CloudChatRun): CloudChatRun =
-    if (id == reply.id && reply.lastSeq >= lastSeq) reply.copy(memoryState = reply.memoryState ?: memoryState, accountMemoryUsed = accountMemoryUsed)
-    else this
+    if (id == reply.id && reply.lastSeq >= lastSeq) {
+        reply.copy(
+            memoryState = reply.memoryState ?: memoryState,
+            accountMemoryUsed = accountMemoryUsed,
+            reasoning = reply.reasoning.ifEmpty { reasoning },
+            toolEvents = reply.toolEvents.ifEmpty { toolEvents },
+            attachments = reply.attachments.ifEmpty { attachments }
+        )
+    } else this
 
 internal class CloudChatHttpException(val status: Int, val code: String? = null) : IOException("Cloud chat HTTP " + status)
 
 private val knownCloudErrors = setOf(
-    "account_changed", "revision_conflict", "archived_thread", "idempotency_conflict", "active_run", "not_found"
+    "account_changed", "revision_conflict", "archived_thread", "idempotency_conflict", "active_run", "not_found",
+    "invalid_password"
 )
 
 private fun cloudHttpFailure(response: Response): CloudChatHttpException {
@@ -144,6 +222,7 @@ private data class ThreadList(val threads: List<CloudChatThread>, val accountSco
 private data class AuthMode(
     val mode: String,
     val memoryAvailable: Boolean? = null, val deleteAvailable: Boolean? = null,
+    val renameAvailable: Boolean = false,
     val continuationAvailable: Boolean? = null, val accountRecallAvailable: Boolean? = null,
     val accountMemoryControls: Boolean? = null,
     val atomicTemporaryThreads: Boolean = false,
@@ -152,10 +231,18 @@ private data class AuthMode(
     val registration: String? = null,
     val devicesAvailable: Boolean = false,
     val accountByok: String? = null,
+    val chatTurnContext: String? = null,
+    val accountSkills: String? = null,
+    val attachmentUploads: JsonObject? = null,
+    val turnVersions: Boolean = false,
+    val deviceInference: String? = null,
+    val contextCheckpoints: Boolean = false,
+    val deviceCompaction: Boolean = false,
     val accountByokProtocols: List<String>? = null,
     val accountByokRoles: List<String>? = null,
     val accountByokIdempotentImport: Boolean = false,
     val accountMcp: String? = null,
+    val deviceToolClaims: String? = null,
     val automaticLegacyImport: Boolean = false,
     val accountNativeMemory: String? = null,
     val accountNativeRoles: List<String>? = null
@@ -165,7 +252,30 @@ internal enum class CloudRegistrationOffer { Open, Invite }
 
 
 @Serializable
-private data class CloudCurrentAccount(val accountScope: String)
+private data class CloudCurrentAccount(
+    val accountScope: String,
+    val email: String? = null,
+    val name: String? = null,
+    val avatarEditable: Boolean = false,
+    val profileEditable: Boolean = false,
+    val passwordChangeAvailable: Boolean = false
+)
+
+@Serializable
+private class AccountAvatarReply(val accountScope: String, val avatarPng: String?)
+
+@Serializable
+private class AccountAvatarUpdate(val avatarPng: String?)
+
+@Serializable
+private class AccountProfileUpdate(val name: String)
+
+@Serializable
+private class AccountPasswordUpdate(
+    val currentPassword: String,
+    val newPassword: String,
+    val revokeOtherSessions: Boolean = false
+)
 
 private const val DEVICE_AUTH_V1 = "better-auth-device-v1"
 
@@ -202,6 +312,9 @@ private data class NewThread(val title: String, val temporary: Boolean = false)
 @Serializable
 private data class MemoryChange(val expectedRevision: Int, val enabled: Boolean)
 
+@Serializable
+private data class TitleChange(val expectedRevision: Int, val title: String)
+
 
 private val cloudJson = Json { ignoreUnknownKeys = true }
 
@@ -217,6 +330,7 @@ internal fun cloudRunInputFits(input: String, maxUtf8Bytes: Int?): Boolean =
 internal fun encodeCloudRunDraft(draft: CloudChatDraft, maxUtf8Bytes: Int?): String? {
     if (!cloudRunInputFits(draft.input, maxUtf8Bytes)) return null
     val encoded = cloudJson.encodeToString(draft)
+    if (draft.context != null) return encoded.takeIf { it.toByteArray(Charsets.UTF_8).size <= 7 * 1024 * 1024 }
     return encoded.takeUnless { maxUtf8Bytes != null && maxUtf8Bytes in 16_000..20_000 && it.toByteArray(Charsets.UTF_8).size > 24_576 }
 }
 private val tokenFormat = Regex("[A-Za-z0-9_-]{32,128}")
@@ -334,6 +448,21 @@ internal class CloudChatClient private constructor(
         private set
     var devicesAvailable: Boolean = false
         private set
+    var deviceCompaction: Boolean = false
+        private set
+    var contextCheckpoints: Boolean = false
+        private set
+    var deviceInference = false
+        private set
+    var turnVersions: Boolean = false
+        private set
+    val attachmentTransfer = CloudAttachmentTransfer()
+    var attachmentLimits: CloudAttachmentLimits? = null
+        private set
+    var supportsAccountSkills: Boolean = false
+        private set
+    var richTurns: Boolean = false
+        private set
     var supportsByok: Boolean = false
         private set
     var byokProtocols: Set<String> = emptySet()
@@ -349,11 +478,67 @@ internal class CloudChatClient private constructor(
         return MainCloudSavedSession(scope, cookie)
     }
 
+    var email: String? = null
+        private set
+    var displayName: String? = null
+        private set
+    var avatarEditable: Boolean = false
+        private set
+    var profileEditable: Boolean = false
+        private set
+    var passwordChangeAvailable: Boolean = false
+        private set
+
+    private fun validDisplayName(value: String?): String? =
+        value?.trim()?.takeIf { it.length in 1..80 && it.none(Char::isISOControl) }
+
     private suspend fun verifyAccount(): String {
-        val scope = json<CloudCurrentAccount>("/v1/me", expectedStatus = 200).accountScope
+        val result = json<CloudCurrentAccount>("/v1/me", expectedStatus = 200)
+        val scope = result.accountScope
+        email = result.email?.takeIf { it.length in 3..320 && '@' in it && it.none(Char::isISOControl) }
+        displayName = validDisplayName(result.name)
+        avatarEditable = result.avatarEditable
+        profileEditable = result.profileEditable
+        passwordChangeAvailable = result.passwordChangeAvailable
         if (!scope.matches(cloudAccountScopePattern))
             throw IOException("Invalid cloud account confirmation")
         return scope
+    }
+
+    suspend fun getAvatar(): ByteArray? {
+        require(avatarEditable)
+        val result = json<AccountAvatarReply>("/v1/me/avatar", expectedStatus = 200, maxBytes = 410_000L)
+        if (result.accountScope != accountScope) throw IOException("Avatar account mismatch")
+        return result.avatarPng?.let { encoded ->
+            require(encoded.length in 1..409_600)
+            Base64.getDecoder().decode(encoded)
+        }
+    }
+
+    suspend fun updateAvatar(png: ByteArray?) {
+        require(avatarEditable && (png == null || png.size in 1..307_200))
+        val payload = AccountAvatarUpdate(png?.let { Base64.getEncoder().encodeToString(it) })
+        val result = json<AuthReply>("/v1/me/avatar", cloudJson.encodeToString(payload), 200)
+        if (!result.ok) throw IOException("Avatar update not confirmed")
+    }
+
+    suspend fun updateDisplayName(name: String): String {
+        require(profileEditable)
+        val trimmed = validDisplayName(name) ?: throw IllegalArgumentException("Invalid display name")
+        val result = json<CloudCurrentAccount>("/v1/me", cloudJson.encodeToString(AccountProfileUpdate(trimmed)), 200)
+        val updated = validDisplayName(result.name) ?: throw IOException("Profile update not confirmed")
+        displayName = updated
+        return updated
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String, revokeOtherSessions: Boolean) {
+        require(passwordChangeAvailable && currentPassword.length in 1..128 && newPassword.length in 12..128)
+        val result = json<AuthReply>(
+            "/v1/me/password",
+            cloudJson.encodeToString(AccountPasswordUpdate(currentPassword, newPassword, revokeOtherSessions)),
+            200
+        )
+        if (!result.ok) throw IOException("Password change not confirmed")
     }
 
     private fun takeCapabilities(mode: AuthMode) {
@@ -364,9 +549,17 @@ internal class CloudChatClient private constructor(
         supportsDeviceSessions = mode.accountAuth == DEVICE_AUTH_V1
         memoryAvailable = mode.memoryAvailable ?: false.takeIf { supportsDeviceSessions }
         deleteAvailable = mode.deleteAvailable
+        renameAvailable = supportsDeviceSessions && mode.renameAvailable
         continuationAvailable = mode.continuationAvailable ?: false.takeIf { supportsDeviceSessions }
         devicesAvailable = supportsDeviceSessions && mode.devicesAvailable
         supportsByok = supportsDeviceSessions && mode.accountByok == "openai-compatible-v1"
+        richTurns = supportsByok && mode.chatTurnContext == "v1"
+        supportsAccountSkills = richTurns && mode.accountSkills == "v1"
+        attachmentLimits = mode.attachmentUploads?.takeIf { richTurns }?.let(::parseCloudAttachmentLimits)
+        turnVersions = richTurns && mode.turnVersions
+        deviceInference = richTurns && mode.deviceInference == "ollama-v1"
+        contextCheckpoints = richTurns && mode.contextCheckpoints
+        deviceCompaction = contextCheckpoints && deviceInference && mode.deviceCompaction
         byokProtocols = if (supportsByok) mode.accountByokProtocols?.filter { it in cloudByokProtocols }?.toSet()
             ?: setOf("openai") else emptySet()
         answerRoleAvailable = supportsByok && mode.accountByokRoles.orEmpty().contains("answer")
@@ -376,10 +569,13 @@ internal class CloudChatClient private constructor(
         } else emptySet()
         supportsModelImport = supportsByok && mode.accountByokIdempotentImport
         supportsHostedMcp = supportsByok && mode.accountMcp == "streamable-http-v1"
+        supportsDeviceClaims = supportsHostedMcp && richTurns && mode.deviceToolClaims == "v1"
         automaticLegacyImport = mode.automaticLegacyImport && nativeMemoryRoles.isNotEmpty()
         if (supportsDeviceSessions) session.selectDeviceCookies()
     }
     var deleteAvailable: Boolean? = null
+        private set
+    var renameAvailable: Boolean = false
         private set
     var memoryAvailable: Boolean? = null
         private set
@@ -419,8 +615,14 @@ internal class CloudChatClient private constructor(
     fun clearSession() {
         runInputMaxUtf8Bytes = null
         closed = true
+        attachmentTransfer.cancel()
         session.clear()
         accountScope = null
+        email = null
+        displayName = null
+        avatarEditable = false
+        profileEditable = false
+        passwordChangeAvailable = false
         network.dispatcher.cancelAll()
         network.connectionPool.evictAll()
     }
@@ -496,26 +698,49 @@ internal class CloudChatClient private constructor(
         }
     }
 
+    suspend fun pairDeviceModel(name: String): CloudModelRef {
+        check(deviceInference)
+        val payload = JsonObject(mapOf("upstreamModel" to JsonPrimitive(name)))
+        val model = json<CloudModelReply>("/v1/device-models", payload.toString(), 200).model
+        if (!model.valid() || !model.onDevice || model.upstreamModel != name) throw IOException("Invalid device model")
+        return model
+    }
+
+    suspend fun deviceFrame(run: String, payload: JsonObject): JsonObject =
+        json("/v1/runs/${pathId(run)}/inference", payload.toString(), 200, 48L * 1024 * 1024)
+
     suspend fun listModels(): List<CloudModelRef> {
         require(supportsByok)
-        return json<CloudModels>("/v1/models", expectedStatus = 200).models.also { models ->
+        val reply = json<CloudModels>("/v1/models", expectedStatus = 200)
+        return reply.models.also { models ->
             if (models.size > 64 || models.distinctBy { it.id }.size != models.size ||
                 !models.all { it.valid() && it.protocol in byokProtocols }) throw IOException("Invalid cloud model list")
+            supportsByokHeaders = reply.customHeadersSupported
+            supportsFullOpenAiUrl = reply.fullOpenAiUrlSupported
         }
     }
 
+    var supportsFullOpenAiUrl = false
+        private set
+    var supportsByokHeaders = false
+        private set
     var supportsModelImport = false
+        private set
+    var supportsDeviceClaims = false
         private set
     var supportsHostedMcp = false
         private set
 
-    suspend fun addModel(plan: CloudModelUploadPlan, key: String, importId: String? = null): CloudModelRef {
+    suspend fun addModel(plan: CloudModelUploadPlan, key: String, importId: String? = null, customHeaders: String = ""): CloudModelRef {
         require(importId == null || (supportsModelImport && importId.matches(idFormat)))
         require(supportsByok && plan.valid() && validCloudProviderKey(key) && plan.protocol in byokProtocols)
-        val body = cloudJson.encodeToString(CloudModelUpload(plan.label, plan.baseUrl, plan.upstreamModel, key, plan.protocol, importId))
+        require(!plan.isFullApiUrl || supportsFullOpenAiUrl)
+        val headers = requireNotNull(cloudModelHeaders(customHeaders, key)).takeIf { it.isNotEmpty() }
+        require((headers == null || supportsByokHeaders) && headers?.let(::CloudHeaderConsent) == plan.headerConsent)
+        val body = cloudJson.encodeToString(CloudModelUpload(plan.label, plan.baseUrl, plan.upstreamModel, key, plan.protocol, importId, headers, plan.isFullApiUrl))
         val ref = json<CloudModelReply>("/v1/models", body).model
         if (!ref.valid() || ref.label != plan.label || ref.upstreamModel != plan.upstreamModel ||
-            ref.baseUrl != plan.baseUrl || ref.protocol != plan.protocol) throw IOException("Cloud model registration not confirmed")
+            ref.baseUrl != plan.baseUrl || ref.protocol != plan.protocol || ref.isFullApiUrl != plan.isFullApiUrl) throw IOException("Cloud model registration not confirmed")
         return ref
     }
 
@@ -564,9 +789,24 @@ internal class CloudChatClient private constructor(
     suspend fun pendingApproval(run: String): HostedApproval? =
         json<PendingApproval>(mcpPath() + "/${pathId(run)}/approval", expectedStatus = 200).approval
 
-    suspend fun decide(prompt: ApprovalPrompt, allow: Boolean) {
+    suspend fun claimDevice(prompt: ApprovalPrompt): String {
+        check(supportsDeviceClaims && prompt.approval.validDeviceRequest())
+        val claim = DeviceClaim(prompt.approval.id, true, true.takeIf { prompt.approval.name in legacyDeviceNames })
+        val reply = json<DeviceClaimReply>(mcpPath() + "/${pathId(prompt.run)}/approval", cloudJson.encodeToString(claim), 200)
+        check(reply.ok && reply.claimId.matches(deviceIdPattern))
+        return reply.claimId
+    }
+
+    suspend fun decide(
+        prompt: ApprovalPrompt,
+        allow: Boolean,
+        output: DeviceToolResult? = null,
+        claimId: String? = null,
+        error: String? = null
+    ) {
+        if (allow && supportsDeviceClaims && prompt.approval.kind == "device") requireNotNull(claimId)
         check(json<HostedSuccess>(mcpPath() + "/${pathId(prompt.run)}/approval",
-            cloudJson.encodeToString(HostedDecision(prompt.approval.id, allow)), 200).ok)
+            cloudJson.encodeToString(prompt.approval.decision(allow, output, claimId, error)), 200).ok)
     }
 
     private var automaticLegacyImport = false
@@ -597,8 +837,120 @@ internal class CloudChatClient private constructor(
         return if (temporary && !atomic) changeMemory(created, false) else created
     }
 
+    suspend fun renameThread(thread: CloudChatThread, title: String): CloudChatThread {
+        val normalized = title.trim()
+        require(
+            renameAvailable && validThread(thread) && !thread.archived &&
+                normalized.isNotEmpty() && normalized.length <= 120 && '\u0000' !in normalized &&
+                Charsets.UTF_8.newEncoder().canEncode(normalized)
+        )
+        val payload = cloudJson.encodeToString(TitleChange(thread.revision, normalized))
+        val updated = json<ThreadReply>("/v1/threads/${pathId(thread.id)}/title", payload, expectedStatus = 200).thread
+        return checkedTitleChange(thread, normalized, updated)
+    }
+
+    suspend fun attachments(id: String): JsonArray {
+        check(richTurns)
+        return json("/v1/runs/${pathId(id)}/attachments", expectedStatus = 200, maxBytes = 7 * 1024 * 1024L +
+            (attachmentLimits?.maxFiles ?: 0) * 34_000L)
+    }
+
+    suspend fun beginAttachment(metadata: JsonObject): String {
+        check(attachmentLimits != null)
+        val response = json<JsonObject>("/v1/attachments", metadata.toString(), expectedStatus = 201, maxBytes = 1024)
+        return (response["id"] as? JsonPrimitive)?.content?.takeIf { idFormat.matches(it) }
+            ?: throw IOException("Invalid attachment receipt")
+    }
+
+    suspend fun appendAttachment(id: String, offset: Int, bytes: ByteArray) {
+        require(offset >= 0 && bytes.size in 1..checkNotNull(attachmentLimits).chunkBytes)
+        val upload = request("/v1/attachments/${pathId(id)}/chunks/$offset")
+            .header("Origin", origin)
+            .post(bytes.toRequestBody("application/octet-stream".toMediaType()))
+            .build()
+        execute(upload) { response, _ ->
+            val source = response.body.source()
+            if (response.code != 200 || source.request(1025)) throw IOException("Invalid chunk receipt")
+            val reply = cloudJson.decodeFromString<JsonObject>(source.readUtf8())
+            if ((reply["received"] as? JsonPrimitive)?.content?.toIntOrNull() != offset + bytes.size) {
+                throw IOException("Invalid chunk offset")
+            }
+        }
+    }
+
+    suspend fun discardAttachment(id: String) {
+        json<JsonObject>("/v1/attachments/${pathId(id)}/discard", "{}", expectedStatus = 200, maxBytes = 1024)
+    }
+
+    suspend fun readAttachment(id: String, text: Boolean, size: Int, output: java.io.OutputStream) {
+        val kind = if (text) "text" else "content"
+        require(size in 1..(if (text) 32 else 256) * 1024 * 1024)
+        val download = request("/v1/attachments/${pathId(id)}/$kind").build()
+        execute(download) { response, active ->
+            if (response.code != 200 || response.body.contentLength() != size.toLong()) throw IOException("Invalid file length")
+            val source = response.body.source()
+            val buffer = ByteArray(64 * 1024)
+            var remaining = size
+            while (remaining > 0) {
+                if (!active() || closed) throw IOException("Download cancelled")
+                val count = source.read(buffer, 0, minOf(remaining, buffer.size))
+                if (count < 1) throw IOException("Incomplete file")
+                output.write(buffer, 0, count)
+                remaining -= count
+            }
+        }
+    }
+
+    suspend fun compactContext(thread: CloudChatThread, modelId: String, operation: String? = null): Int {
+        check(contextCheckpoints && !thread.archived && modelId.matches(idFormat))
+        val request = CloudCompactRequest(thread.revision, modelId, operation)
+        val receipt = json<CloudCompactReceipt>(
+            "/v1/threads/${pathId(thread.id)}/compact", cloudJson.encodeToString(request), 200
+        )
+        return receipt.checkedCount(thread, modelId)
+    }
+
+    suspend fun accountSkillLibrary(upload: JsonObject? = null): JsonObject = skillRequest("", upload)
+
+    suspend fun accountSkillPackage(id: String): JsonObject = skillRequest("/${pathId(id)}", null)
+
+    suspend fun revokeAccountSkill(id: String, request: JsonObject): JsonObject =
+        skillRequest("/${pathId(id)}/revoke", request)
+
+    suspend fun accountSkillVersions(threadId: String): JsonObject = skillRequest("/threads/${pathId(threadId)}/state", null)
+
+    suspend fun accountSkillSession(threadId: String, request: JsonObject? = null): JsonObject =
+        skillRequest("/threads/${pathId(threadId)}", request)
+
+    private suspend fun skillRequest(suffix: String, payload: JsonObject?): JsonObject {
+        val expected = checkNotNull(accountScope)
+        check(supportsAccountSkills && !closed)
+        val response = json<JsonObject>("/v1/skills$suffix", payload?.toString(), expectedStatus = 200)
+        check(!closed && accountScope == expected)
+        return response
+    }
+
+    suspend fun threadRevision(id: String): Int = json<ThreadRevision>("/v1/threads/${pathId(id)}/versions").revision
+
+    suspend fun changeVersion(thread: CloudChatThread, runId: String, targetId: String?, text: String?, thoughts: String?) {
+        check(turnVersions && !thread.archived && (targetId == null) != (text == null))
+        val change = VersionChange(thread.revision, pathId(runId), targetId?.let(::pathId), text, thoughts)
+        val receipt = json<ThreadRevision>("/v1/threads/${pathId(thread.id)}/versions", cloudJson.encodeToString(change), 200)
+        if (receipt.revision != thread.revision + 1) throw IOException("Invalid version receipt")
+    }
+
+    suspend fun branch(thread: CloudChatThread, run: CloudChatRun, inclusive: Boolean): CloudChatThread {
+        check(richTurns && !thread.archived)
+        val request = BranchRequest(thread.revision, pathId(run.id), inclusive)
+        val copy = json<ThreadReply>("/v1/threads/${pathId(thread.id)}/branches", cloudJson.encodeToString(request), 201).thread
+        if (!validThread(copy) || copy.archived || copy.id == thread.id || copy.temporary != thread.temporary) {
+            throw IOException("Invalid branch")
+        }
+        return copy
+    }
+
     suspend fun getThread(id: String): CloudChatSnapshot {
-        val result = json<CloudChatSnapshot>("/v1/threads/" + pathId(id))
+        val result = json<CloudChatSnapshot>("/v1/threads/" + pathId(id), maxBytes = if (richTurns) 16 * 1024 * 1024L else SNAPSHOT_LIMIT)
         if (result.thread.id != id || !validThread(result.thread) ||
             result.runs.any { !it.id.matches(idFormat) || !it.clientTurnId.matches(serverClientTurnFormat) || it.lastSeq < 0 } ||
             result.runs.distinctBy { it.id }.size != result.runs.size
@@ -680,7 +1032,10 @@ internal class CloudChatClient private constructor(
         require(draft.clientTurnId.matches(idFormat) && draft.expectedRevision >= 0)
         require(if (supportsByok) draft.modelConfigId?.matches(idFormat) ?: answerRoleAvailable
             else draft.modelConfigId == null)
-        val payload = requireNotNull(encodeCloudRunDraft(draft, runInputMaxUtf8Bytes))
+        require(draft.context == null || richTurns)
+        val payload = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            requireNotNull(encodeCloudRunDraft(draft, runInputMaxUtf8Bytes))
+        }
         val reply = json<CloudChatStart>("/v1/threads/" + pathId(threadId) + "/runs",
             payload, expectedStatus = 202)
         if (supportsByok && (reply.run.modelConfigId?.matches(idFormat) != true ||
@@ -719,9 +1074,14 @@ internal class CloudChatClient private constructor(
     }
 
     private suspend inline fun <reified T> json(
-        path: String, payload: String? = null, expectedStatus: Int? = null
+        path: String, payload: String? = null, expectedStatus: Int? = null, maxBytes: Long = SNAPSHOT_LIMIT
     ): T {
         val builder = request(path).header("Accept", "application/json")
+        if (path == "/api/auth/sign-in/email" && supportsDeviceSessions) {
+            android.os.Build.MODEL?.takeIf { it.matches(Regex("[A-Za-z0-9 ._+-]{1,60}")) }?.let {
+                builder.header("User-Agent", "CWC-Android/1 ($it)")
+            }
+        }
         if (payload != null) {
             builder.header("Origin", origin)
             builder.post(payload.toRequestBody("application/json".toMediaType()))
@@ -729,7 +1089,7 @@ internal class CloudChatClient private constructor(
         return execute(builder.build()) { response, _ ->
             if (expectedStatus != null && response.code != expectedStatus) throw IOException("Unexpected cloud response status")
             val source = response.body.source()
-            if (source.request(SNAPSHOT_LIMIT + 1)) throw IOException("Cloud response too large")
+            if (source.request(maxBytes + 1)) throw IOException("Cloud response too large")
             cloudJson.decodeFromString<T>(source.readUtf8())
         }
     }
@@ -904,6 +1264,20 @@ internal class CloudChatClient private constructor(
     }
 }
 
+internal fun checkedTitleChange(
+    before: CloudChatThread,
+    expectedTitle: String,
+    after: CloudChatThread
+): CloudChatThread {
+    val normalized = expectedTitle.trim()
+    if (!validThread(before) || before.archived || normalized.isEmpty() || normalized.length > 120 ||
+        !validThread(after) || after.id != before.id || after.title != normalized ||
+        after.revision != before.revision + 1 || after.archived != before.archived ||
+        after.temporary != before.temporary
+    ) throw IOException("Invalid cloud title update")
+    return after
+}
+
 internal fun readCloudChatEvents(
     source: BufferedSource,
     runId: String,
@@ -922,7 +1296,7 @@ internal fun readCloudChatEvents(
                 if (wireId != msg.seq ||
                     msg.runId != runId ||
                     msg.seq != cursor + 1 ||
-                    msg.type !in setOf("delta", "status")
+                    msg.type !in cloudEventTypes
                 ) {
                     throw IOException("Invalid cloud stream event")
                 }

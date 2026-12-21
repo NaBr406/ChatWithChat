@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -34,6 +35,7 @@ import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.model.ApiProtocol
 import cn.nabr.chatwithchat.presentation.common.SettingsHelpTooltipIcon
 import cn.nabr.chatwithchat.presentation.common.descriptionRes
+import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 
 @Composable
 fun SetupPlatformTypeScreen(
@@ -43,8 +45,11 @@ fun SetupPlatformTypeScreen(
     onBackAction: () -> Unit
 ) {
     Scaffold(
-        modifier = modifier.fillMaxSize(),
-        topBar = { SetupAppBar(onBackAction) }
+        modifier = modifier
+            .fillMaxSize()
+            .settingsCanvasBackground(),
+        topBar = { SetupAppBar(onBackAction) },
+        containerColor = Color.Transparent
     ) { innerPadding ->
         Column(
             modifier = Modifier

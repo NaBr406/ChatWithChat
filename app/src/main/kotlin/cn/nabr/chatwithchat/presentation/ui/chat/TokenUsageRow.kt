@@ -37,13 +37,15 @@ import cn.nabr.chatwithchat.data.token.TokenCacheStatus
 import cn.nabr.chatwithchat.data.token.TokenUsageRecord
 import cn.nabr.chatwithchat.data.token.TokenCacheSummary
 import cn.nabr.chatwithchat.data.token.aggregateCacheUsage
+import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TokenUsageRow(
     usage: TokenUsageRecord?,
     sessionUsages: List<TokenUsageRecord> = emptyList(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    reasoningTokens: Int? = null
 ) {
     if (usage == null) return
 
@@ -84,7 +86,7 @@ fun TokenUsageRow(
                         ""
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = settingsMaterialColors().secondaryLabel,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -93,7 +95,7 @@ fun TokenUsageRow(
                 Text(
                     text = "估算",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                    color = settingsMaterialColors().secondaryLabel.copy(alpha = 0.78f)
                 )
             }
             Icon(
@@ -102,7 +104,7 @@ fun TokenUsageRow(
                 modifier = Modifier
                     .size(16.dp)
                     .rotate(rotation),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                tint = settingsMaterialColors().secondaryLabel
             )
         }
 
@@ -120,17 +122,18 @@ fun TokenUsageRow(
                 Text(
                     text = "本次回答",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = settingsMaterialColors().secondaryLabel
                 )
                 TokenDetailLine("输入 token", rowUsage.inputTokens, rowUsage.isEstimated)
                 TokenDetailLine("输出 token", rowUsage.outputTokens, rowUsage.isEstimated)
+                reasoningTokens?.let { TokenDetailLine(stringResource(R.string.cloud_reasoning_tokens), it, false) }
                 TokenDetailLine("合计 token", rowUsage.totalTokens, rowUsage.isEstimated)
                 CacheSummary(rowUsage)
                 if (toolDetails.isNotEmpty()) {
                     Text(
                         text = "工具请求",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = settingsMaterialColors().secondaryLabel,
                         modifier = Modifier.padding(top = 2.dp)
                     )
                     toolDetails.forEach { detail ->
@@ -145,7 +148,7 @@ fun TokenUsageRow(
                     Text(
                         text = "本轮总计",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = settingsMaterialColors().secondaryLabel,
                         modifier = Modifier.padding(top = 2.dp)
                     )
                     TokenDetailLine("输入 token", rowUsage.roundInputTokens(), rowUsage.isEstimated)
@@ -164,7 +167,7 @@ fun TokenUsageRow(
                             ""
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = settingsMaterialColors().secondaryLabel
                     )
                 }
             }
@@ -212,7 +215,7 @@ private fun CacheSummary(
             }
         ),
         style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
+        color = settingsMaterialColors().secondaryLabel
     )
 }
 
@@ -231,12 +234,12 @@ private fun UsageMetric(
             imageVector = icon,
             contentDescription = contentDescription,
             modifier = Modifier.size(14.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
+            tint = settingsMaterialColors().secondaryLabel
         )
         Text(
             text = "$prefix$value",
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = settingsMaterialColors().secondaryLabel,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -257,7 +260,7 @@ private fun TokenDetailLine(
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = settingsMaterialColors().secondaryLabel,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
@@ -268,7 +271,7 @@ private fun TokenDetailLine(
                 if (isEstimated) append(" 估算")
             },
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = settingsMaterialColors().secondaryLabel,
             maxLines = 1
         )
     }

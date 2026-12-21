@@ -12,6 +12,7 @@ import cn.nabr.chatwithchat.presentation.ui.chat.StickerAssetResolver
 import java.io.InputStream
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -59,9 +60,18 @@ class StickerLibraryViewModel @Inject constructor(
     private val _events = MutableSharedFlow<Event>()
     val events = _events.asSharedFlow()
 
+    private var catalogJob: Job? = null
+
     init {
         observeCatalog()
         fetchAutomaticStickerRepliesEnabled()
+    }
+
+    fun retryLoadCatalog() {
+        _uiState.update { state ->
+            state.copy(isCatalogLoading = true, isCatalogUnavailable = false)
+        }
+        observeCatalog()
     }
 
     fun importStaticImages(uris: List<Uri>) {
@@ -107,7 +117,8 @@ class StickerLibraryViewModel @Inject constructor(
         stickerId: String,
         title: String,
         altText: String,
-        tags: List<String>
+        tags: List<String>,
+        onFinished: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
             val updated = stickerRepository.updateCustomItem(
@@ -118,6 +129,7 @@ class StickerLibraryViewModel @Inject constructor(
                     tags = tags
                 )
             )
+            onFinished(updated)
             _events.emit(if (updated) Event.MetadataUpdated else Event.MutationFailed)
         }
     }
@@ -147,7 +159,8 @@ class StickerLibraryViewModel @Inject constructor(
     override suspend fun openStickerAsset(assetKey: String): InputStream? = stickerRepository.openAsset(assetKey)
 
     private fun observeCatalog() {
-        viewModelScope.launch {
+        catalogJob?.cancel()
+        catalogJob = viewModelScope.launch {
             stickerRepository.observeCatalog()
                 .catch {
                     _uiState.update { state ->

@@ -13,11 +13,11 @@ data class ProviderContextPolicy(
     val maxContextTokens: Int,
     val summaryTokenBudget: Int,
     val maxSummaryTurns: Int = 8,
-    // Conservative assumption for "this provider, unknown model" when no window was discovered.
-    // Last resort in ContextWindowResolver's three-step order.
-    val fallbackModelContextWindow: Int
+    // Product default only. A discovered window or a user-selected fallback can be smaller.
+    val fallbackModelContextWindow: Int = DEFAULT_CONTEXT_WINDOW
 ) {
     companion object {
+        const val DEFAULT_CONTEXT_WINDOW = 128_000
         private const val INLINE_ATTACHMENT_LIMIT_BYTES = 12L * 1024 * 1024
 
         fun forClientType(clientType: ClientType): ProviderContextPolicy = when (clientType) {
@@ -27,8 +27,7 @@ data class ProviderContextPolicy(
                     historicalImageTurnWindow = 10,
                     preferProviderFileRefs = true,
                     maxContextTokens = 24_000,
-                    summaryTokenBudget = 1_200,
-                    fallbackModelContextWindow = 128_000
+                    summaryTokenBudget = 1_200
                 )
             }
 
@@ -38,8 +37,7 @@ data class ProviderContextPolicy(
                     historicalImageTurnWindow = 0,
                     maxInlineAttachmentBytes = INLINE_ATTACHMENT_LIMIT_BYTES,
                     maxContextTokens = 16_000,
-                    summaryTokenBudget = 1_000,
-                    fallbackModelContextWindow = 128_000
+                    summaryTokenBudget = 1_000
                 )
             }
 
@@ -60,8 +58,7 @@ data class ProviderContextPolicy(
                     historicalImageTurnWindow = 10,
                     preferProviderFileRefs = true,
                     maxContextTokens = 24_000,
-                    summaryTokenBudget = 1_200,
-                    fallbackModelContextWindow = 32_768
+                    summaryTokenBudget = 1_200
                 )
             }
 
@@ -71,23 +68,19 @@ data class ProviderContextPolicy(
                     historicalImageTurnWindow = 0,
                     maxInlineAttachmentBytes = INLINE_ATTACHMENT_LIMIT_BYTES,
                     maxContextTokens = 8_000,
-                    summaryTokenBudget = 800,
-                    fallbackModelContextWindow = 8_192
+                    summaryTokenBudget = 800
                 )
             }
 
-            // Ollama's effective window is decided by the server's OLLAMA_CONTEXT_LENGTH /
-            // Modelfile num_ctx, which the OpenAI-compatible endpoint cannot query or set. The
-            // default is 4096 and overflow is silently truncated, so 6_000 is deliberately close
-            // to that floor rather than to any architectural limit the model advertises.
+            // Ollama's compatibility endpoint does not expose num_ctx. The user's fallback
+            // remains available for devices configured with a smaller local context.
             ClientType.OLLAMA, ClientType.OPENROUTER, ClientType.CUSTOM -> {
                 ProviderContextPolicy(
                     recentTurnWindow = 6,
                     historicalImageTurnWindow = 0,
                     maxInlineAttachmentBytes = INLINE_ATTACHMENT_LIMIT_BYTES,
                     maxContextTokens = 6_000,
-                    summaryTokenBudget = 700,
-                    fallbackModelContextWindow = 6_000
+                    summaryTokenBudget = 700
                 )
             }
         }

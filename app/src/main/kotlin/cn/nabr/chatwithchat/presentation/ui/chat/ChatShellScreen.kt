@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalDrawerSheet
@@ -23,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -31,8 +33,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.database.entity.ChatRoomV2
 import cn.nabr.chatwithchat.data.textskill.PendingTextSkillSelection
+import cn.nabr.chatwithchat.presentation.common.LegacyMigrationProgress
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.ui.home.ChatHistoryDrawer
+import cn.nabr.chatwithchat.presentation.ui.home.CloudHistoryEntry
 import cn.nabr.chatwithchat.presentation.ui.home.DeleteWarningDialog
 import cn.nabr.chatwithchat.presentation.ui.home.HomeModelsState
 import cn.nabr.chatwithchat.presentation.ui.home.HomeViewModel
@@ -55,6 +59,8 @@ fun ChatShellScreen(
     homeViewModel: HomeViewModel = hiltViewModel(),
     settingOnClick: () -> Unit,
     onAboutClick: () -> Unit,
+    onCloudChat: () -> Unit,
+    onNewConversation: () -> Unit,
     onExistingChatClick: (ChatRoomV2) -> Unit,
     navigateToNewChat: (
         enabledPlatforms: List<String>,
@@ -78,6 +84,8 @@ fun ChatShellScreen(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val session = MainCloudConversationHost.forApplication(context)
+    val cloud by session.state.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val chatListState by homeViewModel.chatListState.collectAsStateWithLifecycle()
@@ -156,6 +164,7 @@ fun ChatShellScreen(
             .collect {
                 if (!chatListState.isSelectionMode && !chatListState.isSearchMode) {
                     homeViewModel.fetchChats()
+                    session.refreshDrawer()
                 }
             }
     }
@@ -221,12 +230,35 @@ fun ChatShellScreen(
                     },
                     onClearSearch = homeViewModel::disableSearchMode,
                     onNewChatClick = {
-                        startNewChat(
-                            initialQuestion = null,
-                            initialAttachmentPaths = emptyList(),
-                            initialTextSkills = emptyList(),
-                            preferPrimaryPlatform = false
-                        )
+                        closeDrawer()
+                        onNewConversation()
+                    },
+                    headerStatus = {
+                        val progress = cloud.legacyProgress
+                        if (cloud.legacyRetrying && progress != null) {
+                            LegacyMigrationProgress(
+                                progress = progress,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                title = stringResource(
+                                    if (cloud.legacyPending) R.string.legacy_progress_retry else R.string.legacy_progress_active
+                                )
+                            )
+                        }
+                    },
+                    cloudHistory = cloud.threads.map { thread ->
+                        CloudHistoryEntry(thread.id, thread.title, thread.archived, cloud.generating && cloud.conversationId == thread.id)
+                    },
+                    onCloudClick = open@{ id ->
+                        val current = session.state.value
+                        if (!current.connected || current.accountEpoch != cloud.accountEpoch || current.threads.none { it.id == id }) return@open
+                        if (current.conversationId != id && (current.busy || current.unresolved || current.deleteUnconfirmed)) {
+                            Toast.makeText(context, "请等待当前操作结束或核对发送结果", Toast.LENGTH_SHORT).show()
+                            return@open
+                        }
+                        closeDrawer()
+                        session.selectCloud()
+                        if (current.conversationId != id || !current.snapshotFresh) session.openThread(id)
+                        onCloudChat()
                     },
                     onChatClick = { chatRoom ->
                         closeDrawer()

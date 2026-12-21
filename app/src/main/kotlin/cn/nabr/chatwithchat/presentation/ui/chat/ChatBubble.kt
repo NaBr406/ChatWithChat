@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -50,8 +53,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.yogesharc.thinkingorbs.Orb
-import com.yogesharc.thinkingorbs.OrbState
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.database.entity.MessageSourceMetadata
 import cn.nabr.chatwithchat.data.database.entity.MessageStickerRef
@@ -65,6 +66,8 @@ import cn.nabr.chatwithchat.presentation.theme.ChatWithChatTheme
 import cn.nabr.chatwithchat.presentation.ui.chat.openui.OpenUiChatContent
 import cn.nabr.chatwithchat.presentation.ui.chat.richcontent.RichChatContent
 import cn.nabr.chatwithchat.util.AttachmentNaming
+import com.yogesharc.thinkingorbs.Orb
+import com.yogesharc.thinkingorbs.OrbState
 import java.io.File
 
 private val OutgoingMessageBlue = Color(0xFF0062CC)
@@ -105,6 +108,7 @@ fun UserChatBubble(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OpponentChatBubble(
     modifier: Modifier = Modifier,
@@ -113,7 +117,10 @@ fun OpponentChatBubble(
     /** The provider started responding or is returning reasoning, and the answer is still pending. */
     isThinking: Boolean = false,
     showPendingIndicator: Boolean = true,
+    smoothStreaming: Boolean = STREAMING_TEXT_SMOOTHING_ENABLED,
     isError: Boolean = false,
+    endStateLabel: String? = null,
+    endStateWarning: Boolean = false,
     text: String,
     thoughts: String = "",
     attachments: List<String> = emptyList(),
@@ -132,19 +139,21 @@ fun OpponentChatBubble(
     onInteractionEvent: (RichInteractionIdentity, RichInteractionEvent) -> Unit = { _, _ -> },
     openUiBinding: OpenUiHostBinding? = null,
     onOpenUiAction: (OpenUiHostAction) -> Unit = {},
-    onCopyClick: () -> Unit = {},
-    onSelectClick: () -> Unit = {},
+    onCopyClick: (() -> Unit)? = null,
+    onSelectClick: (() -> Unit)? = null,
+    additionalActions: (@Composable () -> Unit)? = null,
     onRetryClick: () -> Unit = {},
     onEditClick: () -> Unit = {},
     onShowPreviousRevision: () -> Unit = {},
     onShowNextRevision: () -> Unit = {},
     toolProgress: List<ToolProgressState> = emptyList(),
+    showToolCards: Boolean = false,
     isToolPermissionRetryReady: Boolean = true,
     onRetryAfterToolPermission: (() -> Unit)? = null
 ) {
     val openUiContent = remember(text, isLoading) { OpenUiEnvelope.parse(text, isLoading) }
     val hasOpenUi = openUiContent.source != null
-    val serializedStreamingText = if (STREAMING_TEXT_SMOOTHING_ENABLED && !hasOpenUi) {
+    val serializedStreamingText = if (smoothStreaming && !hasOpenUi) {
         rememberSerializedStreamingText(
             targetText = text,
             targetThoughts = thoughts,
@@ -209,6 +218,7 @@ fun OpponentChatBubble(
                     isAnswerVisible = text.isNotBlank(),
                     initiallyExpanded = isLoading || hasObservedStreaming,
                     toolProgress = toolProgress,
+                    showToolCards = showToolCards,
                     onRetryAfterToolPermission = onRetryAfterToolPermission.takeIf { isToolPermissionRetryReady }
                 )
             }
@@ -291,57 +301,60 @@ fun OpponentChatBubble(
                     modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
                 )
 
-                if (canShowActions && !isTextAnimating && !serializedStreamingText.isThoughtTextAnimating) {
+                endStateLabel?.let { label ->
+                    val materialColors = settingsMaterialColors()
+                    val statusColor = materialColors.secondaryLabel
                     Row(
-                        modifier = Modifier
-                            .padding(top = 4.dp)
-                            .alpha(0.72f),
+                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (endStateWarning) {
+                            Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(14.dp), tint = statusColor)
+                        }
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = statusColor)
+                    }
+                }
+
+                if (canShowActions && !isTextAnimating && !serializedStreamingText.isThoughtTextAnimating) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp).alpha(0.72f),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!isError) {
-                            CopyTextIcon(onCopyClick)
-                            SelectTextIcon(onSelectClick)
-                            if (canEdit) {
-                                EditTextIcon(onEditClick)
-                            }
+                            if (onCopyClick != null) CopyTextIcon(onCopyClick)
+                            if (onSelectClick != null) SelectTextIcon(onSelectClick)
+                            if (canEdit) EditTextIcon(onEditClick)
                         }
-                        if (canRetry) {
-                            RetryIcon(onRetryClick)
-                        }
-                    }
-
-                    revisionIndexLabel?.let { label ->
-                        Row(
-                            modifier = Modifier.padding(top = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                modifier = Modifier.size(36.dp),
-                                enabled = canShowPreviousRevision,
-                                onClick = onShowPreviousRevision
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                    contentDescription = stringResource(R.string.previous_revision),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            IconButton(
-                                modifier = Modifier.size(36.dp),
-                                enabled = canShowNextRevision,
-                                onClick = onShowNextRevision
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = stringResource(R.string.next_revision),
-                                    modifier = Modifier.size(18.dp)
-                                )
+                        if (canRetry) RetryIcon(onRetryClick)
+                        additionalActions?.invoke()
+                        revisionIndexLabel?.let { label ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    modifier = Modifier.size(36.dp),
+                                    enabled = canShowPreviousRevision,
+                                    onClick = onShowPreviousRevision
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                        contentDescription = stringResource(R.string.previous_revision),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                IconButton(
+                                    modifier = Modifier.size(36.dp),
+                                    enabled = canShowNextRevision,
+                                    onClick = onShowNextRevision
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = stringResource(R.string.next_revision),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -379,14 +392,15 @@ fun PlatformButton(
     selected: Boolean,
     onPlatformClick: () -> Unit
 ) {
+    val materialColors = settingsMaterialColors()
     Surface(
         modifier = Modifier
             .widthIn(max = 152.dp)
             .heightIn(min = 32.dp)
             .clickable(onClick = onPlatformClick),
         shape = RoundedCornerShape(18.dp),
-        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceContainerLow,
-        contentColor = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurfaceVariant
+        color = if (selected) materialColors.primaryLabel else materialColors.grouped,
+        contentColor = if (selected) materialColors.canvas else materialColors.secondaryLabel
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),

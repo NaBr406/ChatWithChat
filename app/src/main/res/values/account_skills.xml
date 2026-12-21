@@ -1,0 +1,25 @@
+<resources>
+    <string name="skill_account_library">账号技能</string>
+    <string name="skill_on_device">本机技能</string>
+    <string name="skill_account_empty">点本机技能旁的云朵，可选择同步到账号。</string>
+    <string name="skill_sync_title">同步技能包？</string>
+    <string name="skill_sync_named">将「%1$s」同步到账号</string>
+    <string name="skill_sync_notice">%1$s\n\n名称、正文、依赖类型和直接引用的文本会以明文保存在账号服务中，其他登录设备可读取。请检查下方内容是否含有隐私信息。不会上传压缩包或脚本，也不会授予工具权限。\n\n在聊天中选用后，模型将收到相应内容。会话选择跨设备生效，单次选择仅用于本次发送。</string>
+    <string name="skill_upload_unavailable">无法同步。请检查技能内容、引用文件、大小及是否包含密钥。</string>
+    <string name="skill_sync_failed">技能未同步，请刷新后重试。</string>
+    <string name="skill_sync_changed">无法确认会话技能。请刷新会话后重试。</string>
+    <string name="skill_import_first">暂无技能</string>
+    <string name="skill_remove_named">移除账号技能「%1$s」</string>
+    <string name="skill_revoke_title">移除「%1$s」？</string>
+    <string name="skill_revoke_notice">账号中的技能包和引用文件将被删除，所有会话都会停用它。本机原件保留，已发出的内容不会撤回。</string>
+    <string name="skill_update_title">为「%1$s」保存新版本？</string>
+    <string name="skill_update_notice">保留旧版本。已选用的会话不会自动切换，可在技能选择器中改用新版本。</string>
+    <string name="skill_already_saved">此版本已保存在账号中。</string>
+    <string name="skill_original_device">需原设备或原版本</string>
+    <string name="skill_unavailable_device">此会话使用了其他设备或旧版本的技能，请停用该技能或在原设备上继续。</string>
+    <string name="skill_dep_scripts">脚本</string>
+    <string name="skill_dep_tools">本机工具</string>
+    <string name="skill_dep_mcp">MCP</string>
+    <string name="skill_needs_device">依赖：%1$s。仅备份文本，请在原设备使用。不会自动执行脚本或工具。</string>
+    <string name="skill_backup_only">%1$s · 仅备份</string>
+</resources>

@@ -300,9 +300,9 @@ private fun AddPlatformSaveStatus(saveState: SettingViewModelV2.AddPlatformSaveS
 
         is SettingViewModelV2.AddPlatformSaveState.Error -> Text(
             text = if (saveState.platformSaved) {
-                stringResource(R.string.platform_save_refresh_failed, saveState.message)
+                stringResource(R.string.provider_refresh_failed)
             } else {
-                stringResource(R.string.platform_save_failed, saveState.message)
+                stringResource(R.string.provider_failed)
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.error

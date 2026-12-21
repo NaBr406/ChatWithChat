@@ -1,8 +1,6 @@
 package cn.nabr.chatwithchat.presentation.ui.chat
 
-import android.app.ActivityManager
 import android.content.Context
-import android.os.PowerManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -36,10 +34,11 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.positionOnScreen
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import cn.nabr.chatwithchat.presentation.common.deviceSupportsLiquidGlass
 import cn.nabr.chatwithchat.presentation.common.isSettingsDarkTheme
+import cn.nabr.chatwithchat.presentation.common.rememberDeviceSupportsLiquidGlass
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
@@ -76,8 +75,6 @@ internal fun Modifier.chatTopBarBackground(): Modifier {
     }
 }
 
-private const val GLASS_MIN_TOTAL_MEMORY_BYTES = 3L * 1024 * 1024 * 1024
-
 /**
  * Whether this device should draw the blurred glass at all.
  *
@@ -85,21 +82,10 @@ private const val GLASS_MIN_TOTAL_MEMORY_BYTES = 3L * 1024 * 1024 * 1024
  * streaming is every frame. Low-memory devices and battery saver use a fallback without blur.
  * Checked when the screen is composed, so toggling battery saver applies the next time it opens.
  */
-internal fun deviceSupportsChatGlass(context: Context): Boolean {
-    val activityManager = context.getSystemService(ActivityManager::class.java)
-    val powerManager = context.getSystemService(PowerManager::class.java)
-    if (activityManager?.isLowRamDevice == true) return false
-    if (powerManager?.isPowerSaveMode == true) return false
-    val memoryInfo = ActivityManager.MemoryInfo()
-    activityManager?.getMemoryInfo(memoryInfo)
-    return memoryInfo.totalMem == 0L || memoryInfo.totalMem >= GLASS_MIN_TOTAL_MEMORY_BYTES
-}
+internal fun deviceSupportsChatGlass(context: Context): Boolean = deviceSupportsLiquidGlass(context)
 
 @Composable
-internal fun rememberDeviceSupportsChatGlass(): Boolean {
-    val context = LocalContext.current
-    return remember(context) { deviceSupportsChatGlass(context) }
-}
+internal fun rememberDeviceSupportsChatGlass(): Boolean = rememberDeviceSupportsLiquidGlass()
 
 @Composable
 internal fun ChatGlassScope(

@@ -1,0 +1,5 @@
+<resources>
+    <string name="account_use_ollama">Use Ollama on this device</string>
+    <string name="account_unpair_ollama">Revoke device access</string>
+    <string name="account_ollama_notice">This device will use %1$s for inference. Messages and replies still sync to your account. Use a trusted network and keep this device online during generation.</string>
+</resources>

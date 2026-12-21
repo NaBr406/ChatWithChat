@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontFamily
@@ -65,12 +67,12 @@ import cn.nabr.chatwithchat.data.textskill.SkillCapabilityRequest
 import cn.nabr.chatwithchat.data.textskill.SkillStandardStatus
 import cn.nabr.chatwithchat.data.textskill.TextSkillCompatibility
 import cn.nabr.chatwithchat.data.textskill.TextSkillContentPreview
-import cn.nabr.chatwithchat.presentation.common.AppleRed
 import cn.nabr.chatwithchat.presentation.common.HigActionDialog
 import cn.nabr.chatwithchat.presentation.common.SettingsMaterialGroup
 import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
+import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -96,6 +98,16 @@ fun SkillsScreen(
     val materialColors = settingsMaterialColors()
     val backdrop = rememberLayerBackdrop()
     val snackbarHostState = remember { SnackbarHostState() }
+    val session = MainCloudConversationHost.forApplication(LocalContext.current)
+    val cloud by session.state.collectAsStateWithLifecycle()
+    val account = if (cloud.connected && cloud.accountSkillsAvailable) {
+        key(cloud.accountEpoch) {
+            val scope = rememberCoroutineScope()
+            rememberAccountSkillsPanel(session, cloud, skillsViewModel, packages) { text ->
+                scope.launch { snackbarHostState.showSnackbar(text) }
+            }
+        }
+    } else null
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -113,8 +125,7 @@ fun SkillsScreen(
         topBar = {
             SettingsTopAppBar(
                 title = stringResource(R.string.skills),
-                onNavigationClick = onNavigationClick,
-                titleStyle = MaterialTheme.typography.titleLarge
+                onNavigationClick = onNavigationClick
             )
         },
         floatingActionButton = {
@@ -130,8 +141,7 @@ fun SkillsScreen(
                     },
                     onClick = {
                         importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed"))
-                    },
-                    shape = MaterialTheme.shapes.large
+                    }
                 )
             }
         },
@@ -146,6 +156,9 @@ fun SkillsScreen(
                 contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (account != null) {
+                    item(key = "account-skills") { Column { account.header() } }
+                }
                 if (isImporting) {
                     item(key = "import-progress") {
                         SkillImportProgress()
@@ -154,12 +167,13 @@ fun SkillsScreen(
                 items(packages, key = InstalledSkillPackage::packageId) { packageItem ->
                     SkillPackageCard(
                         packageItem = packageItem,
+                        account = account,
                         onVariantClick = { variant -> skillsViewModel.viewVariant(packageItem, variant) },
                         onDeleteClick = { skillsViewModel.requestDelete(packageItem) }
                     )
                 }
             }
-            if (packages.isEmpty() && !isImporting) {
+            if (account == null && packages.isEmpty() && !isImporting) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -205,7 +219,7 @@ fun SkillsScreen(
             onDismissRequest = skillsViewModel::cancelDelete,
             secondaryActionLabel = stringResource(R.string.cancel),
             onSecondaryAction = skillsViewModel::cancelDelete,
-            primaryActionColor = AppleRed
+            primaryActionColor = MaterialTheme.colorScheme.error
         )
     }
 
@@ -220,6 +234,7 @@ fun SkillsScreen(
 @Composable
 private fun SkillPackageCard(
     packageItem: InstalledSkillPackage,
+    account: SkillControls?,
     onVariantClick: (RegisteredTextSkillVariant) -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -271,6 +286,15 @@ private fun SkillPackageCard(
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium,
                             color = materialColors.secondaryLabel
+                        )
+                    }
+                }
+                if (account != null) {
+                    IconButton(enabled = account.enabled, onClick = { account.onUpload(packageItem) }) {
+                        Icon(
+                            imageVector = ImageVector.vectorResource(R.drawable.ic_settings_cloud),
+                            contentDescription = stringResource(R.string.skill_sync_named, headline),
+                            tint = materialColors.secondaryLabel
                         )
                     }
                 }
@@ -501,7 +525,7 @@ private fun SkillContentPreviewDialog(
 }
 
 @Composable
-private fun SkillContentBlock(
+internal fun SkillContentBlock(
     path: String,
     content: String
 ) {
@@ -516,7 +540,7 @@ private fun SkillContentBlock(
             text = path,
             style = MaterialTheme.typography.labelSmall,
             fontFamily = FontFamily.Monospace,
-            color = materialColors.tertiaryLabel
+            color = materialColors.secondaryLabel
         )
         Text(
             modifier = Modifier

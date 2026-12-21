@@ -67,8 +67,18 @@ data class Delta(
     val reasoning: String? = null,
 
     @SerialName("tool_calls")
-    val toolCalls: List<ChatCompletionToolCallDelta>? = null
-)
+    val toolCalls: List<ChatCompletionToolCallDelta>? = null,
+
+    @SerialName("thinking")
+    @Serializable(with = LenientReasoningTextSerializer::class)
+    val thinking: String? = null
+) {
+    // Compatible providers may mirror the same fragment under multiple names.
+    val reasoningText: String?
+        get() = reasoningContent?.takeIf { it.isNotEmpty() }
+            ?: reasoning?.takeIf { it.isNotEmpty() }
+            ?: thinking?.takeIf { it.isNotEmpty() }
+}
 
 internal object LenientReasoningTextSerializer : KSerializer<String?> {
     override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor(

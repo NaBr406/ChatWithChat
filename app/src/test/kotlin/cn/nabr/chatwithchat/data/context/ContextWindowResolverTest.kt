@@ -35,7 +35,7 @@ class ContextWindowResolverTest {
 
     @Test
     fun `custom gateway families resolve`() {
-        assertEquals(65_536, ModelContextWindowTable.lookup(ClientType.CUSTOM, "deepseek-chat"))
+        assertEquals(128_000, ModelContextWindowTable.lookup(ClientType.CUSTOM, "kimi-k2"))
     }
 
     @Test
@@ -46,7 +46,7 @@ class ContextWindowResolverTest {
 
     @Test
     fun `custom family lookup ignores gateway path prefix`() {
-        assertEquals(65_536, ModelContextWindowTable.lookup(ClientType.CUSTOM, "deepseek/deepseek-chat"))
+        assertEquals(1_000_000, ModelContextWindowTable.lookup(ClientType.CUSTOM, "deepseek/deepseek-v4-flash"))
     }
 
     @Test
@@ -148,13 +148,19 @@ class ContextWindowResolverTest {
     }
 
     @Test
-    fun `every client type has a positive fallback window`() {
-        ClientType.entries.forEach { clientType ->
-            val policy = ProviderContextPolicy.forClientType(clientType)
-            assert(policy.fallbackModelContextWindow > 0) {
-                "$clientType has a non-positive fallbackModelContextWindow"
-            }
+    fun `automatic defaults start at 128k without shrinking bigger windows`() {
+        for (type in ClientType.entries) {
+            assertTrue(type.name, resolveContextWindowWithoutPersistence(type, "unknown").tokens >= 128_000)
         }
+        for (name in listOf("deepseek-v4.1-flash", "deepseek-chat", "qwen3-new", "moonshot-v1-8k")) {
+            val result = resolveContextWindowWithoutPersistence(ClientType.CUSTOM, name)
+            assertEquals(128_000, result.tokens)
+            assertTrue(result.source.isEstimated)
+        }
+        assertEquals(128_000, resolveContextWindowWithoutPersistence(ClientType.OPENAI, "gpt-4").tokens)
+        assertEquals(200_000, resolveContextWindowWithoutPersistence(ClientType.ANTHROPIC, "unknown").tokens)
+        assertEquals(16_384, resolveContextWindow(null, 16_384, ClientType.CUSTOM, "unknown").tokens)
+        assertEquals(32_768, resolveContextWindow(32_768, null, ClientType.CUSTOM, "qwen3-new").tokens)
     }
 
     @Test

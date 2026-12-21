@@ -136,8 +136,9 @@ internal class MainCloudSessionStore(
                 val count = if (input.available() > 0) input.readUnsignedByte() else 0
                 require(count <= MAX_LINKS)
                 val links = List(count) {
-                    CloudModelLink(input.readUTF(), CloudModelRef(
-                        input.readUTF(), input.readUTF(), input.readUTF(), input.readInt(), input.readUTF(), input.readUTF()))
+                    val uid = input.readUTF()
+                    val ref = CloudModelRef(input.readUTF(), input.readUTF(), input.readUTF(), input.readInt(), input.readUTF(), input.readUTF())
+                    CloudModelLink(uid, if (ref.protocol == "openai-full") ref.copy(protocol = "openai", isFullApiUrl = true) else ref)
                 }
                 require(links.all(CloudModelLink::valid) && links.distinctBy { it.ref.id }.size == links.size)
                 if (input.read() != -1 || !accountScope.matches(cloudAccountScopePattern) || cookie == null ||
@@ -171,7 +172,7 @@ internal class MainCloudSessionStore(
                     out.writeUTF(link.ref.upstreamModel)
                     out.writeInt(link.ref.revision)
                     out.writeUTF(link.ref.baseUrl)
-                    out.writeUTF(link.ref.protocol)
+                    out.writeUTF(if (link.ref.isFullApiUrl) "openai-full" else link.ref.protocol)
                 }
             }
             bytes.toByteArray()

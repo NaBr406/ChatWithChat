@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
@@ -53,7 +54,10 @@ import cn.nabr.chatwithchat.data.debug.MemoryRecallTrace
 import cn.nabr.chatwithchat.data.debug.PromptTraceEntry
 import cn.nabr.chatwithchat.data.debug.PromptTraceStage
 import cn.nabr.chatwithchat.data.memory.MemoryRetrievalMode
+import cn.nabr.chatwithchat.presentation.common.AppleRed
+import cn.nabr.chatwithchat.presentation.common.HigActionDialog
 import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
+import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextButtonColors
 import cn.nabr.chatwithchat.util.formatEpochMillisAsDate
@@ -70,6 +74,9 @@ fun PromptTraceScreen(
     val colors = settingsMaterialColors()
 
     Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .settingsCanvasBackground(),
         topBar = {
             SettingsTopAppBar(
                 title = stringResource(R.string.prompt_trace_title),
@@ -87,7 +94,7 @@ fun PromptTraceScreen(
                 }
             )
         },
-        containerColor = colors.canvas
+        containerColor = Color.Transparent
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -117,33 +124,19 @@ fun PromptTraceScreen(
     }
 
     if (showClearConfirmation) {
-        AlertDialog(
-            containerColor = colors.grouped,
-            titleContentColor = colors.primaryLabel,
-            textContentColor = colors.secondaryLabel,
-            onDismissRequest = { showClearConfirmation = false },
-            title = { Text(stringResource(R.string.prompt_trace_clear)) },
-            text = { Text(stringResource(R.string.prompt_trace_clear_confirmation)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        promptTraceViewModel.clear()
-                        selectedEntry = null
-                        showClearConfirmation = false
-                    },
-                    colors = settingsTextButtonColors()
-                ) {
-                    Text(stringResource(R.string.clear))
-                }
+        HigActionDialog(
+            title = stringResource(R.string.prompt_trace_clear),
+            message = stringResource(R.string.prompt_trace_clear_confirmation),
+            primaryActionLabel = stringResource(R.string.clear),
+            primaryActionColor = AppleRed,
+            onPrimaryAction = {
+                promptTraceViewModel.clear()
+                selectedEntry = null
+                showClearConfirmation = false
             },
-            dismissButton = {
-                TextButton(
-                    onClick = { showClearConfirmation = false },
-                    colors = settingsTextButtonColors()
-                ) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
+            onDismissRequest = { showClearConfirmation = false },
+            secondaryActionLabel = stringResource(R.string.cancel),
+            onSecondaryAction = { showClearConfirmation = false }
         )
     }
 }

@@ -56,6 +56,50 @@ class AutomaticLegacyMigrationTest {
     }
 
     @Test
+    fun progressCountsWholeChatsAndSurvivesRetryWithoutRescanning() = runBlocking {
+        val progress = mutableListOf<LegacyProgress>()
+        val start = LegacyProgress(0, 1, 0, 1)
+        val notesDone = LegacyProgress(0, 1, 1, 1)
+        val done = LegacyProgress(1, 1, 1, 1)
+        val partial = AutomaticLegacyMigration(marker).run(first, sources, progress::add) {
+            if (it.part == 2) throw IOException("offline")
+            false // The server already has this part.
+        }
+        assertTrue(partial.pending)
+        assertEquals(listOf(start, notesDone), progress)
+        assertEquals(0.5f, notesDone.fraction, 0f)
+        progress.clear()
+        AutomaticLegacyMigration(marker).run(second, sources, progress::add) { error("wrong account") }
+        assertTrue(progress.isEmpty())
+        AutomaticLegacyMigration(marker).run(first, sources, progress::add) {
+            assertEquals(2, it.part)
+            true
+        }
+        assertEquals(listOf(notesDone, done), progress)
+        assertEquals(1f, done.fraction, 0f)
+        assertEquals(1, sources.scans)
+        progress.clear()
+        AutomaticLegacyMigration(marker).run(first, sources, progress::add) { error("already imported") }
+        assertTrue(progress.isEmpty())
+    }
+
+    @Test
+    fun oldCheckpointCountsOnlyRemainingWorkAndFailuresStayPending() = runBlocking {
+        marker.writeText(
+            """{"owner":"$first","batch":{"lastMessage":50,"pending":[{"id":"note"},{"id":"room","room":7,"next":2}]}}"""
+        )
+        val progress = mutableListOf<LegacyProgress>()
+        val result = AutomaticLegacyMigration(marker).run(first, sources, progress::add) {
+            if (it.kind == "note") throw CloudChatHttpException(400)
+            assertEquals(2, it.part)
+            true
+        }
+        assertTrue(result.pending)
+        assertEquals(listOf(LegacyProgress(0, 1, 0, 1), LegacyProgress(1, 1, 0, 1)), progress)
+        assertEquals(0, sources.scans)
+    }
+
+    @Test
     fun cancellationDoesNotReleaseAccountClaimAndDeletedChatIsNotReplayed() = runBlocking {
         try {
             AutomaticLegacyMigration(marker).run(first, sources) { throw CancellationException() }

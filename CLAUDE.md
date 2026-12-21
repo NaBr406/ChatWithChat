@@ -55,6 +55,15 @@ ChatWithChat is an Android chat application that supports chatting with multiple
 - `presentation/`: ViewModels, UI components, navigation, theming
 - `util/`: Extensions, utilities, string resources
 
+## UI Design Specification
+
+Before adding or modifying any UI screen, flow, dialog, or component, read and follow:
+- `docs/ui/DESIGN.md` (design language, IA & cloud placement rules, WCAG AA contrast, glass degradation, subtitle/radius constraints)
+- `docs/ui/UI_COMPONENTS.md` (existing components, modifiers, and usage conventions)
+- `docs/ui/UI_REVIEW.md` (PR review checklist, prohibitions, P0–P3 rubric, legacy debt)
+
+Highest-priority rule: Reuse existing page structures and components first; never refactor unrelated existing UI, never expose internal server concepts in normal user UI, and never duplicate existing entry points.
+
 ## Development Notes
 
 - **Min SDK**: 31 (Android 12)

@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
@@ -52,6 +53,7 @@ import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.database.entity.MemoryMaintenanceJob
 import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceFailureResponse
 import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
+import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextButtonColors
 import cn.nabr.chatwithchat.util.formatEpochSecondsAsDateTime
@@ -68,6 +70,9 @@ fun MemoryMaintenanceFailureResponseScreen(
     val colors = settingsMaterialColors()
 
     Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .settingsCanvasBackground(),
         topBar = {
             SettingsTopAppBar(
                 title = stringResource(R.string.memory_failure_response_title),
@@ -82,7 +87,7 @@ fun MemoryMaintenanceFailureResponseScreen(
                 }
             )
         },
-        containerColor = colors.canvas
+        containerColor = Color.Transparent
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier

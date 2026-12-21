@@ -1,0 +1,11 @@
+<resources>
+    <string name="cloud_edit_and_branch">Edit and create branch</string>
+    <string name="cloud_branch_here">Branch from here</string>
+    <string name="cloud_tool_waiting">Waiting for confirmation</string>
+    <string name="cloud_editing_branch">Edit message</string>
+    <string name="cloud_quote_message">Quote</string>
+    <string name="cloud_share">Share</string>
+    <string name="cloud_reasoning_tokens">Reasoning tokens</string>
+    <string name="cloud_select_model">Choose a model</string>
+    <string name="cloud_device_tools_unavailable">Questions and stickers require a server update. Reopen the app after updating.</string>
+</resources>

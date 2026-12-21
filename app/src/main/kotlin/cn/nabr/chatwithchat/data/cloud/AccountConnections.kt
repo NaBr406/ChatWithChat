@@ -11,6 +11,8 @@ import cn.nabr.chatwithchat.data.mcp.McpToolDescriptor
 import cn.nabr.chatwithchat.data.mcp.McpToolNamespace
 import cn.nabr.chatwithchat.data.mcp.McpToolProvider
 import cn.nabr.chatwithchat.data.repository.SettingRepository
+import cn.nabr.chatwithchat.data.tool.AskUserQuestionBroker
+import cn.nabr.chatwithchat.data.tool.ToolCallingMode
 import cn.nabr.chatwithchat.data.tool.ToolRegistry
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
@@ -20,14 +22,19 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -42,6 +49,7 @@ internal class ConnectionOffer(
 )
 internal data class ConnectionState(
     val available: Boolean = false,
+    val deviceToolsUnavailable: Boolean = false,
     val generation: Long = 0,
     val mayImport: Boolean = false,
     val prompt: ApprovalPrompt? = null,
@@ -57,7 +65,10 @@ internal class AccountConnections @Inject constructor(
     private val settings: SettingRepository,
     private val repository: McpServerRepository,
     private val manager: McpConnectionManager,
-    private val registry: ToolRegistry
+    private val registry: ToolRegistry,
+    private val deviceTools: CloudDeviceTools,
+    private val actions: CloudDeviceActions,
+    val questions: AskUserQuestionBroker
 ) {
     private val preferences = context.getSharedPreferences("connection-import-v1", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -69,9 +80,24 @@ internal class AccountConnections @Inject constructor(
     private var owner = ""
     private var origin = ""
     private var generation = 0L
+    private var notifiedGeneration: Long? = null
 
+    fun consumeDeviceToolsNotice(epoch: Long): Boolean {
+        if (generation != epoch || notifiedGeneration == epoch) return false
+        notifiedGeneration = epoch
+        return true
+    }
+
+    private val decisions = mutableMapOf<Pair<String, String>, Job>()
+    private val runs = mutableMapOf<String, DeviceRunState>()
+
+    @Synchronized
     fun clear() {
         client = null
+        val stale = decisions.values.toList()
+        decisions.clear()
+        runs.clear()
+        stale.forEach { it.cancel() }
         work?.cancel()
         work = null
         hosted = emptyMap()
@@ -80,7 +106,7 @@ internal class AccountConnections @Inject constructor(
         registry.installHostedProviders(emptyList())
     }
 
-    fun attach(api: CloudChatClient, address: String, accountOwner: String, migration: AutomaticLegacyMigration) {
+    fun attach(api: CloudChatClient, address: String, accountOwner: String, migration: AutomaticLegacyMigration?) {
         clear()
         client = api
         origin = address
@@ -88,6 +114,7 @@ internal class AccountConnections @Inject constructor(
         data.value = ConnectionState(available = api.supportsHostedMcp, generation = generation)
         operate(api) {
             load(api)
+            if (migration == null) return@operate
             val mayImport = withContext(Dispatchers.IO) { migration.claim(accountOwner) }
             if (client !== api) return@operate
             data.update { it.copy(mayImport = mayImport) }
@@ -115,7 +142,7 @@ internal class AccountConnections @Inject constructor(
         val account = api.connectionScope() ?: return
         val known = if (api.supportsModelImport) api.listModels() else emptyList()
         val plans = if (api.supportsModelImport) modelImportPlans(settings.fetchPlatformV2s(), settings.fetchPlatformModels(),
-            api.byokProtocols, known) else emptyList()
+            api.byokProtocols, known, api.supportsByokHeaders, api.supportsFullOpenAiUrl) else emptyList()
         val servers = if (api.supportsHostedMcp) repository.loadServers().filter { it.hostable() }.map { it.plan() }
             .filterNot { plan -> hosted.values.any { it.source == importId(owner, "mcp", plan.id) } } else emptyList()
         if (client !== api) return
@@ -141,7 +168,7 @@ internal class AccountConnections @Inject constructor(
             var failed = false
             val known = if (offer.models.isEmpty()) mutableListOf() else api.listModels().toMutableList()
             val platforms = settings.fetchPlatformV2s()
-            val allowed = modelImportPlans(platforms, settings.fetchPlatformModels(), api.byokProtocols, known)
+            val allowed = modelImportPlans(platforms, settings.fetchPlatformModels(), api.byokProtocols, known, api.supportsByokHeaders, api.supportsFullOpenAiUrl)
             val preferred = settings.resolveDefaultChatModel()
             var default: CloudModelRef? = null
             for (plan in offer.models) {
@@ -151,8 +178,8 @@ internal class AccountConnections @Inject constructor(
                     if (plan !in allowed) { failed = true; continue }
                     val platform = platforms.single { it.uid == plan.platformUid }
                     try {
-                        api.addModel(plan, checkNotNull(platform.token), importId(owner, "model", plan.platformUid,
-                            plan.baseUrl, plan.protocol, plan.upstreamModel)).also(known::add)
+                        api.addModel(plan, checkNotNull(platform.token), importId(owner, if (plan.isFullApiUrl) "full-model" else "model", plan.platformUid,
+                            plan.baseUrl, plan.protocol, plan.upstreamModel), platform.customHeaders).also(known::add)
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (_: Exception) {
@@ -221,54 +248,151 @@ internal class AccountConnections @Inject constructor(
         }
     }
 
-    suspend fun selectedTools(api: CloudChatClient): List<String>? {
-        if (client !== api || hosted.isEmpty()) return null
-        val overrides = try {
-            settings.fetchToolEnablementOverrides()
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (_: Exception) {
-            return null
+    suspend fun selectedTools(api: CloudChatClient): List<String> {
+        check(client === api && api.supportsHostedMcp)
+        val overrides = settings.fetchToolEnablementOverrides()
+        val auto = settings.fetchToolCallingMode() == ToolCallingMode.Auto
+        val stickers = settings.fetchAutomaticStickerRepliesEnabled()
+        val device = if (api.richTurns) {
+            deviceTools.declarations(overrides, api.supportsDeviceClaims, auto, stickers)
+        } else emptyList()
+        check(client === api)
+        if (!api.supportsDeviceClaims && (auto || stickers)) {
+            data.update { it.copy(deviceToolsUnavailable = true) }
         }
-        if (client !== api) return null
-        return data.value.catalog.flatMap { entry ->
+        if (!auto) return device
+        val remote = data.value.catalog.flatMap { entry ->
             val server = hosted[entry.server.serverId] ?: return@flatMap emptyList()
             entry.tools.mapIndexedNotNull { index, tool ->
                 if (server.enabled && tool.isUsable && tool.namespacedName in overrides.enabledToolNames &&
-                    tool.namespacedName !in overrides.disabledToolNames) "${server.id}:${server.revision}:$index" else null
+                    tool.namespacedName !in overrides.disabledToolNames
+                ) "${server.id}:${server.revision}:$index" else null
             }
-        }.take(128).ifEmpty { null }
+        }
+        return (device + remote).take(128)
     }
 
     fun event(api: CloudChatClient, event: CloudChatEvent) {
+        if (client !== api || !api.supportsHostedMcp) return
+        // A peer may have claimed this question. Do not cancel other already-claimed searches.
+        if (event.type == "tool" && (event.payload["status"] as? JsonPrimitive)?.content in setOf("running", "failed")) {
+            data.update { state ->
+                val visible = state.prompt
+                if (client === api && visible?.run == event.runId && event.payload["name"] == JsonPrimitive(visible.approval.name) &&
+                    (visible.approval.callId == null || event.payload["id"] == JsonPrimitive(visible.approval.callId))
+                ) {
+                    state.copy(prompt = null)
+                } else state
+            }
+        }
         val raw = event.payload["approval"] ?: return
-        val approval = Json.decodeFromString<HostedApproval>(raw.toString())
-        data.update { if (client === api) it.copy(prompt = ApprovalPrompt(event.runId, approval)) else it }
+        if (event.type != "status" || event.payload["status"] != JsonPrimitive("running")) return
+        showApproval(api, event.runId, Json.decodeFromString<HostedApproval>(raw.toString()))
     }
 
     suspend fun resumeApproval(api: CloudChatClient, run: String) {
         if (client !== api || !api.supportsHostedMcp) return
-        val approval = api.pendingApproval(run) ?: return
-        if (client === api) data.update { it.copy(prompt = ApprovalPrompt(run, approval)) }
+        showApproval(api, run, api.pendingApproval(run) ?: return)
     }
 
-    fun endApproval(api: CloudChatClient, run: String) {
-        data.update { if (client === api && it.prompt?.run == run) it.copy(prompt = null) else it }
-    }
-
-    fun decide(prompt: ApprovalPrompt, allow: Boolean) {
-        val api = client ?: return
-        if (data.value.prompt !== prompt) return
-        endApproval(api, prompt.run)
-        scope.launch {
-            try {
-                api.decide(prompt, allow)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                if (client === api) data.update { it.copy(failed = true) }
+    @Synchronized
+    private fun showApproval(api: CloudChatClient, run: String, approval: HostedApproval) {
+        if (client !== api || (run to approval.id) in decisions) return
+        val active = data.value.prompt
+        if (active?.run == run && active.approval.id == approval.id) return
+        val prompt = ApprovalPrompt(run, approval)
+        if (approval.kind != null || approval.host == "device") {
+            val valid = api.richTurns && deviceTools.validArguments(approval) &&
+                (if (api.supportsDeviceClaims) approval.threadId != null else approval.name in legacyDeviceNames)
+            if (!valid || approval.name in stickerNames) {
+                // The independent automatic-reaction switch covers only built-in sticker metadata.
+                // All other device operations require an explicit action on this exact prompt.
+                submitDecision(api, prompt, valid, DeviceConsent())
+                return
             }
         }
+        data.update { it.copy(prompt = prompt) }
+    }
+
+    @Synchronized
+    fun endApproval(api: CloudChatClient, run: String) {
+        if (client !== api) return
+        val stale = decisions.filterKeys { it.first == run }
+        decisions.keys.removeAll(stale.keys)
+        runs.remove(run)
+        stale.values.forEach { it.cancel() }
+        data.update { if (it.prompt?.run == run) it.copy(prompt = null) else it }
+    }
+
+    suspend fun modelChoices(prompt: ApprovalPrompt): List<DeviceModelChoice> {
+        if (data.value.prompt !== prompt) return emptyList()
+        val thread = prompt.approval.threadId ?: return emptyList()
+        return actions.choices(prompt, deviceRoomKey(origin, owner, thread)).takeIf { data.value.prompt === prompt }.orEmpty()
+    }
+
+    @Synchronized
+    fun decide(prompt: ApprovalPrompt, allow: Boolean, consent: DeviceConsent = DeviceConsent()) {
+        val api = client ?: return
+        if (data.value.prompt !== prompt) return
+        data.update { it.copy(prompt = null) }
+        submitDecision(api, prompt, allow, consent)
+    }
+
+    private fun submitDecision(api: CloudChatClient, prompt: ApprovalPrompt, allow: Boolean, consent: DeviceConsent) {
+        val request = prompt.approval
+        val key = prompt.run to request.id
+        if (key in decisions) return
+        val state = runs.getOrPut(prompt.run) { DeviceRunState() }
+        val taskScope = if (request.kind == "device" && request.threadId?.matches(deviceIdPattern) == true) {
+            deviceRoomKey(origin, owner, request.threadId)
+        } else null
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                if (client !== api) return@launch
+                if (!allow || request.kind != "device") {
+                    api.decide(prompt, allow)
+                    return@launch
+                }
+                if (!api.supportsDeviceClaims) {
+                    val output = deviceTools.approvedResult(request) { api.pendingApproval(prompt.run) }
+                    if (client === api) api.decide(prompt, output != null, output)
+                    return@launch
+                }
+                if (request.name == "send_sticker" && !deviceTools.hasStickerCandidate(request, state)) return@launch
+                if (taskScope == null || !request.sameRequest(api.pendingApproval(prompt.run))) return@launch
+                if (!deviceTools.allowedNow(request.name)) {
+                    if (client === api && request.name !in stickerNames) api.decide(prompt, false)
+                    return@launch
+                }
+                currentCoroutineContext().ensureActive()
+                if (client !== api) return@launch
+                val claimId = api.claimDevice(prompt)
+                currentCoroutineContext().ensureActive()
+                if (client !== api) return@launch
+                var failure: String? = null
+                val output = try {
+                    withTimeout(75_000) { actions.perform(prompt, taskScope, state, consent) }
+                } catch (_: TimeoutCancellationException) {
+                    failure = "timeout"
+                    null
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    failure = (error as? DeviceFailure)?.code ?: "unavailable"
+                    null
+                }
+                currentCoroutineContext().ensureActive()
+                if (client === api) api.decide(prompt, output != null, output, claimId, failure)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                val obsolete = error is CloudChatHttpException && error.status in setOf(404, 409)
+                if (!obsolete && client === api) data.update { it.copy(failed = true) }
+            }
+        }
+        decisions[key] = job
+        job.invokeOnCompletion { synchronized(this) { decisions.remove(key, job) } }
+        job.start()
     }
 
     private suspend fun load(api: CloudChatClient) {
