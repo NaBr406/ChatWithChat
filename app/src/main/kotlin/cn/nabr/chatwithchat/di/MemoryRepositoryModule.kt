@@ -6,6 +6,9 @@ import cn.nabr.chatwithchat.data.database.dao.MemoryLongTermConsolidationDao
 import cn.nabr.chatwithchat.data.database.dao.MemoryMaintenanceJobDao
 import cn.nabr.chatwithchat.data.database.dao.MemoryRecoveryDao
 import cn.nabr.chatwithchat.data.database.dao.MemoryTurnBatchDao
+import cn.nabr.chatwithchat.data.debug.PromptTraceStore
+import cn.nabr.chatwithchat.data.history.ChatHistoryIndexCoordinator
+import cn.nabr.chatwithchat.data.history.ChatHistoryRetriever
 import cn.nabr.chatwithchat.data.memory.FileMemoryMaintenanceFailureResponseStore
 import cn.nabr.chatwithchat.data.memory.HybridMemoryRetriever
 import cn.nabr.chatwithchat.data.memory.LlmMemoryIntelligence
@@ -38,7 +41,9 @@ import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceNotificationPolicy
 import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceScheduler
 import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceWorkEnqueuer
 import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceWorkScheduler
+import cn.nabr.chatwithchat.data.memory.MemoryModelDependencyNotifier
 import cn.nabr.chatwithchat.data.memory.MemoryModelResolver
+import cn.nabr.chatwithchat.data.memory.SchedulerMemoryModelDependencyNotifier
 import cn.nabr.chatwithchat.data.memory.MemoryMutationCoordinator
 import cn.nabr.chatwithchat.data.memory.MemoryMutationRecoveryService
 import cn.nabr.chatwithchat.data.memory.MemoryPromptBuilder
@@ -63,13 +68,14 @@ import cn.nabr.chatwithchat.data.network.AnthropicAPI
 import cn.nabr.chatwithchat.data.network.GoogleAPI
 import cn.nabr.chatwithchat.data.network.OpenAIAPI
 import cn.nabr.chatwithchat.data.repository.MemoryRepository
-import cn.nabr.chatwithchat.data.repository.RetiredLocalMemoryRepository
+import cn.nabr.chatwithchat.data.repository.MemoryRepositoryImpl
 import cn.nabr.chatwithchat.data.repository.SettingRepository
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import javax.inject.Provider
 import javax.inject.Singleton
 
 @Module
@@ -263,6 +269,18 @@ object MemoryRepositoryModule {
     fun provideMemoryMaintenanceWorkEnqueuer(
         memoryMaintenanceWorkScheduler: MemoryMaintenanceWorkScheduler
     ): MemoryMaintenanceWorkEnqueuer = memoryMaintenanceWorkScheduler
+
+    @Provides
+    @Singleton
+    fun provideMemoryModelDependencyNotifier(
+        schedulerProvider: Provider<MemoryMaintenanceScheduler>,
+        memoryMaintenanceWorkEnqueuer: MemoryMaintenanceWorkEnqueuer,
+        modelResolverProvider: Provider<MemoryModelResolver>
+    ): MemoryModelDependencyNotifier = SchedulerMemoryModelDependencyNotifier(
+        schedulerProvider = schedulerProvider,
+        workEnqueuer = memoryMaintenanceWorkEnqueuer,
+        modelResolverProvider = modelResolverProvider
+    )
 
     @Provides
     @Singleton
@@ -533,5 +551,31 @@ object MemoryRepositoryModule {
 
     @Provides
     @Singleton
-    fun provideMemoryRepository(): MemoryRepository = RetiredLocalMemoryRepository
+    fun provideMemoryRepository(
+        memoryPromptBuilder: MemoryPromptBuilder,
+        memoryRetriever: MemoryRetriever,
+        memoryFileStore: MemoryFileStore,
+        memoryTurnBatchCoordinator: MemoryTurnBatchCoordinator,
+        memoryTurnBatchScheduler: MemoryTurnBatchScheduler,
+        memoryProposalStore: MemoryProposalStore,
+        memoryDailyDistillationScheduler: MemoryDailyDistillationScheduler,
+        memoryLongTermConsolidationScheduler: MemoryLongTermConsolidationScheduler,
+        promptTraceStore: PromptTraceStore,
+        memoryActivityLogger: MemoryActivityLogger,
+        chatHistoryRetriever: ChatHistoryRetriever,
+        chatHistoryIndexCoordinator: ChatHistoryIndexCoordinator
+    ): MemoryRepository = MemoryRepositoryImpl(
+        memoryPromptBuilder = memoryPromptBuilder,
+        memoryRetriever = memoryRetriever,
+        memoryFileStore = memoryFileStore,
+        memoryTurnBatchCoordinator = memoryTurnBatchCoordinator,
+        memoryTurnBatchScheduler = memoryTurnBatchScheduler,
+        memoryProposalStore = memoryProposalStore,
+        memoryDailyDistillationScheduler = memoryDailyDistillationScheduler,
+        memoryLongTermConsolidationScheduler = memoryLongTermConsolidationScheduler,
+        promptTraceStore = promptTraceStore,
+        activityLogger = memoryActivityLogger,
+        chatHistoryRetriever = chatHistoryRetriever,
+        chatHistoryIndexCoordinator = chatHistoryIndexCoordinator
+    )
 }

@@ -142,18 +142,22 @@ private fun ServerSocket.passToTestModel(question: String): JsonObject = accept(
 
 private const val DOC_QUESTION = "Read the nine notes. Return the last item's code."
 
-internal suspend fun uploadRealDocuments(app: Context, profile: MainCloudProfile) = coroutineScope {
+internal suspend fun uploadRealDocuments(app: Context, profile: MainCloudProfile, runId: String) = coroutineScope {
     check(android.os.Build.MODEL.contains("sdk", ignoreCase = true))
     val saved = MainCloudProfileStore(File(app.noBackupFilesDir, MAIN_CLOUD_PROFILE_FILE))
     check((saved.read() as MainCloudProfileRead.Valid).profile.trust?.fingerprint == profile.trust?.fingerprint)
-    val controller = MainCloudConversation(this, saved, MainCloudSessionStore(File(app.noBackupFilesDir, "cloud-session-v1")))
+    val controller = MainCloudConversation(this, saved, MainCloudSessionStore(File(app.noBackupFilesDir, "isolated-instrumentation-session-" + runId), AndroidCloudSessionKeys("cwc.qa.android." + runId)))
     val probe = ServerSocket(28790, 1, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 190000 }
     try {
         controller.selectCloud(restore = false)
         controller.restoreSavedSession()
         val signedIn = controller.state.first { !it.busy }
         check(signedIn.connected && signedIn.accountEmail?.endsWith("@example.invalid") == true) { signedIn.note }
-        val model = signedIn.cloudModels.single { it.onDevice }
+        val settings = EntryPointAccessors.fromApplication(app, CloudComposerEntryPoint::class.java).skillSettings()
+        val platform = settings.fetchPlatformV2s().singleOrNull { it.enabled && it.apiUrl == "http://127.0.0.1:28790" }
+            ?: error("Local Ollama parity platform not found")
+        controller.pairOllama(platform, platform.model, signedIn.accountEpoch)
+        val model = controller.state.first { !it.busy && it.cloudModels.any { model -> model.onDevice } }.cloudModels.single { it.onDevice }
         controller.chooseCloudModel(model.id)
         val sync = checkNotNull(controller.accountSkills)
         sync.refresh()
@@ -161,7 +165,7 @@ internal suspend fun uploadRealDocuments(app: Context, profile: MainCloudProfile
         val sample = AccountSkillVariant("Notes", "Use the short note format.",
             listOf(AccountSkillText("references/notes.md", "Use the prefix NOTE-PARITY in the answer.")), emptyList())
         if (library.packages.isEmpty()) sync.upload(library, AccountSkillPack("Notes", listOf(sample)).checkedContent(), null)
-        val ready = controller.state.value
+        val ready = controller.state.first { !it.busy && it.displayedCloudModelId == model.id }
         val grant = checkNotNull(ready.skillLibrary).packages.single()
         val skills = listOf(PendingTextSkillSelection(grant.pick(0), TextSkillSelectionScope.SESSION))
         val documents = (1..9).map { i ->
@@ -188,9 +192,21 @@ internal suspend fun uploadRealDocuments(app: Context, profile: MainCloudProfile
 internal suspend fun checkPeerVersion(profile: MainCloudProfile, email: String, password: String, restore: Boolean) {
     val client = CloudChatClient.signInAccount(email, password, profile.origin, profile.trust, profile.trust?.fingerprint)
     try {
-        val thread = client.listThreads().first { it.title == DOC_QUESTION.take(32).trim() }
-        val snapshot = client.getThread(thread.id)
-        val run = snapshot.runs.single()
+        // The thread title is chosen when the thread is created and may be an
+        // earlier conversation title. Locate the document run by its persisted
+        // input instead of assuming the title was rewritten by the send path.
+        var match: Pair<CloudChatThread, CloudChatSnapshot>? = null
+        for (thread in client.listThreads()) {
+            val candidate = client.getThread(thread.id)
+            if (candidate.runs.any { it.input == DOC_QUESTION }) {
+                match = thread to candidate
+                break
+            }
+        }
+        val found = match ?: error("Document parity run not found")
+        val thread = found.first
+        val snapshot = found.second
+        val run = snapshot.runs.single { it.input == DOC_QUESTION }
         check(client.accountSkillSession(thread.id).getValue("bindings").jsonArray.size == 1)
         val files = client.attachments(run.id)
         check(files.size == 9)
@@ -211,3 +227,4 @@ internal suspend fun checkPeerVersion(profile: MainCloudProfile, email: String, 
         client.signOut()
     }
 }
+

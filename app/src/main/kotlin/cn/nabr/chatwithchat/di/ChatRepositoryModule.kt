@@ -6,7 +6,11 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import cn.nabr.chatwithchat.data.cloud.AccountSyncLocalRecorder
 import cn.nabr.chatwithchat.data.context.ContextBuilder
+import cn.nabr.chatwithchat.data.context.ContextCheckpointRepository
+import cn.nabr.chatwithchat.data.context.ContextFoldScheduler
+import cn.nabr.chatwithchat.data.context.OpenAINativeCompactionService
 import cn.nabr.chatwithchat.data.context.ContextWindowResolver
 import cn.nabr.chatwithchat.data.database.ChatDatabaseV2
 import cn.nabr.chatwithchat.data.database.dao.ChatPlatformModelV2Dao
@@ -41,6 +45,7 @@ object ChatRepositoryModule {
         chatRoomDao: ChatRoomDao,
         messageDao: MessageDao,
         chatDatabaseV2: ChatDatabaseV2,
+        accountSyncLocalRecorder: AccountSyncLocalRecorder,
         chatRoomV2Dao: ChatRoomV2Dao,
         messageV2Dao: MessageV2Dao,
         textSkillDao: TextSkillDao,
@@ -52,6 +57,9 @@ object ChatRepositoryModule {
         googleAPI: GoogleAPI,
         attachmentUploadCoordinator: cn.nabr.chatwithchat.data.repository.AttachmentUploadCoordinator,
         contextBuilder: ContextBuilder,
+        contextCheckpointRepository: ContextCheckpointRepository,
+        contextFoldScheduler: ContextFoldScheduler,
+        openAINativeCompactionService: OpenAINativeCompactionService,
         contextWindowResolver: ContextWindowResolver,
         toolLoopOrchestrator: ToolLoopOrchestrator,
         searchDecisionService: SearchDecisionService,
@@ -74,9 +82,13 @@ object ChatRepositoryModule {
         attachmentUploadCoordinator,
         contextBuilder,
         toolLoopOrchestrator,
+        contextCheckpointRepository = contextCheckpointRepository,
         contextWindowResolver = contextWindowResolver,
+        contextFoldScheduler = contextFoldScheduler,
+        openAINativeCompactionService = openAINativeCompactionService,
         searchDecisionService = searchDecisionService,
         chatDatabaseV2 = chatDatabaseV2,
+        accountSyncLocalRecorder = accountSyncLocalRecorder,
         promptTraceStore = promptTraceStore,
         applicationScope = applicationScope,
         textSkillDao = textSkillDao,

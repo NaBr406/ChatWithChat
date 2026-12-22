@@ -11,6 +11,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.cloud.CloudChatRun
+import cn.nabr.chatwithchat.data.context.ContextCheckpointRepository
+import cn.nabr.chatwithchat.data.context.ContextRange
 import cn.nabr.chatwithchat.data.context.ContextStrategy
 import cn.nabr.chatwithchat.data.context.semanticAssistantContent
 import cn.nabr.chatwithchat.data.context.stripInternalStickerMarkers
@@ -32,6 +34,7 @@ import cn.nabr.chatwithchat.data.memory.PreparedMemoryContext
 import cn.nabr.chatwithchat.data.model.AvailableChatModel
 import cn.nabr.chatwithchat.data.model.ChatPlatformConfig
 import cn.nabr.chatwithchat.data.model.LastSelectedModel
+import cn.nabr.chatwithchat.data.model.ChatAttachment
 import cn.nabr.chatwithchat.data.model.ReasoningMode
 import cn.nabr.chatwithchat.data.model.coerceReasoningModeForModel
 import cn.nabr.chatwithchat.data.model.defaultReasoningMode
@@ -99,6 +102,7 @@ class ChatViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
     @param:ApplicationContext private val context: Context,
     private val chatRepository: ChatRepository,
+    private val contextCheckpointRepository: ContextCheckpointRepository,
     private val settingRepository: SettingRepository,
     private val memoryRepository: MemoryRepository,
     private val chatTitleGenerationService: ChatTitleGenerationService,
@@ -773,23 +777,100 @@ class ChatViewModel @Inject constructor(
      * range and the fold status are two database reads, and making the menu wait for them would turn
      * a glance into a stall.
      */
-    fun openContextRangeSheet() = closeContextRangeSheet()
+    fun openContextRangeSheet() {
+        if (isCloudRoom) return
+        val platform = currentChatPlatform() ?: return
+        val strategy = ContextStrategy.fromStorage(platform.contextStrategy)
+        val turns = buildContextRangeTurns(_groupedMessages.value.userMessages)
+        _contextRangeSheet.value = ContextRangeSheetState(
+            platformUid = platform.uid,
+            platformName = platform.name,
+            strategy = strategy,
+            turns = turns,
+            isLoading = true
+        )
+        viewModelScope.launch {
+            val storedRange = if (chatRoomId > 0) {
+                contextCheckpointRepository.loadRange(chatRoomId, platform.uid)
+            } else {
+                ContextRange.fullHistory(chatRoomId, platform.uid)
+            }
+            val resolution = resolveContextRangeAnchor(
+                storedStartUserMessageId = storedRange.startUserMessageId,
+                turns = turns,
+                assistantMessageIds = _groupedMessages.value.assistantMessages.flatten().map { it.id }.toSet()
+            )
+            val correctedRange = ContextRange(
+                chatRoomId = chatRoomId,
+                platformUid = platform.uid,
+                startUserMessageId = resolution.startUserMessageId
+            )
+            if (chatRoomId > 0 && resolution.correction != cn.nabr.chatwithchat.data.context.ContextRangeCorrection.NONE) {
+                contextCheckpointRepository.saveRange(correctedRange)
+            }
+            val foldedThrough = if (chatRoomId > 0) {
+                val chainBoundary = contextCheckpointRepository.loadChain(chatRoomId, platform.uid)
+                    .foldedThroughUserMessageId
+                val nativeBoundary = contextCheckpointRepository.loadNativeState(chatRoomId, platform.uid)
+                    ?.takeIf { it.isUsable }
+                    ?.boundaryUserMessageId
+                maxOf(chainBoundary ?: 0, nativeBoundary ?: 0).takeIf { it > 0 }
+            } else {
+                null
+            }
+            _contextRangeSheet.update { current ->
+                if (current?.platformUid != platform.uid) return@update current
+                current.copy(
+                    selectedStartUserMessageId = resolution.startUserMessageId,
+                    correction = resolution.correction,
+                    foldedTurnCount = countFoldedTurns(turns, foldedThrough),
+                    isLoading = false
+                )
+            }
+            refreshContextCompactionNotice()
+        }
+    }
 
     fun closeContextRangeSheet() = _contextRangeSheet.update { null }
 
     /**
      * Records the first turn that participates in context assembly for this chat and provider.
-     *
-     * `null` clears the row back to full history. Neither branch touches `messages_v2`: a range
-     * decides what a request carries, never what the conversation contains.
-     *
-     * Applied optimistically to the sheet so the radio button responds immediately; the write that
-     * follows is the same value, and a failed write simply leaves the previous range in place for
-     * the next send to use.
+     * The transcript stays intact; changing the range clears only derived checkpoint/native state.
      */
-    fun selectContextRangeStart(@Suppress("UNUSED_PARAMETER") userMessageId: Int?) = closeContextRangeSheet()
+    fun selectContextRangeStart(userMessageId: Int?) {
+        val state = _contextRangeSheet.value ?: return
+        val normalized = userMessageId?.takeIf { id -> state.turns.any { it.userMessageId == id } }
+        _contextRangeSheet.update { current ->
+            current?.copy(
+                selectedStartUserMessageId = normalized,
+                correction = cn.nabr.chatwithchat.data.context.ContextRangeCorrection.NONE
+            )
+        }
+        if (chatRoomId <= 0) return
+        viewModelScope.launch {
+            contextCheckpointRepository.saveRange(
+                ContextRange(
+                    chatRoomId = chatRoomId,
+                    platformUid = state.platformUid,
+                    startUserMessageId = normalized
+                )
+            )
+            refreshContextCompactionNotice()
+        }
+    }
 
-    private fun refreshContextCompactionNotice() { _isContextCompacted.value = false }
+    private fun refreshContextCompactionNotice() {
+        val platformUid = currentChatPlatformUid()
+        if (chatRoomId <= 0 || platformUid.isNullOrBlank()) {
+            _isContextCompacted.value = false
+            return
+        }
+        viewModelScope.launch {
+            val compacted = contextCheckpointRepository.loadChain(chatRoomId, platformUid).validSegments.isNotEmpty() ||
+                contextCheckpointRepository.loadNativeState(chatRoomId, platformUid)?.isUsable == true
+            _isContextCompacted.value = compacted
+        }
+    }
 
     /**
      * Re-reads everything keyed by `chatRoomId + platformUid` after the selection moved to another
@@ -1025,6 +1106,39 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    fun selectLocalBranch(headMessageId: Int) {
+        if (isCloudRoom || _isPersistingCompletion.value || isTurnInFlight() || chatTurnCoordinator.isLive(turnKey)) return
+        if (headMessageId <= 0 || chatRoomId <= 0) return
+        viewModelScope.launch {
+            try {
+                val stored = withContext(Dispatchers.IO) { chatRepository.fetchMessagesV2(chatRoomId) }
+                if (stored.none { it.id == headMessageId && it.platformType == null }) return@launch
+                val selected = selectLocalMessageBranchPath(stored, headMessageId)
+                val room = _chatRoom.value.copy(activeBranchHeadId = headMessageId)
+                val saved = withContext(Dispatchers.IO) {
+                    chatRepository.saveChatWithActiveBranch(room, persistableMessages(selected), _chatPlatformModels.value, stored.first { it.id == headMessageId })
+                }
+                _chatRoom.value = saved
+                _groupedMessages.value = selected
+                _indexStates.value = List(selected.assistantMessages.size) { 0 }
+                richInteractionHost.clear()
+                _interactionVersion.value += 1
+                refreshContextCompactionNotice()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                _attachmentNotice.value = error.message ?: error::class.simpleName.orEmpty()
+            }
+        }
+    }
+
+    suspend fun localBranchChoices(): List<MessageV2> {
+        if (isCloudRoom || chatRoomId <= 0) return emptyList()
+        return chatRepository.fetchMessagesV2(chatRoomId)
+            .filter { it.platformType == null }
+            .sortedWith(compareBy<MessageV2> { it.createdAt }.thenBy { it.id })
+    }
+
     fun updateChatPlatformIndex(assistantIndex: Int, platformIndex: Int) {
         // Change the message shown in the screen to another platform
         if (assistantIndex >= _indexStates.value.size || assistantIndex < 0) return
@@ -1172,52 +1286,28 @@ class ChatViewModel @Inject constructor(
         richInteractionHost.clear()
         _interactionVersion.value += 1
 
-        // Update the message content
-        val updatedUserMessages = userMessages.toMutableList()
-        updatedUserMessages[messageIndex] = editedMessage.copy(
+        val previousUserMessageId = userMessages.getOrNull(messageIndex - 1)?.id ?: 0
+        val editedBranchHead = editedMessage.copy(
+            id = 0,
+            chatId = chatRoomId,
+            linkedMessageId = previousUserMessageId,
             attachments = attachments.mapNotNull { it.attachment },
             createdAt = currentTimeStamp
         )
-
-        // Remove all messages after the edited question (both user and assistant messages)
-        val remainingUserMessages = updatedUserMessages.take(messageIndex + 1)
-        val remainingAssistantMessages = assistantMessages.take(messageIndex)
-
-        // Update the grouped messages
-        _groupedMessages.update {
-            GroupedMessages(
-                userMessages = remainingUserMessages,
-                assistantMessages = remainingAssistantMessages
-            )
+        val activeUsers = userMessages.take(messageIndex) + editedBranchHead
+        val activeAssistantRows = assistantMessages.take(messageIndex) + listOf(
+            listOf(createEmptyAssistantMessage(chatRoomId, currentChatPlatformUid() ?: return false))
+        )
+        _groupedMessages.value = GroupedMessages(activeUsers, activeAssistantRows)
+        _indexStates.update { states ->
+            List(activeAssistantRows.size) { index -> states.getOrElse(index) { 0 } }
         }
+        richInteractionHost.clear()
+        _interactionVersion.value += 1
 
-        // Add a slot only for the currently selected model. Historical candidates are display data,
-        // not a request fan-out list.
-        val currentPlatformUid = currentChatPlatformUid() ?: return false
-        _groupedMessages.update {
-            it.copy(
-                assistantMessages = it.assistantMessages + listOf(
-                    listOf(
-                        createEmptyAssistantMessage(
-                            chatId = chatRoomId,
-                            platformUid = currentPlatformUid
-                        )
-                    )
-                )
-            )
-        }
-
-        // Update index states to match the new message count - trim the end part
-        val removedMessagesCount = userMessages.size - remainingUserMessages.size
-        _indexStates.update {
-            val currentStates = it.toMutableList()
-            repeat(removedMessagesCount) { currentStates.removeLastOrNull() }
-            currentStates
-        }
-
-        // An edit starts a new request. It recompiles only current session bindings, never draft one-shot choices.
+        // Persist the new branch before the request starts so process death cannot lose the edit.
         if (textSkillSnapshot == null) {
-            completeChatAfterEnsuringChatRow()
+            persistEditedBranchThenComplete()
         } else {
             persistTextSkillSnapshotThenComplete(textSkillSnapshot, clearOneShotAfterPersistence = false)
         }
@@ -1868,7 +1958,9 @@ class ChatViewModel @Inject constructor(
             chatId = chatRoomId,
             content = questionText,
             attachments = attachments.mapNotNull { it.attachment },
-            linkedMessageId = initialRequestId.takeIf { isInitialRequestInFlight } ?: 0,
+            linkedMessageId = initialRequestId.takeIf { isInitialRequestInFlight }
+                ?: _groupedMessages.value.userMessages.lastOrNull()?.id
+                ?: 0,
             platformType = null,
             createdAt = activityAt
         ).let { addMessage(it) }
@@ -2036,6 +2128,29 @@ class ChatViewModel @Inject constructor(
             )
         }
 
+    private fun persistEditedBranchThenComplete() {
+        viewModelScope.launch {
+            try {
+                val persisted = withContext(Dispatchers.IO) {
+                    chatRepository.saveChat(
+                        chatRoom = _chatRoom.value,
+                        messages = persistableMessages(_groupedMessages.value),
+                        chatPlatformModels = _chatPlatformModels.value
+                    )
+                }
+                _chatRoom.value = persisted
+                recordPersistedChatRoom(persisted.id)
+                _groupedMessages.value = withContext(Dispatchers.IO) { fetchGroupedMessages(persisted.id) }
+                completeChat()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                _attachmentNotice.value = error.message ?: error::class.simpleName.orEmpty()
+                _loadingStates.value = emptyList()
+            }
+        }
+    }
+
     private fun persistTextSkillSnapshotThenComplete(
         snapshot: cn.nabr.chatwithchat.data.textskill.TextSkillInvocationSnapshot,
         clearOneShotAfterPersistence: Boolean = true
@@ -2143,8 +2258,10 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    private suspend fun fetchGroupedMessages(chatId: Int): GroupedMessages =
-        chatRepository.groupedMessagesFor(chatId)
+    private suspend fun fetchGroupedMessages(chatId: Int): GroupedMessages {
+        val room = chatRepository.fetchChatListV2().firstOrNull { it.id == chatId }
+        return chatRepository.groupedMessagesFor(chatId, room?.activeBranchHeadId ?: 0)
+    }
 
     private fun recoverInitialRequestIfNeeded() {
         if (initialRequestRecoveryComplete) return
@@ -2491,6 +2608,8 @@ class ChatViewModel @Inject constructor(
                     currentChatRoom.copy(updatedAt = savedChatRoom.updatedAt)
                 }
             }
+            val persistedRoom = chatRepository.fetchChatListV2().firstOrNull { it.id == savedChatRoom.id }
+            if (persistedRoom != null) _chatRoom.update { it.copy(activeBranchHeadId = persistedRoom.activeBranchHeadId) }
             _groupedMessages.value = completion.persistedMessages
             _indexStates.update { current ->
                 List(completion.persistedMessages.assistantMessages.size) { index -> current.getOrElse(index) { 0 } }
@@ -2556,10 +2675,11 @@ class ChatViewModel @Inject constructor(
             if (groupedMessages.userMessages.size != groupedMessages.assistantMessages.size) return@launch
 
             withContext(Dispatchers.IO) {
-                chatRepository.saveChat(
+                chatRepository.saveChatWithActiveBranch(
                     chatRoom = chatRoom,
                     messages = persistableMessages(groupedMessages),
-                    chatPlatformModels = _chatPlatformModels.value
+                    chatPlatformModels = _chatPlatformModels.value,
+                    activeBranchHead = groupedMessages.userMessages.lastOrNull()
                 )
             }
         }
@@ -2696,13 +2816,115 @@ internal fun groupedMessagesThroughTurn(
 )
 
 /**
+ * Pure branch proposal for editing a direct-mode user turn.
+ *
+ * The original messages stay in retainedMessages. The replacement is a new row whose
+ * MessageV2.linkedMessageId points at the previous user turn. A persisted branch-head can later
+ * reconstruct this path without rewriting or deleting the old tail. id == 0 until Room assigns an id.
+ */
+internal data class EditedLocalMessageBranch(
+    val retainedMessages: List<MessageV2>,
+    val activeMessages: ChatViewModel.GroupedMessages,
+    val branchHeadMessageId: Int
+)
+
+internal fun buildEditedLocalMessageBranch(
+    groupedMessages: ChatViewModel.GroupedMessages,
+    editedMessage: MessageV2,
+    attachments: List<ChatAttachment>,
+    createdAt: Long,
+    platformUid: String
+): EditedLocalMessageBranch? {
+    val turnIndex = groupedMessages.userMessages.indexOfFirst { it.id == editedMessage.id }
+    if (turnIndex < 0) return null
+
+    val previousUserMessageId = groupedMessages.userMessages.getOrNull(turnIndex - 1)?.id ?: 0
+    val replacement = editedMessage.copy(
+        id = 0,
+        linkedMessageId = previousUserMessageId,
+        attachments = attachments,
+        createdAt = createdAt,
+        platformType = null
+    )
+    val activeUsers = groupedMessages.userMessages.take(turnIndex) + replacement
+    val activeAssistantRows = groupedMessages.assistantMessages.take(turnIndex) + listOf(
+        listOf(createEmptyAssistantMessage(replacement.chatId, platformUid))
+    )
+    val retained = (persistableMessages(groupedMessages) + replacement)
+        .distinctBy { if (it.id > 0) "id:" + it.id else "new:" + it.createdAt + ":" + it.content }
+
+    return EditedLocalMessageBranch(
+        retainedMessages = retained,
+        activeMessages = ChatViewModel.GroupedMessages(activeUsers, activeAssistantRows),
+        branchHeadMessageId = replacement.id
+    )
+}
+
+/** Rebuilds selected user-message ancestry using linkedMessageId as its parent pointer. */
+internal fun selectLocalMessageBranchPath(
+    messages: List<MessageV2>,
+    branchHeadMessageId: Int
+): ChatViewModel.GroupedMessages {
+    val ordered = messages.sortedWith(compareBy<MessageV2> { it.createdAt }.thenBy { it.id })
+    val usersById = ordered.asSequence()
+        .filter { it.platformType == null && it.id > 0 }
+        .associateBy(MessageV2::id)
+    val head = usersById[branchHeadMessageId]
+        ?: return groupedMessagesFromMessages(ordered)
+
+    val path = mutableListOf<MessageV2>()
+    val visited = mutableSetOf<Int>()
+    var cursor: MessageV2? = head
+    while (cursor != null && visited.add(cursor.id)) {
+        path += cursor
+        cursor = cursor.linkedMessageId.takeIf { it > 0 }?.let(usersById::get)
+    }
+    val selectedUsers = path.asReversed()
+    val assistantsByUser = selectedUsers.associate { user ->
+        val nextStoredUser = ordered.firstOrNull {
+            it.platformType == null && compareValuesBy(it, user, MessageV2::createdAt, MessageV2::id) > 0
+        }
+        val row = ordered.filter { candidate ->
+            candidate.platformType != null &&
+                candidate.createdAt >= user.createdAt &&
+                (nextStoredUser == null || compareValuesBy(candidate, nextStoredUser, MessageV2::createdAt, MessageV2::id) < 0) &&
+                (candidate.linkedMessageId == 0 || candidate.linkedMessageId == user.id)
+        }
+        user.id to row
+    }
+
+    return ChatViewModel.GroupedMessages(
+        userMessages = selectedUsers,
+        assistantMessages = selectedUsers.map { assistantsByUser[it.id].orEmpty() }
+    )
+}
+
+private fun groupedMessagesFromMessages(messages: List<MessageV2>): ChatViewModel.GroupedMessages {
+    val users = mutableListOf<MessageV2>()
+    val assistants = mutableListOf<MutableList<MessageV2>>()
+    messages.forEach { message ->
+        if (message.platformType == null) {
+            users += message
+            assistants.add(mutableListOf())
+        } else if (assistants.isNotEmpty()) {
+            assistants.last() += message
+        }
+    }
+    return ChatViewModel.GroupedMessages(users, assistants)
+}
+
+/**
  * Reads a chat's stored messages back into the turn-grouped shape the screen renders.
  *
  * Shared by the view model and [ChatTurnCoordinator] — the coordinator has to re-read after its own
  * save, to pick up the ids the database assigned, and neither should own the grouping rule alone.
  */
-internal suspend fun ChatRepository.groupedMessagesFor(chatId: Int): ChatViewModel.GroupedMessages {
-    val messages = fetchMessagesV2(chatId).sortedBy { it.createdAt }
+internal suspend fun ChatRepository.groupedMessagesFor(
+    chatId: Int,
+    activeBranchHeadId: Int = 0
+): ChatViewModel.GroupedMessages {
+    val messages = fetchMessagesV2(chatId).sortedWith(compareBy<MessageV2> { it.createdAt }.thenBy { it.id })
+    if (activeBranchHeadId > 0) return selectLocalMessageBranchPath(messages, activeBranchHeadId)
 
     val userMessages = mutableListOf<MessageV2>()
     val assistantMessages = mutableListOf<MutableList<MessageV2>>()
@@ -2720,7 +2942,13 @@ internal suspend fun ChatRepository.groupedMessagesFor(chatId: Int): ChatViewMod
 }
 
 internal fun persistableMessages(groupedMessages: ChatViewModel.GroupedMessages): List<MessageV2> {
-    val merged = groupedMessages.userMessages + groupedMessages.assistantMessages.flatten()
+    val ownedAssistants = groupedMessages.assistantMessages.flatMapIndexed { index, assistants ->
+        val userId = groupedMessages.userMessages.getOrNull(index)?.id ?: 0
+        assistants.map { assistant ->
+            if (userId > 0) assistant.copy(linkedMessageId = userId) else assistant
+        }
+    }
+    val merged = groupedMessages.userMessages + ownedAssistants
     return merged
         .filter {
             it.effectiveContent().isNotBlank() ||
@@ -2729,7 +2957,7 @@ internal fun persistableMessages(groupedMessages: ChatViewModel.GroupedMessages)
                 it.attachments.isNotEmpty() ||
                 it.effectiveStickerRefs().isNotEmpty()
         }
-        .sortedBy { it.createdAt }
+        .sortedWith(compareBy<MessageV2> { it.createdAt }.thenBy { it.id })
 }
 
 internal fun createEmptyAssistantMessage(

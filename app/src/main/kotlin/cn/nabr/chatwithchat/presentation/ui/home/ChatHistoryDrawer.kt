@@ -27,8 +27,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -107,11 +111,21 @@ fun ChatHistoryDrawer(
     onSettingsClick: () -> Unit,
     onAboutClick: () -> Unit,
     cloudHistory: List<CloudHistoryEntry> = emptyList(),
+    selectedCloudThreadIds: Set<String> = emptySet(),
+    onCloudLongClick: (String) -> Unit = {},
+    onCloudSelected: (String) -> Unit = {},
+    onCloudArchiveSelected: () -> Unit = {},
+    onCloudRestoreSelected: () -> Unit = {},
+    onCloudDeleteSelected: () -> Unit = {},
+    onCloudExportSelected: () -> Unit = {},
+    onCloudImport: () -> Unit = {},
+    cloudActionsAvailable: Boolean = false,
     headerStatus: @Composable () -> Unit = {},
     onCloudClick: (String) -> Unit = {}
 ) {
     val groupedChats = remember(chatListState.chats) { groupChatsByUpdatedAt(chatListState.chats) }
     val materialColors = settingsMaterialColors()
+    val cloudSelectionMode = selectedCloudThreadIds.isNotEmpty()
     val density = LocalDensity.current
     // Same glass as the chat page: the history list is recorded as the backdrop and scrolls under the
     // header, so the new-chat button and the search capsule refract the rows passing beneath them.
@@ -147,6 +161,10 @@ fun ChatHistoryDrawer(
                         }
                     },
                     onCloudClick = onCloudClick,
+                    onCloudLongClick = onCloudLongClick,
+                    onCloudSelected = onCloudSelected,
+                    selectedCloudThreadIds = selectedCloudThreadIds,
+                    cloudSelectionMode = cloudSelectionMode,
                     platformState = platformState,
                     searchQuery = searchQuery,
                     onChatClick = onChatClick,
@@ -165,6 +183,15 @@ fun ChatHistoryDrawer(
                             onCloseSelection = onCloseSelection,
                             onDuplicateSelected = onDuplicateSelected,
                             onDeleteSelected = onDeleteSelected
+                        )
+                    } else if (cloudSelectionMode) {
+                        CloudDrawerSelectionToolbar(
+                            selectedCount = selectedCloudThreadIds.size,
+                            onCloseSelection = onCloseSelection,
+                            onArchiveSelected = onCloudArchiveSelected,
+                            onRestoreSelected = onCloudRestoreSelected,
+                            onDeleteSelected = onCloudDeleteSelected,
+                            onExportSelected = onCloudExportSelected
                         )
                     } else {
                         DrawerHeader(
@@ -186,6 +213,13 @@ fun ChatHistoryDrawer(
                 label = stringResource(R.string.settings),
                 onClick = onSettingsClick
             )
+            if (cloudActionsAvailable) {
+                DrawerActionRow(
+                    icon = Icons.Outlined.FileUpload,
+                    label = stringResource(R.string.cloud_import_archive),
+                    onClick = onCloudImport
+                )
+            }
             DrawerActionRow(
                 icon = ImageVector.vectorResource(R.drawable.ic_info),
                 label = stringResource(R.string.about),
@@ -204,6 +238,10 @@ private fun ChatHistoryList(
     groupedChats: List<ChatHistoryGroup>,
     cloudHistory: List<CloudHistoryEntry>,
     onCloudClick: (String) -> Unit,
+    onCloudLongClick: (String) -> Unit,
+    onCloudSelected: (String) -> Unit,
+    selectedCloudThreadIds: Set<String>,
+    cloudSelectionMode: Boolean,
     platformState: List<PlatformV2>,
     searchQuery: String,
     onChatClick: (ChatRoomV2) -> Unit,
@@ -220,11 +258,26 @@ private fun ChatHistoryList(
             item(key = "cloud-header") { ChatHistorySectionHeader(stringResource(R.string.cloud_source)) }
             items(activeCloudHistory, key = { "cloud-${it.id}" }) { entry ->
                 ChatHistoryRow(
-                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { onCloudClick(entry.id) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (cloudSelectionMode) {
+                                Modifier.toggleable(
+                                    value = entry.id in selectedCloudThreadIds,
+                                    role = Role.Checkbox,
+                                    onValueChange = { onCloudSelected(entry.id) }
+                                )
+                            } else {
+                                Modifier.combinedClickable(
+                                    onClick = { onCloudClick(entry.id) },
+                                    onLongClick = { onCloudLongClick(entry.id) }
+                                )
+                            }
+                        ),
                     title = entry.title,
                     platformLabel = null,
-                    isSelectionMode = false,
-                    selected = false,
+                    isSelectionMode = cloudSelectionMode,
+                    selected = entry.id in selectedCloudThreadIds,
                     isRunning = entry.running
                 )
             }
@@ -244,7 +297,7 @@ private fun ChatHistoryList(
             }
         }
 
-        groupedChats.forEach { group ->
+        if (!cloudSelectionMode) groupedChats.forEach { group ->
             item(key = "group-${group.bucket}") {
                 ChatHistorySectionHeader(title = group.bucket.label())
             }
@@ -298,11 +351,26 @@ private fun ChatHistoryList(
             }
             items(archivedCloudHistory, key = { "cloud-${it.id}" }) { entry ->
                 ChatHistoryRow(
-                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { onCloudClick(entry.id) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (cloudSelectionMode) {
+                                Modifier.toggleable(
+                                    value = entry.id in selectedCloudThreadIds,
+                                    role = Role.Checkbox,
+                                    onValueChange = { onCloudSelected(entry.id) }
+                                )
+                            } else {
+                                Modifier.combinedClickable(
+                                    onClick = { onCloudClick(entry.id) },
+                                    onLongClick = { onCloudLongClick(entry.id) }
+                                )
+                            }
+                        ),
                     title = entry.title,
                     platformLabel = null,
-                    isSelectionMode = false,
-                    selected = false,
+                    isSelectionMode = cloudSelectionMode,
+                    selected = entry.id in selectedCloudThreadIds,
                     isRunning = false
                 )
             }
@@ -566,6 +634,52 @@ private fun DrawerSelectionToolbar(
                     imageVector = Icons.Outlined.Delete,
                     contentDescription = stringResource(R.string.delete)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudDrawerSelectionToolbar(
+    selectedCount: Int,
+    onCloseSelection: () -> Unit,
+    onArchiveSelected: () -> Unit,
+    onRestoreSelected: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    onExportSelected: () -> Unit
+) {
+    val materialColors = settingsMaterialColors()
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = materialColors.grouped,
+        border = BorderStroke(0.5.dp, materialColors.separator)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onCloseSelection) {
+                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.close), tint = materialColors.primaryLabel)
+            }
+            Text(
+                modifier = Modifier.weight(1f),
+                text = stringResource(R.string.chats_selected, selectedCount),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyLarge,
+                color = materialColors.primaryLabel
+            )
+            IconButton(onClick = onArchiveSelected) {
+                Icon(Icons.Outlined.Archive, contentDescription = stringResource(R.string.cloud_archive_selected), tint = materialColors.primaryLabel)
+            }
+            IconButton(onClick = onRestoreSelected) {
+                Icon(Icons.Outlined.Unarchive, contentDescription = stringResource(R.string.cloud_restore_selected), tint = materialColors.primaryLabel)
+            }
+            IconButton(onClick = onExportSelected) {
+                Icon(Icons.Outlined.FileDownload, contentDescription = stringResource(R.string.cloud_export_selected), tint = materialColors.primaryLabel)
+            }
+            IconButton(onClick = onDeleteSelected, colors = IconButtonDefaults.iconButtonColors(contentColor = AppleRed)) {
+                Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.delete))
             }
         }
     }

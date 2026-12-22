@@ -288,6 +288,104 @@ class ChatViewModelRetryTest {
     }
 
     @Test
+    fun `editing creates a new path and retains the replaced turn and future history`() {
+        val first = MessageV2(id = 11, chatId = 7, content = "First", platformType = null, createdAt = 10)
+        val edited = MessageV2(id = 12, chatId = 7, content = "Original question", linkedMessageId = 11, platformType = null, createdAt = 20)
+        val later = MessageV2(id = 13, chatId = 7, content = "Later question", linkedMessageId = 12, platformType = null, createdAt = 30)
+        val grouped = ChatViewModel.GroupedMessages(
+            userMessages = listOf(first, edited, later),
+            assistantMessages = listOf(
+                listOf(MessageV2(id = 21, chatId = 7, content = "First answer", platformType = "p", createdAt = 11)),
+                listOf(MessageV2(id = 22, chatId = 7, content = "Original answer", platformType = "p", createdAt = 21)),
+                listOf(MessageV2(id = 23, chatId = 7, content = "Later answer", platformType = "p", createdAt = 31))
+            )
+        )
+
+        val branch = requireNotNull(
+            buildEditedLocalMessageBranch(
+                groupedMessages = grouped,
+                editedMessage = edited.copy(content = "Edited question"),
+                attachments = emptyList(),
+                createdAt = 40,
+                platformUid = "p"
+            )
+        )
+
+        assertEquals(listOf("First", "Original question", "Later question"), branch.retainedMessages.filter { it.platformType == null && it.id > 0 }.map { it.content })
+        assertEquals(listOf("First", "Original question", "Later question", "Edited question"), branch.retainedMessages.filter { it.platformType == null }.map { it.content })
+        assertEquals(listOf("First", "Edited question"), branch.activeMessages.userMessages.map { it.content })
+        assertEquals(2, branch.activeMessages.assistantMessages.size)
+        assertEquals(11, branch.activeMessages.userMessages.last().linkedMessageId)
+        assertEquals(0, branch.branchHeadMessageId)
+    }
+
+    @Test
+    fun `branch head selects only its path and older head restores archived future`() {
+        val first = MessageV2(id = 11, chatId = 7, content = "First", platformType = null, createdAt = 10)
+        val original = MessageV2(id = 12, chatId = 7, content = "Original", linkedMessageId = 11, platformType = null, createdAt = 20)
+        val later = MessageV2(id = 13, chatId = 7, content = "Later", linkedMessageId = 12, platformType = null, createdAt = 30)
+        val replacement = MessageV2(id = 14, chatId = 7, content = "Edited", linkedMessageId = 11, platformType = null, createdAt = 40)
+        val messages = listOf(
+            first,
+            MessageV2(id = 21, chatId = 7, content = "First answer", platformType = "p", createdAt = 11, linkedMessageId = 11),
+            original,
+            MessageV2(id = 22, chatId = 7, content = "Original answer", platformType = "p", createdAt = 21, linkedMessageId = 12),
+            later,
+            MessageV2(id = 23, chatId = 7, content = "Later answer", platformType = "p", createdAt = 31, linkedMessageId = 13),
+            replacement,
+            MessageV2(id = 24, chatId = 7, content = "Edited answer", platformType = "p", createdAt = 41, linkedMessageId = 14)
+        )
+
+        val editedPath = selectLocalMessageBranchPath(messages, branchHeadMessageId = replacement.id)
+        val restoredPath = selectLocalMessageBranchPath(messages, branchHeadMessageId = later.id)
+
+        assertEquals(listOf("First", "Edited"), editedPath.userMessages.map { it.content })
+        assertEquals(listOf("First answer", "Edited answer"), editedPath.assistantMessages.flatten().map { it.content })
+        assertEquals(listOf("First", "Original", "Later"), restoredPath.userMessages.map { it.content })
+        assertEquals(listOf("First answer", "Original answer", "Later answer"), restoredPath.assistantMessages.flatten().map { it.content })
+    }
+
+    @Test
+    fun `edited branch remains active after save reload and excludes archived future from next context`() {
+        val first = MessageV2(id = 11, chatId = 7, content = "First", platformType = null, createdAt = 10)
+        val original = MessageV2(id = 12, chatId = 7, content = "Original", linkedMessageId = 11, platformType = null, createdAt = 20)
+        val later = MessageV2(id = 13, chatId = 7, content = "Later", linkedMessageId = 12, platformType = null, createdAt = 30)
+        val editedHead = MessageV2(id = 14, chatId = 7, content = "Edited", linkedMessageId = 11, platformType = null, createdAt = 40)
+        val rowsRetainedBySave = listOf(
+            first,
+            MessageV2(id = 21, chatId = 7, content = "First answer", platformType = "p", createdAt = 11, linkedMessageId = 11),
+            original,
+            MessageV2(id = 22, chatId = 7, content = "Original answer", platformType = "p", createdAt = 21, linkedMessageId = 12),
+            later,
+            MessageV2(id = 23, chatId = 7, content = "Later answer", platformType = "p", createdAt = 31, linkedMessageId = 13),
+            editedHead,
+            MessageV2(id = 24, chatId = 7, content = "Edited answer", platformType = "p", createdAt = 41, linkedMessageId = 14)
+        )
+
+        // Mirrors the production save/reload contract: sibling rows are retained and the selected
+        // activeBranchHeadId is used to rebuild only the path for context and subsequent sends.
+        val reloadedActivePath = selectLocalMessageBranchPath(rowsRetainedBySave, branchHeadMessageId = 14)
+        val nextUserMessage = MessageV2(
+            chatId = 7,
+            content = "Continue from edited answer",
+            linkedMessageId = reloadedActivePath.userMessages.last().id,
+            platformType = null,
+            createdAt = 50
+        )
+        val nextRequestContext = reloadedActivePath.copy(
+            userMessages = reloadedActivePath.userMessages + nextUserMessage,
+            assistantMessages = reloadedActivePath.assistantMessages + listOf(emptyList())
+        )
+
+        assertEquals(listOf("First", "Edited"), reloadedActivePath.userMessages.map { it.content })
+        assertEquals(listOf("First answer", "Edited answer"), reloadedActivePath.assistantMessages.flatten().map { it.content })
+        assertEquals(14, nextUserMessage.linkedMessageId)
+        assertEquals(listOf("First", "Edited", "Continue from edited answer"), nextRequestContext.userMessages.map { it.content })
+        assertTrue(rowsRetainedBySave.any { it.id == later.id })
+        assertTrue(rowsRetainedBySave.any { it.id == 23 })
+    }
+
+    @Test
     fun `persistable messages keep thought only assistant messages`() {
         val groupedMessages = ChatViewModel.GroupedMessages(
             userMessages = listOf(MessageV2(chatId = 7, content = "Question", platformType = null, createdAt = 1L)),

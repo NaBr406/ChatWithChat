@@ -16,6 +16,9 @@ interface MessageV2Dao {
     @Query("SELECT * FROM messages_v2 WHERE chat_id=:chatInt")
     suspend fun loadMessages(chatInt: Int): List<MessageV2>
 
+    @Query("SELECT * FROM messages_v2 WHERE message_id = :messageId LIMIT 1")
+    suspend fun getMessage(messageId: Int): MessageV2?
+
     @Query(
         "SELECT chat_id FROM messages_v2 " +
             "WHERE linked_message_id=:initialRequestId AND platform_type IS NULL " +
@@ -39,6 +42,9 @@ interface MessageV2Dao {
 
     @Insert
     suspend fun addMessages(vararg messages: MessageV2)
+
+    @Insert
+    suspend fun addMessage(message: MessageV2): Long
 
     @Update
     suspend fun editMessages(vararg message: MessageV2)

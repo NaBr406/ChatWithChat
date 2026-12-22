@@ -266,7 +266,7 @@ private fun HomeHero(
             contentColor = MaterialTheme.colorScheme.onSurface
         ) {
             Image(
-                painter = painterResource(R.drawable.chatwithchat_logo),
+                painter = painterResource(R.drawable.chatwithchat_logo_vector),
                 contentDescription = null,
                 modifier = Modifier
                     .padding(14.dp)

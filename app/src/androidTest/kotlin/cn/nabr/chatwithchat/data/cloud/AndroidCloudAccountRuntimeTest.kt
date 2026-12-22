@@ -43,7 +43,7 @@ class AndroidCloudAccountRuntimeTest {
         val vault = MainCloudSessionStore(file, keys)
         withTimeout(if (phase in setOf("real", "documents")) 240_000L else 90_000L) {
             when (phase) {
-                "documents" -> uploadRealDocuments(context, account)
+                "documents" -> uploadRealDocuments(context, account, runId)
                 "check-sync", "restore-version" -> checkPeerVersion(account, email, password, phase == "restore-version")
                 "real" -> compareRealModel(context, account, email, password)
                 "tools" -> verifyDeviceToolTurn(context, account, email, password)
@@ -51,7 +51,7 @@ class AndroidCloudAccountRuntimeTest {
                     // Exercise both ordinary send paths against the real TLS/PG queue, not just the DTO.
                     val controller = MainCloudConversation(this, MainCloudProfileStore(File(context.cacheDir, "profile-$runId")), initialProfile = { account })
                     try {
-                        controller.selectCloud()
+                        controller.selectCloud(restore = false)
                         controller.connect(email, password)
                         val signedIn = controller.state.first { !it.busy }
                         assertTrue(signedIn.note, signedIn.connected && signedIn.richTurns)

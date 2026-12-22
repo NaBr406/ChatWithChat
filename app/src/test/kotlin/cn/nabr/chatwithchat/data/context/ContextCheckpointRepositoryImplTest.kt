@@ -455,6 +455,19 @@ class ContextCheckpointRepositoryImplTest {
     }
 
     @Test
+    fun `changing a range clears derived checkpoint and native state`() = runBlocking {
+        val fixture = Fixture()
+        fixture.repository.appendSegment(checkpoint(segmentIndex = 0, start = 10, end = 12))
+        fixture.repository.saveNativeState(nativeState())
+
+        fixture.repository.saveRange(ContextRange(CHAT, PLATFORM_A, startUserMessageId = 42))
+
+        assertTrue(fixture.repository.loadChain(CHAT, PLATFORM_A).isEmpty)
+        assertNull(fixture.repository.loadNativeState(CHAT, PLATFORM_A))
+        assertEquals(42, fixture.repository.loadRange(CHAT, PLATFORM_A).startUserMessageId)
+    }
+
+    @Test
     fun `clearing a range leaves the other provider's range in the same chat alone`() = runBlocking {
         val fixture = Fixture()
         fixture.repository.saveRange(ContextRange(CHAT, PLATFORM_A, startUserMessageId = 42))

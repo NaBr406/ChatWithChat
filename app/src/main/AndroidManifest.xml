@@ -54,6 +54,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync"
             android:stopWithTask="false" />
+        <receiver
+            android:name=".receiver.MemoryMaintenanceRetryReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".receiver.ScheduledTaskRetryReceiver"
+            android:exported="false" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

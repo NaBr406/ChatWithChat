@@ -13,6 +13,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.database.ChatDatabaseV2
+import cn.nabr.chatwithchat.data.notification.ScheduledTaskAttentionStore
 import cn.nabr.chatwithchat.data.database.entity.ChatRoomV2
 import cn.nabr.chatwithchat.data.schedule.ChatScheduledTask
 import cn.nabr.chatwithchat.data.schedule.ChatTaskStore
@@ -34,7 +35,7 @@ class ScheduledTasksScreenInstrumentedTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, ChatDatabaseV2::class.java).build()
         val store = ChatTaskStore(db, context)
-        val viewModel = ChatTasksViewModel(store)
+        val viewModel = ChatTasksViewModel(store, ScheduledTaskAttentionStore(context))
         val title = "Active task"
         val taskId = UUID.randomUUID().toString()
         var taskChatId: Int? = null

@@ -40,11 +40,6 @@ object SettingRepositoryModule {
 
     @Provides
     @Singleton
-    fun provideMemoryModelDependencyNotifier(): MemoryModelDependencyNotifier =
-        MemoryModelDependencyNotifier.None
-
-    @Provides
-    @Singleton
     fun provideModelDiscoveryRepository(
         networkClient: NetworkClient
     ): ModelDiscoveryRepository = ModelDiscoveryRepositoryImpl(networkClient)

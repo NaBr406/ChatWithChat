@@ -25,6 +25,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import cn.nabr.chatwithchat.R
 import cn.nabr.chatwithchat.data.database.ChatDatabaseV2
+import cn.nabr.chatwithchat.data.notification.ScheduledTaskAttentionStore
 import cn.nabr.chatwithchat.data.database.entity.ChatRoomV2
 import cn.nabr.chatwithchat.presentation.ui.chat.ChatComposer
 import cn.nabr.chatwithchat.presentation.ui.chat.ChatTasksViewModel
@@ -48,7 +49,7 @@ class ChatTaskCardInstrumentedTest {
             val store = ChatTaskStore(db, context)
             val chatId = runBlocking { db.chatRoomDao().addChatRoom(ChatRoomV2(title = "Room", enabledPlatform = emptyList())).toInt() }
             val task = runBlocking { store.create(chatId, UUID.randomUUID().toString(), "Daily briefing", "First prompt", "daily 08:00") }
-            val model = ChatTasksViewModel(store)
+            val model = ChatTasksViewModel(store, ScheduledTaskAttentionStore(context))
             compose.setContent {
                 Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.BottomCenter) {
                     WithConversationTaskHeader(chatId, model) { header ->
@@ -87,7 +88,7 @@ class ChatTaskCardInstrumentedTest {
                 first to second
             }
             val chatId = mutableIntStateOf(firstChatId)
-            val model = ChatTasksViewModel(store)
+            val model = ChatTasksViewModel(store, ScheduledTaskAttentionStore(context))
             val input = TextFieldState()
             compose.setContent {
                 Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.BottomCenter) {

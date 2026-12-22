@@ -54,8 +54,8 @@ data class ContextRangeSheetState(
             return if (index < 0) turns.size else turns.size - index
         }
 
-    /** Range selection is a `RAW_PREFERRED` affordance; the auto-compact tiers pick the window. */
-    val isRangeSelectable: Boolean get() = strategy.sendsRawWhileCapacityAllows
+    /** The selected range limits the input before either raw or automatic compaction is applied. */
+    val isRangeSelectable: Boolean get() = true
 }
 
 data class ContextRangeAnchorResolution(

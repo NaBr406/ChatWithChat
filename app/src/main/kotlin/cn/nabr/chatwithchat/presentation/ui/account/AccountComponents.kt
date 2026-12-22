@@ -448,7 +448,7 @@ internal fun MainCloudState.resolvedDisplayName(): String {
 
 internal fun MainCloudState.syncStatusLabelRes(): Int = when {
     legacyRetrying -> R.string.account_sync_syncing
-    legacyPending || skillSyncFailed -> R.string.account_sync_attention
+    legacyPending || skillSyncFailed || syncConflicts.isNotEmpty() || syncMaterializationIssues.isNotEmpty() -> R.string.account_sync_attention
     busy -> R.string.account_sync_syncing
     else -> R.string.account_sync_synced
 }

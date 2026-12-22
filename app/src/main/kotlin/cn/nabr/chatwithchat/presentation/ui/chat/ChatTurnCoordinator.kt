@@ -376,13 +376,14 @@ class ChatTurnCoordinator @Inject constructor(
                 val saved = if (saveScheduled != null) {
                     saveScheduled(messages, turn.terminalOutcome) ?: return@withContext null
                 } else {
-                    chatRepository.saveChat(
+                    chatRepository.saveChatWithActiveBranch(
                         chatRoom = chatRoom,
                         messages = persistableMessages(messages),
-                        chatPlatformModels = turn.request.chatPlatformModels.value
+                        chatPlatformModels = turn.request.chatPlatformModels.value,
+                        activeBranchHead = messages.userMessages.lastOrNull()
                     )
                 }
-                saved to chatRepository.groupedMessagesFor(saved.id)
+                saved to chatRepository.groupedMessagesFor(saved.id, saved.activeBranchHeadId)
             } ?: return
             saved = true
             turn.resolvedChatId = savedChatRoom.id

@@ -547,6 +547,15 @@ class ContextFoldServiceTest {
 
         override suspend fun loadMessages(chatInt: Int): List<MessageV2> = rows.filter { it.chatId == chatInt }
 
+        override suspend fun getMessage(messageId: Int): MessageV2? = rows.firstOrNull { it.id == messageId }
+
+        override suspend fun addMessage(message: MessageV2): Long {
+            val nextId = (rows.maxOfOrNull { it.id } ?: 0) + 1
+            val stored = if (message.id == 0) message.copy(id = nextId) else message
+            rows += stored
+            return stored.id.toLong()
+        }
+
         override suspend fun getHistoryMessages(chatId: Int, offset: Int): List<MessageV2> =
             rows.filter { it.chatId == chatId }
                 .sortedWith(compareBy(MessageV2::createdAt, MessageV2::id))

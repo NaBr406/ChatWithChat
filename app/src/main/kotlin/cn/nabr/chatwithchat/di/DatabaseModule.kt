@@ -6,6 +6,7 @@ import cn.nabr.chatwithchat.data.database.ChatDatabase
 import cn.nabr.chatwithchat.data.database.ChatDatabaseV2
 import cn.nabr.chatwithchat.data.database.ChatDatabaseV2Migrations
 import cn.nabr.chatwithchat.data.database.ChatHistoryDatabaseCallback
+import cn.nabr.chatwithchat.data.database.dao.AccountSyncDao
 import cn.nabr.chatwithchat.data.database.dao.ChatHistoryDao
 import cn.nabr.chatwithchat.data.database.dao.ChatPlatformModelV2Dao
 import cn.nabr.chatwithchat.data.database.dao.ChatRoomDao
@@ -25,6 +26,7 @@ import cn.nabr.chatwithchat.data.database.dao.PlatformV2Dao
 import cn.nabr.chatwithchat.data.database.dao.StickerCatalogDao
 import cn.nabr.chatwithchat.data.database.dao.TextSkillDao
 import cn.nabr.chatwithchat.data.database.dao.VisualAssetDao
+import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskDao
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -81,6 +83,12 @@ object DatabaseModule {
 
     @Provides
     fun provideStickerCatalogDao(chatDatabaseV2: ChatDatabaseV2): StickerCatalogDao = chatDatabaseV2.stickerCatalogDao()
+
+    @Provides
+    fun provideAccountSyncDao(chatDatabaseV2: ChatDatabaseV2): AccountSyncDao = chatDatabaseV2.accountSyncDao()
+
+    @Provides
+    fun provideScheduledTaskDao(chatDatabaseV2: ChatDatabaseV2): ChatScheduledTaskDao = chatDatabaseV2.scheduledTaskDao()
 
     @Provides
     fun provideChatHistoryDao(chatDatabaseV2: ChatDatabaseV2): ChatHistoryDao = chatDatabaseV2.chatHistoryDao()

@@ -92,7 +92,7 @@ internal fun FirstAccountScreen(onContinue: (Boolean) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
         ) {
             Image(
-                painterResource(R.drawable.chatwithchat_icon_safe),
+                painterResource(R.drawable.chatwithchat_logo_vector),
                 contentDescription = null,
                 modifier = Modifier.size(64.dp),
                 colorFilter = ColorFilter.tint(settingsMaterialColors().primaryLabel)

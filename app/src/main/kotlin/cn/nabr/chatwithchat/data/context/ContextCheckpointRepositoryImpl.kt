@@ -92,6 +92,11 @@ class ContextCheckpointRepositoryImpl(
             ?: ContextRange.fullHistory(chatRoomId, platformUid)
 
     override suspend fun saveRange(range: ContextRange) {
+        // A checkpoint or native window was built for the previous range. Reusing it after the
+        // anchor moves would either omit newly included turns or replay turns the user excluded.
+        // Drop only derived state; the transcript itself remains untouched.
+        dao.clearCheckpointChain(range.chatRoomId, range.platformUid)
+        dao.clearNativeState(range.chatRoomId, range.platformUid)
         dao.upsertRange(
             ContextRangeState(
                 chatId = range.chatRoomId,

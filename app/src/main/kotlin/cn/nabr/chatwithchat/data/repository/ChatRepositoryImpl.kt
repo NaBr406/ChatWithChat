@@ -5,12 +5,15 @@ import androidx.room.withTransaction
 import cn.nabr.chatwithchat.data.attachment.DocumentPromptComposer
 import cn.nabr.chatwithchat.data.attachment.DocumentTextExtractor
 import cn.nabr.chatwithchat.data.context.ContextBudget
+import cn.nabr.chatwithchat.data.context.ContextAssemblyRequest
 import cn.nabr.chatwithchat.data.context.ContextBuildResult
+import cn.nabr.chatwithchat.data.cloud.AccountSyncLocalRecorder
 import cn.nabr.chatwithchat.data.context.ContextBuilder
 import cn.nabr.chatwithchat.data.context.ContextCheckpointRepository
 import cn.nabr.chatwithchat.data.context.ContextFoldScheduler
 import cn.nabr.chatwithchat.data.context.ContextTokenCounter
 import cn.nabr.chatwithchat.data.context.ContextWindowResolver
+import cn.nabr.chatwithchat.data.context.ContextStrategy
 import cn.nabr.chatwithchat.data.context.ConversationContext
 import cn.nabr.chatwithchat.data.context.ConversationTurn
 import cn.nabr.chatwithchat.data.context.NativeCompactionExchange
@@ -230,6 +233,7 @@ class ChatRepositoryImpl @Inject constructor(
     private val googleToolAdapter: ToolCallingAdapter = GoogleToolAdapter(),
     private val memoryTurnBatchScheduler: MemoryTurnBatchScheduler? = null,
     private val chatDatabaseV2: ChatDatabaseV2? = null,
+    private val accountSyncLocalRecorder: AccountSyncLocalRecorder? = null,
     private val promptTraceStore: PromptTraceStore = PromptTraceStore(),
     private val chatHistoryIndexCoordinator: ChatHistoryIndexCoordinator? = null,
     // Nullable legacy constructor options kept compatible with historical tests.
@@ -3207,12 +3211,89 @@ class ChatRepositoryImpl @Inject constructor(
     ): ProviderConversationSnapshot {
         indexVisualAssetsForMessages(userMessages + assistantMessages.flatten())
         val runtime = currentRuntimeContextPrompt()
+        val chatId = userMessages.lastOrNull()?.chatId ?: 0
+        val repository = contextCheckpointRepository
+        val resolver = contextWindowResolver
+        val managed = if (chatId > 0 && repository != null && resolver != null) {
+            buildManagedContextSnapshot(
+                chatId = chatId,
+                userMessages = userMessages,
+                assistantMessages = assistantMessages,
+                platform = platform,
+                repository = repository,
+                resolver = resolver
+            )
+        } else {
+            null
+        }
         return ProviderConversationSnapshot(
-            context = buildConversationContext(userMessages, assistantMessages, platform, runtime),
+            context = managed?.toConversationContext() ?: buildConversationContext(userMessages, assistantMessages, platform, runtime),
             runtimeContextPrompt = runtime,
-            managedContext = null
+            managedContext = managed
         )
     }
+
+    /**
+     * Builds the persisted direct-runtime context. This stays at the provider request boundary so
+     * every direct provider, including tool loops, sees the same range and checkpoint decisions.
+     * Folding remains asynchronous: the request is always sendable, and the queued job uses the
+     * configured model through [ContextCompactionService].
+     */
+    private suspend fun buildManagedContextSnapshot(
+        chatId: Int,
+        userMessages: List<MessageV2>,
+        assistantMessages: List<List<MessageV2>>,
+        platform: PlatformV2,
+        repository: ContextCheckpointRepository,
+        resolver: ContextWindowResolver
+    ): ContextBuildResult {
+        val strategy = ContextStrategy.fromStorage(platform.contextStrategy)
+        val policy = ProviderContextPolicy.forClientType(platform.requestClientType)
+        val budget = ContextBudget.of(
+            modelContextWindow = resolver.resolve(platform),
+            policy = policy,
+            tier = strategy.budgetTier
+        )
+        val range = repository.loadRange(chatId, platform.uid)
+        val chain = repository.loadChain(chatId, platform.uid)
+        val nativeState = repository.loadNativeState(chatId, platform.uid)
+        val result = contextBuilder.buildManagedContext(
+            ContextAssemblyRequest(
+                platform = platform,
+                strategy = strategy,
+                userMessages = userMessages,
+                assistantMessages = assistantMessages,
+                budget = budget,
+                range = range,
+                chain = chain,
+                nativeState = nativeState,
+                policy = policy
+            )
+        )
+
+        val scheduler = contextFoldScheduler
+        val scope = applicationScope
+        if (scheduler != null && scope != null && result.shouldEnqueueBackgroundFold) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    scheduler.enqueueFoldIfNeeded(chatId, platform, result)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // The current request already has a deterministic fallback. Queueing is
+                    // derived maintenance and must not make a chat turn fail.
+                }
+            }
+        }
+        return result
+    }
+
+    private fun ContextBuildResult.toConversationContext(): ConversationContext = ConversationContext(
+        turns = turns,
+        // This includes the safety header plus any persisted checkpoint and deterministic fallback.
+        summary = contextPromptBlock,
+        estimatedTokens = estimatedTokens
+    )
 
     /**
      * Builds the native-compaction bookkeeping for one OpenAI Responses exchange.
@@ -3974,17 +4055,29 @@ class ChatRepositoryImpl @Inject constructor(
     override suspend fun updateChatTitle(chatRoom: ChatRoomV2, title: String) {
         // Title-only write: renaming a chat is not "using" it, so `updated_at` must keep its stored
         // value rather than being overwritten by whatever the caller's copy of the row happens to hold.
-        chatRoomV2Dao.updateChatRoomTitle(chatRoom.id, title.replace('\n', ' ').take(50))
+        val normalizedTitle = title.replace('\n', ' ').take(50)
+        chatRoomV2Dao.updateChatRoomTitle(chatRoom.id, normalizedTitle)
+        accountSyncLocalRecorder?.recordChat(chatRoom.copy(title = normalizedTitle))
         enqueueHistoryReconciliation(chatRoom.id)
     }
 
-    override suspend fun saveChat(chatRoom: ChatRoomV2, messages: List<MessageV2>, chatPlatformModels: Map<String, ChatPlatformConfig>): ChatRoomV2 {
+    override suspend fun saveChat(chatRoom: ChatRoomV2, messages: List<MessageV2>, chatPlatformModels: Map<String, ChatPlatformConfig>): ChatRoomV2 =
+        saveChatWithActiveBranch(chatRoom, messages, chatPlatformModels, messages.lastOrNull { it.platformType == null })
+
+    override suspend fun saveChatWithActiveBranch(
+        chatRoom: ChatRoomV2,
+        messages: List<MessageV2>,
+        chatPlatformModels: Map<String, ChatPlatformConfig>,
+        activeBranchHead: MessageV2?
+    ): ChatRoomV2 {
         val savedAt = System.currentTimeMillis() / 1000
         if (chatRoom.id == 0) {
             val savedChat = runInChatTransaction {
                 val chatId = chatRoomV2Dao.addChatRoom(chatRoom)
                 val updatedMessages = messages.map { it.copy(chatId = chatId.toInt()) }
                 messageV2Dao.addMessages(*updatedMessages.toTypedArray())
+                val persistedAfterInsert = messageV2Dao.loadMessages(chatId.toInt())
+                val activeHeadId = persistedAfterInsert.firstOrNull { candidate -> sameBranchHead(candidate, activeBranchHead) }?.id ?: 0
                 saveChatPlatformModels(
                     chatId = chatId.toInt(),
                     models = chatPlatformModels.filterKeys { it in chatRoom.enabledPlatform }
@@ -3993,13 +4086,15 @@ class ChatRepositoryImpl @Inject constructor(
                 val savedChatRoom = chatRoom.copy(
                     id = chatId.toInt(),
                     title = updatedMessages[0].content.replace('\n', ' ').take(50),
-                    updatedAt = savedAt
+                    updatedAt = savedAt,
+                    activeBranchHeadId = activeHeadId
                 )
                 chatRoomV2Dao.editChatRoom(savedChatRoom)
 
                 savedChatRoom
             }
             indexVisualAssetsForChat(savedChat.id)
+            accountSyncLocalRecorder?.recordChat(savedChat)
             enqueueHistoryReconciliation(savedChat.id)
             return savedChat
         }
@@ -4008,23 +4103,24 @@ class ChatRepositoryImpl @Inject constructor(
             val savedMessages = fetchMessagesV2(chatRoom.id)
             val updatedMessages = messages.map { it.copy(chatId = chatRoom.id) }
 
-            val shouldBeDeleted = savedMessages.filter { m ->
-                updatedMessages.firstOrNull { it.id == m.id } == null
-            }
             val shouldBeUpdated = updatedMessages.filter { m ->
-                savedMessages.firstOrNull { it.id == m.id && it != m } != null
+                m.id > 0 && savedMessages.firstOrNull { it.id == m.id && it != m } != null
             }
             val shouldBeAdded = updatedMessages.filter { m ->
-                savedMessages.firstOrNull { it.id == m.id } == null
+                m.id <= 0 || savedMessages.none { it.id == m.id }
+            }
+            if (shouldBeAdded.isNotEmpty()) messageV2Dao.addMessages(*shouldBeAdded.toTypedArray())
+            val persistedAfterInsert = messageV2Dao.loadMessages(chatRoom.id)
+            val resolvedHeadId = when {
+                activeBranchHead == null -> chatRoom.activeBranchHeadId
+                else -> persistedAfterInsert.firstOrNull { candidate -> sameBranchHead(candidate, activeBranchHead) }?.id
+                    ?: chatRoom.activeBranchHeadId
             }
 
-            // Every save is a use of the chat, so last-use time advances here. Without this the column
-            // stays at creation time forever and the chat list — which sorts by it — never reorders.
-            val touchedChatRoom = chatRoom.copy(updatedAt = savedAt)
+            // Keep rows omitted from this active path: they may belong to a recoverable sibling branch.
+            val touchedChatRoom = chatRoom.copy(updatedAt = savedAt, activeBranchHeadId = resolvedHeadId)
             chatRoomV2Dao.editChatRoom(touchedChatRoom)
-            messageV2Dao.deleteMessages(*shouldBeDeleted.toTypedArray())
             messageV2Dao.editMessages(*shouldBeUpdated.toTypedArray())
-            messageV2Dao.addMessages(*shouldBeAdded.toTypedArray())
             saveChatPlatformModels(
                 chatId = chatRoom.id,
                 models = chatPlatformModels.filterKeys { it in chatRoom.enabledPlatform }
@@ -4033,6 +4129,7 @@ class ChatRepositoryImpl @Inject constructor(
             touchedChatRoom
         }
         indexVisualAssetsForChat(savedChat.id)
+        accountSyncLocalRecorder?.recordChat(savedChat)
         enqueueHistoryReconciliation(savedChat.id)
         return savedChat
     }
@@ -4045,86 +4142,49 @@ class ChatRepositoryImpl @Inject constructor(
     ): ChatRoomV2 {
         require(messages.any { it.platformType == null }) { "Skill invocation is missing its user message." }
         val dao = requireNotNull(textSkillDao) { "Text Skill storage is unavailable." }
-        val savedAt = System.currentTimeMillis() / 1000
-        val savedChat = runInChatTransaction {
-            val savedChatRoom = if (chatRoom.id == 0) {
-                val chatId = chatRoomV2Dao.addChatRoom(chatRoom).toInt()
-                val persistedMessages = messages.map { message -> message.copy(chatId = chatId) }
-                messageV2Dao.addMessages(*persistedMessages.toTypedArray())
-                saveChatPlatformModels(chatId, chatPlatformModels.filterKeys { it in chatRoom.enabledPlatform })
-                val title = persistedMessages.firstOrNull()?.content?.replace('\n', ' ')?.take(50).orEmpty()
-                val saved = chatRoom.copy(id = chatId, title = title, updatedAt = savedAt)
-                chatRoomV2Dao.editChatRoom(saved)
-                saved
-            } else {
-                val existing = fetchMessagesV2(chatRoom.id)
-                val updated = messages.map { message -> message.copy(chatId = chatRoom.id) }
-                val deleted = existing.filter { stored -> updated.none { it.id == stored.id } }
-                val changed = updated.filter { candidate -> existing.any { it.id == candidate.id && it != candidate } }
-                val added = updated.filter { candidate -> existing.none { it.id == candidate.id } }
-                val touched = chatRoom.copy(updatedAt = savedAt)
-                chatRoomV2Dao.editChatRoom(touched)
-                messageV2Dao.deleteMessages(*deleted.toTypedArray())
-                messageV2Dao.editMessages(*changed.toTypedArray())
-                messageV2Dao.addMessages(*added.toTypedArray())
-                saveChatPlatformModels(chatRoom.id, chatPlatformModels.filterKeys { it in chatRoom.enabledPlatform })
-                touched
-            }
-            val persistedUserMessage = messageV2Dao.loadMessages(savedChatRoom.id)
+        val savedChatRoom = saveChat(chatRoom, messages, chatPlatformModels)
+        val persistedUserMessage = messageV2Dao.loadMessages(savedChatRoom.id)
+            .firstOrNull { message -> message.id == savedChatRoom.activeBranchHeadId }
+            ?: messageV2Dao.loadMessages(savedChatRoom.id)
                 .asSequence()
                 .filter { message -> message.platformType == null }
                 .maxByOrNull(MessageV2::id)
-                ?: throw IllegalStateException("The Skill invocation user message was not persisted.")
-            dao.insertInvocation(
-                MessageTextSkillInvocation(
-                    userMessageId = persistedUserMessage.id,
-                    chatId = savedChatRoom.id,
-                    snapshotSchemaVersion = snapshot.schemaVersion,
-                    snapshotJson = toolProtocolJson.encodeToString(snapshot),
-                    promptHash = snapshot.promptHash
-                )
+            ?: throw IllegalStateException("The Skill invocation user message was not persisted.")
+        dao.insertInvocation(
+            MessageTextSkillInvocation(
+                userMessageId = persistedUserMessage.id,
+                chatId = savedChatRoom.id,
+                snapshotSchemaVersion = snapshot.schemaVersion,
+                snapshotJson = toolProtocolJson.encodeToString(snapshot),
+                promptHash = snapshot.promptHash
             )
-            savedChatRoom
-        }
-        indexVisualAssetsForChat(savedChat.id)
-        enqueueHistoryReconciliation(savedChat.id)
-        return savedChat
+        )
+        indexVisualAssetsForChat(savedChatRoom.id)
+        enqueueHistoryReconciliation(savedChatRoom.id)
+        return savedChatRoom
     }
-
-    private suspend fun <T> runInChatTransaction(block: suspend () -> T): T =
-        chatDatabaseV2?.withTransaction { block() } ?: block()
 
     override suspend fun duplicateChatV2(chatRoom: ChatRoomV2): ChatRoomV2 {
         val duplicatedTitle = "${chatRoom.title}（副本）".take(50)
         val duplicatedChatId = chatRoomV2Dao.addChatRoom(
-            ChatRoomV2(
-                title = duplicatedTitle,
-                enabledPlatform = chatRoom.enabledPlatform
-            )
+            ChatRoomV2(title = duplicatedTitle, enabledPlatform = chatRoom.enabledPlatform)
         ).toInt()
-
         val messages = fetchMessagesV2(chatRoom.id).map { message ->
-            message.copy(
-                id = 0,
-                chatId = duplicatedChatId,
-                linkedMessageId = 0
-            )
+            message.copy(id = 0, chatId = duplicatedChatId, linkedMessageId = 0)
         }
-        if (messages.isNotEmpty()) {
-            messageV2Dao.addMessages(*messages.toTypedArray())
-        }
+        if (messages.isNotEmpty()) messageV2Dao.addMessages(*messages.toTypedArray())
         indexVisualAssetsForChat(duplicatedChatId)
-
-        val chatPlatformModels = fetchChatPlatformModels(chatRoom.id)
-        saveChatPlatformModels(duplicatedChatId, chatPlatformModels)
+        saveChatPlatformModels(duplicatedChatId, fetchChatPlatformModels(chatRoom.id))
         enqueueHistoryReconciliation(duplicatedChatId)
-
-        return chatRoom.copy(
+        val duplicated = chatRoom.copy(
             id = duplicatedChatId,
             title = duplicatedTitle,
+            activeBranchHeadId = 0,
             createdAt = System.currentTimeMillis() / 1000,
             updatedAt = System.currentTimeMillis() / 1000
         )
+        accountSyncLocalRecorder?.recordChat(duplicated)
+        return duplicated
     }
 
     override suspend fun deleteChats(chatRooms: List<ChatRoom>) {
@@ -4133,6 +4193,7 @@ class ChatRepositoryImpl @Inject constructor(
 
     override suspend fun deleteChatsV2(chatRooms: List<ChatRoomV2>) {
         chatRooms.forEach { chatHistoryIndexCoordinator?.invalidateDeletedChat(it.id) }
+        chatRooms.forEach { accountSyncLocalRecorder?.deleteChat(it) }
         chatRoomV2Dao.deleteChatRooms(*chatRooms.toTypedArray())
         runCatching { visualAssetGarbageCollector?.collect() }
     }
@@ -4192,6 +4253,9 @@ class ChatRepositoryImpl @Inject constructor(
     override suspend fun fetchTextSkillInvocation(userMessageId: Int): TextSkillInvocationSnapshot? =
         textSkillDao?.loadInvocation(userMessageId)
             ?.let { record -> runCatching { toolProtocolJson.decodeFromString<TextSkillInvocationSnapshot>(record.snapshotJson) }.getOrNull() }
+
+    private suspend fun <T> runInChatTransaction(block: suspend () -> T): T =
+        chatDatabaseV2?.withTransaction { block() } ?: block()
 
     private suspend fun enqueueHistoryReconciliation(chatId: Int) {
         val coordinator = chatHistoryIndexCoordinator ?: return
@@ -5139,3 +5203,10 @@ private fun List<MessageV2>.approvalChatId(): Int = lastOrNull()?.chatId?.takeIf
 private fun List<MessageV2>.memoryTurnKey(): String? = lastOrNull()
     ?.takeIf { message -> message.id > 0 && message.chatId > 0 }
     ?.let { message -> "chat:${message.chatId}:user:${message.id}" }
+
+private fun sameBranchHead(candidate: MessageV2, head: MessageV2?): Boolean {
+    if (head == null || candidate.platformType != null) return false
+    if (head.id > 0) return candidate.id == head.id
+    return candidate.content == head.content && candidate.createdAt == head.createdAt &&
+        candidate.linkedMessageId == head.linkedMessageId && candidate.attachments == head.attachments
+}

@@ -17,7 +17,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -89,6 +91,12 @@ class ScheduledReplyInstrumentedTest {
                     assertEquals(listOf("Echo $marker", reply), messages.map { it.content })
                     assertEquals("已完成", store.get(marker)?.lastStatus)
                     assertEquals(null, store.get(marker)?.nextRunAt)
+                    val history = db.scheduledTaskRunDao().observe(marker).first()
+                    assertEquals(1, history.size)
+                    assertEquals("已完成", history.single().status)
+                    assertEquals(reply, history.single().resultText)
+                    assertEquals(null, history.single().error)
+                    assertTrue(history.single().finishedAt != null)
                     assertEquals(null, store.claim(marker, requireNotNull(task.nextRunAt)))
                 } finally {
                     db.scheduledTaskDao().delete(roomId, marker)

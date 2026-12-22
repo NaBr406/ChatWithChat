@@ -89,6 +89,7 @@ class HomeViewModel @Inject constructor(
         val isSelectionMode: Boolean = false,
         val isSearchMode: Boolean = false,
         val selectedChats: List<Boolean> = listOf(),
+        val selectedCloudThreadIds: Set<String> = emptySet(),
         val showDeleteWarningDialog: Boolean = false
     )
 
@@ -224,6 +225,20 @@ class HomeViewModel @Inject constructor(
 
     fun disableSelectionMode() {
         resetDrawerSelection()
+    }
+
+    fun toggleCloudThreadSelection(threadId: String) {
+        if (threadId.isBlank()) return
+        _chatListState.update { state ->
+            val next = state.selectedCloudThreadIds.toMutableSet().apply {
+                if (!add(threadId)) remove(threadId)
+            }
+            state.copy(selectedCloudThreadIds = next)
+        }
+    }
+
+    fun clearCloudThreadSelection() {
+        _chatListState.update { it.copy(selectedCloudThreadIds = emptySet()) }
     }
 
     fun resetDrawerSelection() {
@@ -395,7 +410,8 @@ internal fun HomeViewModel.ChatListState.withChats(newChats: List<ChatRoomV2>): 
 internal fun resetDrawerSelectionState(state: HomeViewModel.ChatListState): HomeViewModel.ChatListState = state.copy(
     selectedChats = List(state.chats.size) { false },
     isSelectionMode = false,
-    showDeleteWarningDialog = false
+    showDeleteWarningDialog = false,
+    selectedCloudThreadIds = emptySet()
 )
 
 internal fun shouldResetSelectionAfterDrawerTransition(

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.Scaffold
@@ -36,6 +37,7 @@ import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
 import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
+import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudSyncConflict
 import kotlinx.coroutines.launch
 
 @Composable
@@ -44,9 +46,11 @@ internal fun AccountSyncScreen(onBack: () -> Unit) {
     val state by session.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var showMigrationDetail by remember(state.accountEpoch) { mutableStateOf(false) }
+    var selectedConflict by remember { mutableStateOf<MainCloudSyncConflict?>(null) }
+    var selectedIssue by remember { mutableStateOf<cn.nabr.chatwithchat.data.database.entity.AccountSyncMaterializationIssue?>(null) }
 
-    LaunchedEffect(state.connected) {
-        if (!state.connected) onBack()
+    LaunchedEffect(state.connected, state.accountEpoch) {
+        if (!state.connected) onBack() else session.refreshSyncProblems()
     }
 
     val refreshAll = {
@@ -55,6 +59,7 @@ internal fun AccountSyncScreen(onBack: () -> Unit) {
         if (state.accountSkillsAvailable) {
             scope.launch { runCatching { session.reloadAccountSkills() } }
         }
+        session.refreshSyncProblems()
     }
 
     Scaffold(
@@ -166,8 +171,92 @@ internal fun AccountSyncScreen(onBack: () -> Unit) {
                 }
             }
 
+            if (state.syncConflicts.isNotEmpty() || state.syncMaterializationIssues.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                AccountGroupContainer {
+                    if (state.syncConflicts.isNotEmpty()) {
+                        AccountGroupRow(
+                            title = stringResource(R.string.account_sync_conflicts),
+                            leadingIcon = Icons.Outlined.ErrorOutline,
+                            statusText = stringResource(R.string.account_sync_count_items, state.syncConflicts.size),
+                            showChevron = false
+                        )
+                        state.syncConflicts.forEach { conflict ->
+                            AccountGroupDivider(hasLeadingIcon = true)
+                            AccountGroupRow(
+                                title = syncProblemResourceLabel(conflict.resourceType, conflict.resourceId),
+                                statusText = stringResource(R.string.account_sync_conflict_pending),
+                                onClick = { selectedConflict = conflict }
+                            )
+                        }
+                    }
+                    if (state.syncMaterializationIssues.isNotEmpty()) {
+                        if (state.syncConflicts.isNotEmpty()) AccountGroupDivider(hasLeadingIcon = true)
+                        AccountGroupRow(
+                            title = stringResource(R.string.account_sync_materialization_issues),
+                            leadingIcon = Icons.Outlined.ErrorOutline,
+                            statusText = stringResource(R.string.account_sync_count_items, state.syncMaterializationIssues.size),
+                            showChevron = false
+                        )
+                        state.syncMaterializationIssues.forEach { issue ->
+                            AccountGroupDivider(hasLeadingIcon = true)
+                            AccountGroupRow(
+                                title = syncProblemResourceLabel(issue.resourceType, issue.resourceId),
+                                statusText = syncIssueShortLabel(issue.reason),
+                                onClick = { selectedIssue = issue }
+                            )
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(28.dp))
         }
+    }
+
+    if (selectedConflict != null) {
+        val conflict = selectedConflict!!
+        HigActionDialog(
+            title = stringResource(R.string.account_sync_conflict_title),
+            message = stringResource(
+                R.string.account_sync_conflict_message,
+                syncProblemResourceLabel(conflict.resourceType, conflict.resourceId)
+            ),
+            detail = stringResource(R.string.account_sync_conflict_detail, conflict.reason),
+            primaryActionLabel = stringResource(R.string.account_sync_accept_remote),
+            onPrimaryAction = {
+                selectedConflict = null
+                session.resolveSyncConflict(conflict.opId, cn.nabr.chatwithchat.data.cloud.AccountSyncConflictResolution.ACCEPT_REMOTE)
+            },
+            secondaryActionLabel = stringResource(R.string.account_sync_keep_local),
+            onSecondaryAction = {
+                selectedConflict = null
+                session.resolveSyncConflict(conflict.opId, cn.nabr.chatwithchat.data.cloud.AccountSyncConflictResolution.KEEP_LOCAL)
+            },
+            isPrimaryActionEnabled = !state.syncProblemsBusy,
+            onDismissRequest = { selectedConflict = null }
+        )
+    }
+
+    if (selectedIssue != null) {
+        val issue = selectedIssue!!
+        HigActionDialog(
+            title = stringResource(R.string.account_sync_materialization_issue_title),
+            message = syncIssueMessage(issue.reason),
+            detail = stringResource(R.string.account_sync_issue_detail, issue.resourceType, issue.resourceId),
+            primaryActionLabel = stringResource(R.string.account_sync_retry_materialization),
+            onPrimaryAction = {
+                selectedIssue = null
+                session.retryMaterializationIssue(issue)
+            },
+            secondaryActionLabel = stringResource(R.string.account_sync_ignore_issue),
+            onSecondaryAction = {
+                selectedIssue = null
+                session.ignoreMaterializationIssue(issue)
+            },
+            isPrimaryActionEnabled = !state.syncProblemsBusy,
+            onDismissRequest = { selectedIssue = null }
+        )
     }
 
     if (showMigrationDetail && state.legacyPending) {
@@ -193,4 +282,35 @@ internal fun AccountSyncScreen(onBack: () -> Unit) {
             onDismissRequest = { showMigrationDetail = false }
         )
     }
+}
+
+@Composable
+private fun syncProblemResourceLabel(resourceType: String, resourceId: String): String {
+    val label = when (resourceType) {
+        "thread" -> stringResource(R.string.account_sync_resource_thread)
+        "message_version" -> stringResource(R.string.account_sync_resource_message)
+        "attachment" -> stringResource(R.string.account_sync_resource_attachment)
+        "tool" -> stringResource(R.string.account_sync_resource_tool)
+        "scheduled_task" -> stringResource(R.string.account_sync_resource_task)
+        else -> resourceType
+    }
+    return "$label · ${resourceId.take(8)}"
+}
+
+@Composable
+private fun syncIssueShortLabel(reason: String): String = when (reason) {
+    "attachment_reference_requires_local_file_materialization", "remote_attachment_reference_only" ->
+        stringResource(R.string.account_sync_issue_attachment_short)
+    "hosted_mcp_reference_requires_local_credentials", "remote_tool_events_not_materialized" ->
+        stringResource(R.string.account_sync_issue_tool_short)
+    else -> stringResource(R.string.account_sync_issue_unavailable_short)
+}
+
+@Composable
+private fun syncIssueMessage(reason: String): String = when (reason) {
+    "attachment_reference_requires_local_file_materialization", "remote_attachment_reference_only" ->
+        stringResource(R.string.account_sync_issue_attachment_message)
+    "hosted_mcp_reference_requires_local_credentials", "remote_tool_events_not_materialized" ->
+        stringResource(R.string.account_sync_issue_tool_message)
+    else -> stringResource(R.string.account_sync_issue_generic_message)
 }

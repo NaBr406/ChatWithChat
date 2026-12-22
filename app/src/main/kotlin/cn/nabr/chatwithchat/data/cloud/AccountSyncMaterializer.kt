@@ -1,0 +1,251 @@
+package cn.nabr.chatwithchat.data.cloud
+
+import androidx.room.withTransaction
+import cn.nabr.chatwithchat.data.database.ChatDatabaseV2
+import cn.nabr.chatwithchat.data.database.dao.AccountSyncDao
+import cn.nabr.chatwithchat.data.database.dao.MessageV2Dao
+import cn.nabr.chatwithchat.data.database.entity.AccountSyncBinding
+import cn.nabr.chatwithchat.data.database.entity.AccountSyncMaterializationIssue
+import cn.nabr.chatwithchat.data.database.entity.AccountSyncRemote
+import cn.nabr.chatwithchat.data.database.entity.AccountSyncResourceBinding
+import cn.nabr.chatwithchat.data.database.entity.ChatRoomV2
+import cn.nabr.chatwithchat.data.database.entity.MessageV2
+import cn.nabr.chatwithchat.data.schedule.ChatScheduledTask
+import cn.nabr.chatwithchat.data.schedule.ChatTaskStore
+import java.time.Instant
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
+
+@Singleton
+class AccountSyncMaterializer @Inject constructor(
+    private val database: ChatDatabaseV2,
+    private val syncDao: AccountSyncDao,
+    private val messageDao: MessageV2Dao,
+    private val taskStore: ChatTaskStore
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    suspend fun retryIssue(accountKey: String, issue: AccountSyncMaterializationIssue): Boolean {
+        syncDao.deleteMaterializationIssue(accountKey, issue.resourceType, issue.resourceId, issue.remoteSeq)
+        val remote = syncDao.remoteById(accountKey, issue.resourceType, issue.resourceId)
+        if (remote == null || remote.seq != issue.remoteSeq) return false
+        apply(accountKey, listOf(remote))
+        return syncDao.materializationIssue(accountKey, issue.resourceType, issue.resourceId, issue.remoteSeq) == null
+    }
+
+    suspend fun apply(accountKey: String, changes: List<AccountSyncRemote>) {
+        if (changes.isEmpty()) return
+        val threads = changes.filter { it.resourceType == "thread" }
+        val messages = changes.filter { it.resourceType == "message_version" }
+        if (threads.isNotEmpty() || messages.isNotEmpty()) {
+            database.withTransaction {
+                threads.forEach { applyThread(accountKey, it) }
+                messages.forEach { applyMessage(accountKey, it) }
+            }
+        }
+        changes.filter { it.resourceType == "scheduled_task" }.forEach { applyScheduledTask(accountKey, it) }
+        changes.filter { it.resourceType == "attachment" }.forEach {
+            if (it.operation == "delete") remove(accountKey, it.resourceType, it.resourceId)
+            else issue(it, accountKey, "attachment_reference_requires_local_file_materialization")
+        }
+        changes.filter { it.resourceType == "tool" }.forEach {
+            if (it.operation == "delete") remove(accountKey, it.resourceType, it.resourceId)
+            else issue(it, accountKey, "hosted_mcp_reference_requires_local_credentials")
+        }
+    }
+
+    /** Removes exactly one remote resource without creating a local outbox operation. */
+    suspend fun remove(accountKey: String, resourceType: String, resourceId: String) {
+        when (resourceType) {
+            "thread" -> database.withTransaction {
+                syncDao.bindingForResource(accountKey, resourceType, resourceId)?.let { binding ->
+                    database.chatRoomDao().getChatRoom(binding.localChatId)?.let { chatRoom ->
+                        database.chatRoomDao().deleteChatRooms(chatRoom)
+                    }
+                    syncDao.deleteBindingForResource(accountKey, resourceType, resourceId)
+                }
+            }
+            "message_version" -> database.withTransaction {
+                syncDao.resourceBinding(accountKey, resourceType, resourceId)?.localMessageId?.let { messageId ->
+                    messageDao.getMessage(messageId)?.let { messageDao.deleteMessages(it) }
+                }
+                syncDao.deleteResourceBinding(accountKey, resourceType, resourceId)
+            }
+            "scheduled_task" -> taskStore.removeMaterializedRemote(resourceId)
+            else -> {
+                syncDao.deleteBindingForResource(accountKey, resourceType, resourceId)
+                syncDao.deleteResourceBinding(accountKey, resourceType, resourceId)
+            }
+        }
+        syncDao.deleteMaterializationIssuesForResource(accountKey, resourceType, resourceId)
+    }
+
+    private suspend fun applyThread(accountKey: String, change: AccountSyncRemote) {
+        val binding = syncDao.bindingForResource(accountKey, "thread", change.resourceId)
+        if (change.operation == "delete") {
+            remove(accountKey, "thread", change.resourceId)
+            return
+        }
+        val value = parseObject(change, accountKey) ?: return
+        val title = value["title"]?.jsonPrimitive?.content?.replace('\u0000', ' ')?.take(50)
+        if (title.isNullOrBlank()) {
+            issue(change, accountKey, "thread_missing_title")
+            return
+        }
+        val localRoom = binding?.let { database.chatRoomDao().getChatRoom(it.localChatId) }
+        if (localRoom != null) {
+            if (localRoom.title != title) database.chatRoomDao().updateChatRoomTitle(localRoom.id, title)
+        } else {
+            val localId = database.chatRoomDao().addChatRoom(
+                ChatRoomV2(title = title, enabledPlatform = emptyList())
+            ).toInt()
+            syncDao.saveBinding(AccountSyncBinding(accountKey, localId, "thread", change.resourceId))
+        }
+    }
+
+    private suspend fun applyMessage(accountKey: String, change: AccountSyncRemote) {
+        val binding = syncDao.resourceBinding(accountKey, "message_version", change.resourceId)
+        if (change.operation == "delete") {
+            remove(accountKey, "message_version", change.resourceId)
+            return
+        }
+        val value = parseObject(change, accountKey) ?: return
+        val threadId = value["threadId"]?.jsonPrimitive?.content
+        val thread = threadId?.let { syncDao.bindingForResource(accountKey, "thread", it) }
+        if (thread == null) {
+            issue(change, accountKey, "message_version_missing_local_thread")
+            return
+        }
+        val text = value["text"]?.jsonPrimitive?.content?.replace('\u0000', ' ') ?: ""
+        val input = value["input"]?.jsonPrimitive?.content?.replace('\u0000', ' ').orEmpty()
+        val reasoning = value["detail"]?.jsonObject?.get("reasoning")?.jsonPrimitive?.content
+            ?.replace('\u0000', ' ').orEmpty()
+        val model = value["modelConfigId"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "cloud"
+        val localMessageId = binding?.localMessageId
+        val local = if (localMessageId != null) messageDao.getMessage(localMessageId) else null
+        if (local != null) {
+            messageDao.editMessages(local.copy(content = text, thoughts = reasoning, platformType = model))
+        } else {
+            val userId = if (input.isBlank()) {
+                0
+            } else {
+                messageDao.addMessage(
+                    MessageV2(chatId = thread.localChatId, content = input, platformType = null)
+                ).toInt()
+            }
+            val localId = messageDao.addMessage(
+                MessageV2(
+                    chatId = thread.localChatId,
+                    content = text,
+                    thoughts = reasoning,
+                    linkedMessageId = userId,
+                    platformType = model,
+                    createdAt = change.modifiedAt.toEpochSecondOrNow()
+                )
+            ).toInt()
+            syncDao.saveResourceBinding(
+                AccountSyncResourceBinding(
+                    accountKey = accountKey,
+                    resourceType = "message_version",
+                    resourceId = change.resourceId,
+                    localChatId = thread.localChatId,
+                    localMessageId = localId
+                )
+            )
+        }
+        val detail = value["detail"]?.jsonObject
+        if (detail?.get("attachments")?.jsonArray?.isNotEmpty() == true) {
+            issue(change, accountKey, "remote_attachment_reference_only", detail.toString())
+        }
+        if (detail?.get("toolEvents")?.jsonArray?.isNotEmpty() == true) {
+            issue(change, accountKey, "remote_tool_events_not_materialized", detail.toString())
+        }
+    }
+
+    private suspend fun applyScheduledTask(accountKey: String, change: AccountSyncRemote) {
+        if (change.operation == "delete") {
+            remove(accountKey, "scheduled_task", change.resourceId)
+            return
+        }
+        val value = parseObject(change, accountKey) ?: return
+        val taskId = value["id"]?.jsonPrimitive?.content
+        val threadId = value["threadId"]?.jsonPrimitive?.content
+        if (taskId != change.resourceId || runCatching { UUID.fromString(taskId) }.isFailure) {
+            issue(change, accountKey, "scheduled_task_invalid_id")
+            return
+        }
+        val thread = threadId?.let { syncDao.bindingForResource(accountKey, "thread", it) }
+        if (thread == null) {
+            issue(change, accountKey, "scheduled_task_missing_local_thread")
+            return
+        }
+        val prompt = value["prompt"]?.jsonPrimitive?.content?.replace('\u0000', ' ')
+        val schedule = value["schedule"]?.jsonPrimitive?.content?.replace('\u0000', ' ')
+        val zoneId = value["timezone"]?.jsonPrimitive?.content
+        if (prompt.isNullOrBlank() || schedule.isNullOrBlank() || zoneId.isNullOrBlank()) {
+            issue(change, accountKey, "scheduled_task_missing_required_value")
+            return
+        }
+        val enabled = value["enabled"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: false
+        val status = value["status"]?.jsonPrimitive?.content.orEmpty()
+        val task = ChatScheduledTask(
+            taskId = taskId,
+            chatId = thread.localChatId,
+            title = prompt.take(200),
+            prompt = prompt.take(8000),
+            schedule = schedule.take(128),
+            zoneId = zoneId,
+            enabled = enabled,
+            nextRunAt = value["nextRunAt"]?.jsonPrimitive?.contentOrNull?.toEpochSecondOrNull(),
+            lastRunAt = value["lastRunAt"]?.jsonPrimitive?.contentOrNull?.toEpochSecondOrNull(),
+            lastStatus = when (status) {
+                "running" -> ChatTaskStore.RUNNING
+                "failed" -> "failed"
+                "paused" -> "paused"
+                else -> null
+            }
+        )
+        taskStore.applyMaterializedRemote(task)
+    }
+
+    private suspend fun parseObject(change: AccountSyncRemote, accountKey: String): JsonObject? = try {
+        requireNotNull(change.valueJson) { "missing value" }
+        json.parseToJsonElement(change.valueJson).jsonObject
+    } catch (_: Exception) {
+        issue(change, accountKey, "sync_value_is_not_an_object")
+        null
+    }
+
+    private suspend fun issue(
+        change: AccountSyncRemote,
+        accountKey: String,
+        reason: String,
+        valueJson: String? = change.valueJson
+    ) {
+        // Ignore is a durable user choice. Replaying the same remote sequence must not
+        // silently reopen an item the user explicitly dismissed.
+        if (syncDao.materializationIssue(accountKey, change.resourceType, change.resourceId, change.seq)?.resolved == true) return
+        syncDao.saveMaterializationIssue(
+            AccountSyncMaterializationIssue(
+                accountKey = accountKey,
+                resourceType = change.resourceType,
+                resourceId = change.resourceId,
+                remoteSeq = change.seq,
+                reason = reason,
+                valueJson = valueJson
+            )
+        )
+    }
+
+    private fun String.toEpochSecondOrNull(): Long? = runCatching { Instant.parse(this).epochSecond }.getOrNull()
+
+    private fun String.toEpochSecondOrNow(): Long = toEpochSecondOrNull() ?: System.currentTimeMillis() / 1000
+}

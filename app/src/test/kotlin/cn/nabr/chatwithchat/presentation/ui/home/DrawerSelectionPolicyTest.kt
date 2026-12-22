@@ -14,6 +14,7 @@ class DrawerSelectionPolicyTest {
             isSelectionMode = true,
             isSearchMode = true,
             selectedChats = listOf(true, false),
+            selectedCloudThreadIds = setOf("cloud-a"),
             showDeleteWarningDialog = true
         )
 
@@ -22,6 +23,7 @@ class DrawerSelectionPolicyTest {
         assertFalse(reset.isSelectionMode)
         assertTrue(reset.selectedChats.none { it })
         assertFalse(reset.showDeleteWarningDialog)
+        assertTrue(reset.selectedCloudThreadIds.isEmpty())
         assertTrue(reset.isSearchMode)
     }
 
@@ -43,13 +45,15 @@ class DrawerSelectionPolicyTest {
         val state = HomeViewModel.ChatListState(
             chats = listOf(chatRoom(id = 1), chatRoom(id = 2), chatRoom(id = 3)),
             isSelectionMode = true,
-            selectedChats = listOf(false, true, false)
+            selectedChats = listOf(false, true, false),
+            selectedCloudThreadIds = setOf("cloud-a")
         )
 
         val reloaded = state.withChats(listOf(chatRoom(id = 3), chatRoom(id = 2)))
 
         assertEquals(listOf(false, true), reloaded.selectedChats)
         assertTrue(reloaded.isSelectionMode)
+        assertEquals(setOf("cloud-a"), reloaded.selectedCloudThreadIds)
     }
 
     private fun chatRoom(id: Int) = ChatRoomV2(

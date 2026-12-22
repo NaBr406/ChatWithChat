@@ -7,6 +7,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import cn.nabr.chatwithchat.data.mcp.McpToolRegistrar
 import cn.nabr.chatwithchat.data.notification.AppNotificationManager
 import cn.nabr.chatwithchat.data.schedule.ChatTaskStore
+import cn.nabr.chatwithchat.data.cloud.AccountSyncWorkScheduler
 import cn.nabr.chatwithchat.di.ApplicationScope
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,9 @@ class ChatWithChatApp : Application() {
     lateinit var chatTaskStore: ChatTaskStore
 
     @Inject
+    lateinit var accountSyncWorkScheduler: AccountSyncWorkScheduler
+
+    @Inject
     lateinit var mcpToolRegistrar: McpToolRegistrar
 
     @Inject
@@ -36,8 +40,19 @@ class ChatWithChatApp : Application() {
         super.onCreate()
         appNotificationManager.ensureChannels()
         applicationScope.launch {
+            accountSyncWorkScheduler.schedule()
+        }
+        applicationScope.launch {
             try {
-                chatTaskStore.restorePendingWork()
+                chatTaskStore.restorePendingWork().forEach { task ->
+                    appNotificationManager.showScheduledFailure(
+                        taskId = task.taskId,
+                        title = task.title,
+                        error = cn.nabr.chatwithchat.data.schedule.ChatTaskStore.STATUS_INTERRUPTED,
+                        chatId = task.chatId,
+                        allowRetry = true
+                    )
+                }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

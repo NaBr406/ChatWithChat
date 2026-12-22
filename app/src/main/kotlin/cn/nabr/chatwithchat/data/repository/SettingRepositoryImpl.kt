@@ -131,8 +131,7 @@ class SettingRepositoryImpl @Inject constructor(
         return LastSelectedModel(platformUid = platformUid, model = model, reasoningMode = reasoningMode)
     }
 
-    // Do not rewrite old user preferences; this is an effective runtime cutover.
-    override suspend fun fetchMemoryEnabled(): Boolean = false
+    override suspend fun fetchMemoryEnabled(): Boolean = settingDataSource.getMemoryEnabled() ?: false
 
     override suspend fun fetchMemoryModelPreference(): MemoryModelPreference =
         settingDataSource.getMemoryModelPreference()
@@ -244,7 +243,9 @@ class SettingRepositoryImpl @Inject constructor(
         settingDataSource.updateLastSelectedModel(sanitizedPlatformUid, sanitizedModel, reasoningMode.storageValue)
     }
 
-    override suspend fun updateMemoryEnabled(enabled: Boolean) = Unit
+    override suspend fun updateMemoryEnabled(enabled: Boolean) {
+        settingDataSource.updateMemoryEnabled(enabled)
+    }
 
     override suspend fun updateMemoryModelPreference(preference: MemoryModelPreference) {
         val normalized = when (preference) {

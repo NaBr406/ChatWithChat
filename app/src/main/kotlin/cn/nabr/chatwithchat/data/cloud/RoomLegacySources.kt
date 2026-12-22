@@ -17,6 +17,9 @@ import javax.inject.Inject
 internal interface LegacyMigrationEntryPoint {
     fun legacySources(): RoomLegacySources
     fun accountConnections(): AccountConnections
+    fun accountSyncDao(): cn.nabr.chatwithchat.data.database.dao.AccountSyncDao
+    fun accountSyncLocalRecorder(): AccountSyncLocalRecorder
+    fun accountSyncMaterializer(): AccountSyncMaterializer
 }
 
 internal class RoomLegacySources @Inject constructor(

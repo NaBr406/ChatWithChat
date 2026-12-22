@@ -2,7 +2,9 @@ package cn.nabr.chatwithchat.presentation.ui.chat
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import cn.nabr.chatwithchat.data.notification.ScheduledTaskAttentionStore
 import cn.nabr.chatwithchat.data.schedule.ChatScheduledTask
+import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskRun
 import cn.nabr.chatwithchat.data.schedule.ChatTaskStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -12,8 +14,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 @HiltViewModel
-class ChatTasksViewModel @Inject constructor(private val store: ChatTaskStore) : ViewModel() {
+class ChatTasksViewModel @Inject constructor(
+    private val store: ChatTaskStore,
+    private val attention: ScheduledTaskAttentionStore
+) : ViewModel() {
     fun observe(chatId: Int?) = store.observe(chatId)
+    fun observeRuns(taskId: String) = store.observeRuns(taskId)
+    val unreadTaskIds = attention.unreadTaskIds
+
+    fun markAttentionRead(taskId: String) {
+        attention.markRead(taskId)
+    }
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
 

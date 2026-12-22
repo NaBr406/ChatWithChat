@@ -27,6 +27,18 @@ class SettingDataSourceImplTest {
     }
 
     @Test
+    fun `memory enabled preference persists and can be toggled`() = runBlocking {
+        val dataStore = InMemoryPreferencesDataStore()
+        val dataSource = SettingDataSourceImpl(dataStore)
+
+        assertEquals(null, dataSource.getMemoryEnabled())
+        dataSource.updateMemoryEnabled(true)
+        assertEquals(true, SettingDataSourceImpl(dataStore).getMemoryEnabled())
+        dataSource.updateMemoryEnabled(false)
+        assertEquals(false, SettingDataSourceImpl(dataStore).getMemoryEnabled())
+    }
+
+    @Test
     fun `memory model preference persists and clears its fixed pair atomically`() = runBlocking {
         val dataStore = InMemoryPreferencesDataStore()
         val dataSource = SettingDataSourceImpl(dataStore)

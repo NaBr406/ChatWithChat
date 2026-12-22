@@ -1,6 +1,8 @@
 package cn.nabr.chatwithchat.presentation.ui.chat
 
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -8,16 +10,22 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -31,6 +39,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
+import cn.nabr.chatwithchat.data.cloud.CloudAccountArchive
+import cn.nabr.chatwithchat.data.cloud.CloudArchiveSummary
+import cn.nabr.chatwithchat.data.cloud.encodeCloudArchiveText
+import cn.nabr.chatwithchat.data.cloud.parseCloudArchiveText
 import cn.nabr.chatwithchat.data.database.entity.ChatRoomV2
 import cn.nabr.chatwithchat.data.textskill.PendingTextSkillSelection
 import cn.nabr.chatwithchat.presentation.common.LegacyMigrationProgress
@@ -44,14 +56,21 @@ import cn.nabr.chatwithchat.presentation.ui.home.modelsOrEmpty
 import cn.nabr.chatwithchat.presentation.ui.home.shouldResetSelectionAfterDrawerTransition
 import java.util.UUID
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 抽屉和它身后的聊天页在同一个窗口里，因此 IME insets 是全窗口共享的：抽屉里的搜索框弹出键盘时，
  * 聊天页若照常响应，输入框会跟着一起上浮。抽屉打开（含开合动画）期间该值为 true，聊天页据此忽略键盘。
  */
 internal val LocalChatDrawerImeSuppressed = compositionLocalOf { false }
+
+private data class PendingCloudArchiveImport(
+    val archive: CloudAccountArchive,
+    val summary: CloudArchiveSummary
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,6 +113,47 @@ fun ChatShellScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     val materialColors = settingsMaterialColors()
+    var showCloudDeleteWarning by remember { mutableStateOf(false) }
+    var pendingCloudArchiveImport by remember { mutableStateOf<PendingCloudArchiveImport?>(null) }
+    var pendingCloudArchiveExport by remember { mutableStateOf<String?>(null) }
+    val cloudArchiveExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val text = pendingCloudArchiveExport
+        pendingCloudArchiveExport = null
+        if (uri == null || text == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { output ->
+                output.write(text.toByteArray(Charsets.UTF_8))
+            } ?: error("Unable to open export destination")
+        }.onSuccess {
+            Toast.makeText(context, context.getString(R.string.cloud_archive_exported), Toast.LENGTH_SHORT).show()
+        }.onFailure {
+            Toast.makeText(context, context.getString(R.string.cloud_archive_export_failed), Toast.LENGTH_SHORT).show()
+        }
+    }
+    val cloudArchiveImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val text = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val bytes = input.readBytes()
+                        if (bytes.size > 2_000_000) error("Cloud archive is too large")
+                        bytes.toString(Charsets.UTF_8)
+                    } ?: error("Unable to open archive")
+                }
+                val archive = parseCloudArchiveText(text)
+                session.previewCloudArchive(archive) { summary ->
+                    pendingCloudArchiveImport = PendingCloudArchiveImport(archive, summary)
+                }
+            }.onFailure {
+                Toast.makeText(context, context.getString(R.string.cloud_archive_import_failed), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     // 打开中、已打开、关闭中三个阶段都算抽屉持有键盘：这期间聊天页都不该跟着 IME 变形。
     val drawerImeSuppressed = drawerState.currentValue == DrawerValue.Open ||
         drawerState.targetValue == DrawerValue.Open
@@ -105,6 +165,17 @@ fun ChatShellScreen(
 
     fun closeDrawer() {
         scope.launch { drawerState.close() }
+    }
+
+    fun exportCloudArchive(selectedThreadIds: Set<String>) {
+        session.exportSelectedThreads(selectedThreadIds) { archive ->
+            pendingCloudArchiveExport = encodeCloudArchiveText(archive)
+            cloudArchiveExportLauncher.launch("cwc-cloud-archive.json")
+        }
+    }
+
+    fun importCloudArchive() {
+        cloudArchiveImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
     }
 
     fun startNewChat(
@@ -248,6 +319,23 @@ fun ChatShellScreen(
                     cloudHistory = cloud.threads.map { thread ->
                         CloudHistoryEntry(thread.id, thread.title, thread.archived, cloud.generating && cloud.conversationId == thread.id)
                     },
+                    selectedCloudThreadIds = chatListState.selectedCloudThreadIds,
+                    onCloudLongClick = homeViewModel::toggleCloudThreadSelection,
+                    onCloudSelected = homeViewModel::toggleCloudThreadSelection,
+                    onCloudArchiveSelected = {
+                        session.archiveSelectedThreads(chatListState.selectedCloudThreadIds) {
+                            homeViewModel.clearCloudThreadSelection()
+                        }
+                    },
+                    onCloudRestoreSelected = {
+                        session.restoreSelectedThreads(chatListState.selectedCloudThreadIds) {
+                            homeViewModel.clearCloudThreadSelection()
+                        }
+                    },
+                    onCloudDeleteSelected = { showCloudDeleteWarning = true },
+                    onCloudExportSelected = { exportCloudArchive(chatListState.selectedCloudThreadIds) },
+                    onCloudImport = ::importCloudArchive,
+                    cloudActionsAvailable = cloud.connected,
                     onCloudClick = open@{ id ->
                         val current = session.state.value
                         if (!current.connected || current.accountEpoch != cloud.accountEpoch || current.threads.none { it.id == id }) return@open
@@ -269,7 +357,10 @@ fun ChatShellScreen(
                         homeViewModel.selectChat(index)
                     },
                     onChatSelected = homeViewModel::selectChat,
-                    onCloseSelection = homeViewModel::disableSelectionMode,
+                    onCloseSelection = {
+                        homeViewModel.disableSelectionMode()
+                        homeViewModel.clearCloudThreadSelection()
+                    },
                     onDuplicateSelected = {
                         homeViewModel.duplicateSelectedChat()
                         Toast.makeText(context, context.getString(R.string.duplicated_chat), Toast.LENGTH_SHORT).show()
@@ -317,6 +408,50 @@ fun ChatShellScreen(
                 homeViewModel.deleteSelectedChats()
                 Toast.makeText(context, context.getString(R.string.deleted_chats, deletedChatRoomCount), Toast.LENGTH_SHORT).show()
                 homeViewModel.closeDeleteWarningDialog()
+            }
+        )
+    }
+
+    pendingCloudArchiveImport?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { pendingCloudArchiveImport = null },
+            title = { Text(stringResource(R.string.cloud_archive_import_preview_title)) },
+            text = {
+                Text(
+                    buildString {
+                        append(context.getString(R.string.cloud_archive_import_preview_summary, pending.summary.threads, pending.summary.runs))
+                        if (pending.summary.alreadyImported) {
+                            append("\n")
+                            append(context.getString(R.string.cloud_archive_import_already_imported))
+                        }
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingCloudArchiveImport = null
+                    session.importCloudArchive(pending.archive)
+                }) {
+                    Text(stringResource(R.string.cloud_archive_import_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCloudArchiveImport = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showCloudDeleteWarning) {
+        DeleteWarningDialog(
+            selectedCount = chatListState.selectedCloudThreadIds.size,
+            onDismissRequest = { showCloudDeleteWarning = false },
+            onConfirm = {
+                showCloudDeleteWarning = false
+                session.deleteSelectedThreads(chatListState.selectedCloudThreadIds) {
+                    homeViewModel.clearCloudThreadSelection()
+                }
             }
         )
     }

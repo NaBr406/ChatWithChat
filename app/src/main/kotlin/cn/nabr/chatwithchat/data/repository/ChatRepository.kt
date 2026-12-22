@@ -51,6 +51,12 @@ interface ChatRepository {
     fun generateDefaultChatTitle(messages: List<MessageV2>): String?
     suspend fun updateChatTitle(chatRoom: ChatRoomV2, title: String)
     suspend fun saveChat(chatRoom: ChatRoomV2, messages: List<MessageV2>, chatPlatformModels: Map<String, ChatPlatformConfig>): ChatRoomV2
+    suspend fun saveChatWithActiveBranch(
+        chatRoom: ChatRoomV2,
+        messages: List<MessageV2>,
+        chatPlatformModels: Map<String, ChatPlatformConfig>,
+        activeBranchHead: MessageV2?
+    ): ChatRoomV2 = saveChat(chatRoom, messages, chatPlatformModels)
     suspend fun saveChatWithTextSkillInvocation(
         chatRoom: ChatRoomV2,
         messages: List<MessageV2>,

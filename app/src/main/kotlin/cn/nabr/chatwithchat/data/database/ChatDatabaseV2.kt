@@ -4,6 +4,7 @@ import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import cn.nabr.chatwithchat.data.database.dao.AccountSyncDao
 import cn.nabr.chatwithchat.data.database.dao.ChatHistoryDao
 import cn.nabr.chatwithchat.data.database.dao.ChatPlatformModelV2Dao
 import cn.nabr.chatwithchat.data.database.dao.ChatRoomV2Dao
@@ -21,6 +22,12 @@ import cn.nabr.chatwithchat.data.database.dao.PlatformV2Dao
 import cn.nabr.chatwithchat.data.database.dao.StickerCatalogDao
 import cn.nabr.chatwithchat.data.database.dao.TextSkillDao
 import cn.nabr.chatwithchat.data.database.dao.VisualAssetDao
+import cn.nabr.chatwithchat.data.database.entity.AccountSyncBinding
+import cn.nabr.chatwithchat.data.database.entity.AccountSyncOutbox
+import cn.nabr.chatwithchat.data.database.entity.AccountSyncRemote
+import cn.nabr.chatwithchat.data.database.entity.AccountSyncMaterializationIssue
+import cn.nabr.chatwithchat.data.database.entity.AccountSyncResourceBinding
+import cn.nabr.chatwithchat.data.database.entity.AccountSyncState
 import cn.nabr.chatwithchat.data.database.entity.AssistantRevisionListConverter
 import cn.nabr.chatwithchat.data.database.entity.ChatAttachmentListConverter
 import cn.nabr.chatwithchat.data.database.entity.ChatHistoryBackfillCheckpointEntity
@@ -67,11 +74,20 @@ import cn.nabr.chatwithchat.data.database.entity.VisualAssetEntity
 import cn.nabr.chatwithchat.data.database.entity.VisualAssetProviderRefEntity
 import cn.nabr.chatwithchat.data.schedule.ChatScheduledTask
 import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskDao
+import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskRun
+import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskRunDao
 
 @Database(
     entities = [
+        AccountSyncBinding::class,
+        AccountSyncState::class,
+        AccountSyncOutbox::class,
+        AccountSyncRemote::class,
+        AccountSyncMaterializationIssue::class,
+        AccountSyncResourceBinding::class,
         ChatRoomV2::class,
         ChatScheduledTask::class,
+        ChatScheduledTaskRun::class,
         MessageV2::class,
         PlatformV2::class,
         PlatformModelV2::class,
@@ -109,8 +125,8 @@ import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskDao
         MessageVisualRefEntity::class,
         VisualAssetProviderRefEntity::class
     ],
-    version = 32,
-    autoMigrations = [AutoMigration(from = 30, to = 31), AutoMigration(from = 31, to = 32)],
+    version = 36,
+    autoMigrations = [AutoMigration(from = 30, to = 31), AutoMigration(from = 31, to = 32), AutoMigration(from = 32, to = 33), AutoMigration(from = 33, to = 34), AutoMigration(from = 34, to = 35), AutoMigration(from = 35, to = 36)],
     exportSchema = true
 )
 @TypeConverters(
@@ -124,7 +140,10 @@ import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskDao
 )
 abstract class ChatDatabaseV2 : RoomDatabase() {
 
+    abstract fun accountSyncDao(): AccountSyncDao
+
     abstract fun scheduledTaskDao(): ChatScheduledTaskDao
+    abstract fun scheduledTaskRunDao(): ChatScheduledTaskRunDao
     abstract fun platformDao(): PlatformV2Dao
     abstract fun chatRoomDao(): ChatRoomV2Dao
     abstract fun messageDao(): MessageV2Dao

@@ -182,6 +182,11 @@ fun ChatScreen(
     val messageEditSession by chatViewModel.messageEditSession.collectAsStateWithLifecycle()
     val isSelectTextSheetOpen by chatViewModel.isSelectTextSheetOpen.collectAsStateWithLifecycle()
     val contextRangeSheet by chatViewModel.contextRangeSheet.collectAsStateWithLifecycle()
+    var localBranchChoices by remember { mutableStateOf<List<MessageV2>>(emptyList()) }
+    var localBranchMenuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(chatRoom.id, groupedMessages.userMessages.size) {
+        localBranchChoices = chatViewModel.localBranchChoices()
+    }
     val isContextCompacted by chatViewModel.isContextCompacted.collectAsStateWithLifecycle()
     val isLoaded by chatViewModel.isLoaded.collectAsStateWithLifecycle()
     val selectedAttachments by chatViewModel.selectedAttachments.collectAsStateWithLifecycle()
@@ -250,6 +255,8 @@ fun ChatScreen(
             isMenuItemEnabled = !cloudRoom && chatRoom.id > 0,
             isContextCompacted = isContextCompacted,
             groupedMessages = groupedMessages,
+            localBranchChoices = localBranchChoices,
+            onSelectLocalBranch = chatViewModel::selectLocalBranch,
             indexStates = indexStates,
             loadingStates = loadingStates,
             thinkingSlots = thinkingSlots,
@@ -455,6 +462,8 @@ internal fun ChatContent(
     isMenuItemEnabled: Boolean,
     isContextCompacted: Boolean,
     groupedMessages: ChatViewModel.GroupedMessages,
+    localBranchChoices: List<MessageV2> = emptyList(),
+    onSelectLocalBranch: (Int) -> Unit = {},
     indexStates: List<Int>,
     loadingStates: List<ChatViewModel.LoadingState>,
     thinkingSlots: Set<String> = emptySet(),
@@ -524,6 +533,7 @@ internal fun ChatContent(
     val lastMessageIndex = groupedMessages.userMessages.lastIndex
     val bottomItemIndex = if (cloudMode) cloudCount else groupedMessages.userMessages.size
     var isRoundNavigatorOpen by remember { mutableStateOf(false) }
+    var localBranchMenuOpen by remember { mutableStateOf(false) }
     val roundCount = bottomItemIndex
     // Built only while the navigator is open: rebuilding it for the whole chat on every token was wasted
     // work, since the top bar needs only the count. The last list is kept for the exit animation.
@@ -875,6 +885,34 @@ internal fun ChatContent(
                         bottom = composerHeight + 12.dp
                     )
                 ) {
+                    if (!cloudMode && localBranchChoices.size > groupedMessages.userMessages.size) {
+                        item(key = "local-branch-selector") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End
+                            ) {
+                                Box {
+                                    androidx.compose.material3.TextButton(onClick = { localBranchMenuOpen = true }) {
+                                        Text("恢复历史分支")
+                                    }
+                                    androidx.compose.material3.DropdownMenu(
+                                        expanded = localBranchMenuOpen,
+                                        onDismissRequest = { localBranchMenuOpen = false }
+                                    ) {
+                                        localBranchChoices.forEach { branch ->
+                                            androidx.compose.material3.DropdownMenuItem(
+                                                text = { Text(branch.content.lineSequence().firstOrNull().orEmpty().take(48)) },
+                                                onClick = {
+                                                    localBranchMenuOpen = false
+                                                    onSelectLocalBranch(branch.id)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // One call site for every turn. The last turn used to be a separate `item {}`, so when
                     // a new turn arrived the previous one moved to a different composable group and lost
                     // its remembered state (expanded blocks, highlighting, parsed Markdown).

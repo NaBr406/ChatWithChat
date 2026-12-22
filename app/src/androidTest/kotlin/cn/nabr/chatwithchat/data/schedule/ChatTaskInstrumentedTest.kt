@@ -14,7 +14,9 @@ import cn.nabr.chatwithchat.data.tool.ChatTaskToolProvider
 import cn.nabr.chatwithchat.data.tool.ToolCall
 import cn.nabr.chatwithchat.data.tool.ToolExecutionContextFactory
 import cn.nabr.chatwithchat.data.tool.ToolLoopConfig
+import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -45,6 +47,31 @@ class ChatTaskInstrumentedTest {
                 assertTrue(rows.moveToFirst())
                 assertEquals("existing room", rows.getString(0))
             }
+        }
+    }
+
+    @Test
+    fun restoreMarksClaimedOccurrenceInterruptedWhenWorkManagerLostTheJob() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, ChatDatabaseV2::class.java).build()
+        try {
+            val chatId = db.chatRoomDao().addChatRoom(ChatRoomV2(title = "recovery", enabledPlatform = emptyList())).toInt()
+            val taskId = "recovery-${UUID.randomUUID()}"
+            val due = Instant.now().epochSecond - 2
+            db.scheduledTaskDao().insert(
+                ChatScheduledTask(taskId, chatId, "Recovery", "Prompt", "interval 60", "UTC", true, due)
+            )
+            val store = ChatTaskStore(db, context)
+            assertNotNull(store.claim(taskId, due))
+
+            val recovered = store.restorePendingWork()
+
+            assertEquals(listOf(taskId), recovered.map { it.taskId })
+            assertEquals(ChatTaskStore.STATUS_INTERRUPTED, store.get(taskId)?.lastStatus)
+            assertEquals(1, db.scheduledTaskRunDao().observe(taskId).first().size)
+            assertEquals(ChatTaskStore.STATUS_INTERRUPTED, db.scheduledTaskRunDao().observe(taskId).first().single().status)
+        } finally {
+            db.close()
         }
     }
 

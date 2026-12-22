@@ -19,6 +19,9 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 
+internal fun scheduledTaskFailureDetail(error: String): String =
+    error.trim().take(240).ifBlank { "执行失败" }
+
 class ScheduledChatRunner @Inject constructor(
     private val store: ChatTaskStore,
     private val db: ChatDatabaseV2,
@@ -33,7 +36,15 @@ class ScheduledChatRunner @Inject constructor(
         val task = store.get(id) ?: return true
         if (task.lastRunAt == due && task.lastStatus == ChatTaskStore.RUNNING) {
             // A restarted worker must not replay a model request already submitted by the old process.
-            store.finish(id, due, "上次执行中断")
+            if (store.finish(id, due, ChatTaskStore.STATUS_INTERRUPTED)) {
+                notifications.showScheduledFailure(
+                    taskId = task.taskId,
+                    title = task.title,
+                    error = scheduledTaskFailureDetail(ChatTaskStore.STATUS_INTERRUPTED),
+                    chatId = task.chatId,
+                    allowRetry = true
+                )
+            }
             return true
         }
         if (task.chatId == null || !task.enabled || task.nextRunAt != due) return true
@@ -41,14 +52,22 @@ class ScheduledChatRunner @Inject constructor(
         val key = turnKeyFor(task.chatId, "")
         if (coordinator.isLive(key)) return false
         val room = db.chatRoomDao().getHistoryByIds(listOf(task.chatId)).singleOrNull() ?: return true
-        val messages = chats.groupedMessagesFor(room.id)
+        val messages = chats.groupedMessagesFor(room.id, room.activeBranchHeadId)
         val configs = chats.fetchChatPlatformModels(room.id)
         val recentPlatform = messages.assistantMessages.lastOrNull()?.firstOrNull()?.platformType
         val platforms = settings.fetchPlatformV2s().filter { it.enabled }.associateBy { it.uid }
         val platform = (listOfNotNull(recentPlatform).filter { it in room.enabledPlatform } + room.enabledPlatform)
             .firstNotNullOfOrNull { platforms[it] }
         if (platform == null) {
-            if (store.claim(id, due) != null) store.finish(id, due, "会话没有可用模型")
+            if (store.claim(id, due) != null && store.finish(id, due, "会话没有可用模型")) {
+                notifications.showScheduledFailure(
+                    taskId = task.taskId,
+                    title = task.title,
+                    error = scheduledTaskFailureDetail("会话没有可用模型"),
+                    chatId = task.chatId,
+                    allowRetry = true
+                )
+            }
             return true
         }
         val config = configs[platform.uid]
@@ -79,7 +98,7 @@ class ScheduledChatRunner @Inject constructor(
                 failure = "回复未能保存"
                 if (claimed && store.finish(id, due, status, pair)) {
                     history.enqueueChatReconciliation(room.id)
-                    notifications.showScheduledReminder(id.hashCode(), task.title, reply.content.take(240).ifBlank { status }, room.id)
+                    notifications.showScheduledReminder(task.taskId, task.title, reply.content.take(240).ifBlank { status }, room.id)
                     room
                 } else {
                     null
@@ -89,7 +108,7 @@ class ScheduledChatRunner @Inject constructor(
         val turn = coordinator.start(key, request) { live ->
             try {
                 // The foreground turn may have completed while this worker was reading its snapshot.
-                if (chats.groupedMessagesFor(room.id) != messages) {
+                if (chats.groupedMessagesFor(room.id, room.activeBranchHeadId) != messages) {
                     retry = true
                     throw CancellationException("chat_changed")
                 }
@@ -116,7 +135,15 @@ class ScheduledChatRunner @Inject constructor(
         } finally {
             withContext(NonCancellable) {
                 job.cancelAndJoin()
-                if (claimed) store.finish(id, due, failure)
+                if (claimed && store.finish(id, due, failure)) {
+                    notifications.showScheduledFailure(
+                        taskId = task.taskId,
+                        title = task.title,
+                        error = scheduledTaskFailureDetail(failure),
+                        chatId = task.chatId,
+                        allowRetry = true
+                    )
+                }
             }
         }
         return !retry

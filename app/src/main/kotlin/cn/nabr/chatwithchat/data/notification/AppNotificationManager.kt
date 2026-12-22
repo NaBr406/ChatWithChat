@@ -16,11 +16,19 @@ import cn.nabr.chatwithchat.data.database.entity.MemoryMaintenanceJob
 import cn.nabr.chatwithchat.presentation.common.Route
 import cn.nabr.chatwithchat.presentation.ui.main.MainActivity
 import cn.nabr.chatwithchat.receiver.MemoryMaintenanceRetryReceiver
+import cn.nabr.chatwithchat.receiver.ScheduledTaskRetryReceiver
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 
+internal fun scheduledTaskNotificationId(taskId: String): Int =
+    ("scheduled_task:$taskId".hashCode() and Int.MAX_VALUE)
+
+internal fun notificationChannelAllowsPosting(channelExists: Boolean, importance: Int): Boolean =
+    channelExists && importance != NotificationManager.IMPORTANCE_NONE
+
 class AppNotificationManager @Inject constructor(
-    @param:ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context,
+    private val scheduledTaskAttention: ScheduledTaskAttentionStore
 ) {
     fun ensureChannels() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -55,6 +63,14 @@ class AppNotificationManager @Inject constructor(
         val runtimePermissionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         return runtimePermissionGranted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+
+    internal fun canPostScheduledNotifications(): Boolean {
+        if (!canPostNotifications()) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        val channel = context.getSystemService(NotificationManager::class.java)
+            .getNotificationChannel(AppNotificationChannels.SCHEDULED_REMINDERS)
+        return channel != null && channel.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     fun showMemoryMaintenanceStarted(job: MemoryMaintenanceJob) {
@@ -94,13 +110,34 @@ class AppNotificationManager @Inject constructor(
         NotificationManagerCompat.from(context).cancel(memoryMaintenanceNotificationId(job))
     }
 
+    fun showScheduledFailure(
+        taskId: String,
+        title: String,
+        error: String,
+        chatId: Int? = null,
+        allowRetry: Boolean = true
+    ) {
+        // Persist the in-app marker even when Android permission or the channel is unavailable.
+        showScheduledReminder(
+            taskId = taskId,
+            title = context.getString(R.string.notification_scheduled_task_failed_title, title),
+            text = context.getString(R.string.notification_scheduled_task_failed_text, error),
+            chatId = chatId,
+            retryTaskId = taskId.takeIf { allowRetry }
+        )
+        scheduledTaskAttention.markUnread(taskId)
+    }
+
     fun showScheduledReminder(
-        notificationId: Int,
+        taskId: String,
         title: String,
         text: String,
-        chatId: Int? = null
+        chatId: Int? = null,
+        retryTaskId: String? = null
     ) {
-        if (!canPostNotifications()) return
+        if (retryTaskId == null) scheduledTaskAttention.markRead(taskId)
+        ensureChannels()
+        if (!canPostScheduledNotifications()) return
 
         val notification = NotificationCompat.Builder(context, AppNotificationChannels.SCHEDULED_REMINDERS)
             .setSmallIcon(R.drawable.ic_rounded_chat)
@@ -110,10 +147,32 @@ class AppNotificationManager @Inject constructor(
             .setContentIntent(openAppPendingIntent(chatId?.let { "chat_room/$it" }))
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .apply {
+                // A successful reminder only opens the chat. Failed runs get an explicit retry action.
+                retryTaskId?.let { taskId ->
+                    addAction(0, context.getString(R.string.retry), retryScheduledTaskPendingIntent(taskId))
+                }
+            }
             .build()
         runCatching {
-            NotificationManagerCompat.from(context).notify(notificationId, notification)
+            NotificationManagerCompat.from(context).notify(scheduledTaskNotificationId(taskId), notification)
         }
+    }
+
+    fun cancelScheduledNotification(taskId: String) {
+        NotificationManagerCompat.from(context).cancel(scheduledTaskNotificationId(taskId))
+    }
+
+    private fun retryScheduledTaskPendingIntent(taskId: String): PendingIntent {
+        val intent = Intent(context, ScheduledTaskRetryReceiver::class.java).apply {
+            putExtra(ScheduledTaskRetryReceiver.EXTRA_TASK_ID, taskId)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            scheduledTaskNotificationId(taskId),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun showMemoryMaintenanceNotification(

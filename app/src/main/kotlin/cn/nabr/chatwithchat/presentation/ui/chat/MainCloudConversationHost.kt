@@ -34,6 +34,9 @@ internal object MainCloudConversationHost {
                 migration.run(owner, entry.legacySources(), onProgress, client::importLegacy)
             },
             connections = entry.accountConnections(),
+            accountSyncDao = entry.accountSyncDao(),
+            accountSyncLocalRecorder = entry.accountSyncLocalRecorder(),
+            accountSyncMaterializer = entry.accountSyncMaterializer(),
             legacyMigration = migration,
             initialProfile = {
                 val origin = CloudChatOrigin.parse("https://43.142.246.162:8787")
