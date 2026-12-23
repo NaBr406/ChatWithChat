@@ -431,8 +431,8 @@ private fun sha256Hex(value: String): String = MessageDigest.getInstance("SHA-25
     .digest(value.toByteArray(Charsets.UTF_8))
     .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
 
-private fun validateCloudArchiveText(value: String, maxLength: Int? = null): String {
-    if (value.isBlank() || value.contains('\u0000') || !Charsets.UTF_8.newEncoder().canEncode(value) ||
+private fun validateCloudArchiveText(value: String, maxLength: Int? = null, allowEmpty: Boolean = false): String {
+    if ((!allowEmpty && value.isBlank()) || value.contains('\u0000') || !Charsets.UTF_8.newEncoder().canEncode(value) ||
         (maxLength != null && value.length > maxLength)
     ) throw IOException("Invalid cloud archive text")
     return value
@@ -452,7 +452,7 @@ private fun checkedCloudArchiveThreads(threads: List<CloudArchiveThread>): List<
             if (input.toByteArray(Charsets.UTF_8).size > CLOUD_ARCHIVE_MAX_INPUT_UTF8_BYTES) {
                 throw IOException("Cloud archive input is too large")
             }
-            val text = validateCloudArchiveText(run.text)
+            val text = validateCloudArchiveText(run.text, allowEmpty = true)
             contentBytes += input.toByteArray(Charsets.UTF_8).size + text.toByteArray(Charsets.UTF_8).size +
                 title.toByteArray(Charsets.UTF_8).size
             if (contentBytes > CLOUD_ARCHIVE_MAX_BYTES) throw IOException("Cloud archive is too large")
@@ -1094,7 +1094,7 @@ internal class CloudChatClient private constructor(
             put("expectedRevision", task.revision)
             for ((key, value) in patch) put(key, value)
         }
-        return json<CloudScheduledTaskReply>("/v1/scheduled-tasks/${pathId(task.id)}", payload.toString(), expectedStatus = 200).task
+        return json<CloudScheduledTaskReply>("/v1/scheduled-tasks/${pathId(task.id)}", payload.toString(), expectedStatus = 200, method = "PATCH").task
     }
 
     suspend fun setScheduledTaskEnabled(task: CloudScheduledTask, enabled: Boolean): CloudScheduledTask {
@@ -1116,7 +1116,7 @@ internal class CloudChatClient private constructor(
     suspend fun deleteScheduledTask(task: CloudScheduledTask): Boolean {
         check(accountScope != null && !closed)
         val payload = buildJsonObject { put("expectedRevision", task.revision) }
-        return json<DeleteReply>("/v1/scheduled-tasks/${pathId(task.id)}", payload.toString(), expectedStatus = 200).deleted
+        return json<DeleteReply>("/v1/scheduled-tasks/${pathId(task.id)}", payload.toString(), expectedStatus = 200, method = "DELETE").deleted
     }
 
     suspend fun createThread(title: String, temporary: Boolean = false): CloudChatThread {
@@ -1368,7 +1368,7 @@ internal class CloudChatClient private constructor(
 
     private suspend inline fun <reified T> json(
         path: String, payload: String? = null, expectedStatus: Int? = null, maxBytes: Long = SNAPSHOT_LIMIT,
-        client: OkHttpClient = network
+        client: OkHttpClient = network, method: String? = null
     ): T {
         val builder = request(path).header("Accept", "application/json")
         if (path == "/api/auth/sign-in/email" && supportsDeviceSessions) {
@@ -1376,9 +1376,11 @@ internal class CloudChatClient private constructor(
                 builder.header("User-Agent", "CWC-Android/1 ($it)")
             }
         }
-        if (payload != null) {
+        val effectiveMethod = method ?: if (payload != null) "POST" else "GET"
+        if (effectiveMethod != "GET") {
             builder.header("Origin", origin)
-            builder.post(payload.toRequestBody("application/json".toMediaType()))
+            val body = payload?.toRequestBody("application/json".toMediaType())
+            builder.method(effectiveMethod, body)
         }
         return execute(builder.build(), client) { response, _ ->
             if (expectedStatus != null && response.code != expectedStatus) throw IOException("Unexpected cloud response status")

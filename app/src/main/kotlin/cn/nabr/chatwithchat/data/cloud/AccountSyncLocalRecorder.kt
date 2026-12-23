@@ -148,17 +148,23 @@ class AccountSyncLocalRecorder @Inject constructor(
         val resourceId = syncMessageResourceId(message.chatId, message.id)
         val current = dao.remoteById(accountKey, "message_version", resourceId)
         val input = messages.firstOrNull { it.id == message.linkedMessageId }?.content.orEmpty()
+        val modelUuid = message.platformType?.takeIf { runCatching { UUID.fromString(it) }.isSuccess }
         val value = buildJsonObject {
             put("id", resourceId)
             put("threadId", thread.resourceId)
-            put("clientTurnId", "android:${message.chatId}:${message.id}")
+            put("clientTurnId", "android_${message.chatId}_${message.id}")
             put("originalRevision", 0)
             put("input", input.replace('\u0000', ' '))
             put("text", message.effectiveContent().replace('\u0000', ' '))
             put("status", "succeeded")
-            put("lastSeq", 0)
-            put("modelConfigId", message.platformType)
-            put("modelRevision", 0)
+            put("lastSeq", 1)
+            if (modelUuid != null) {
+                put("modelConfigId", modelUuid)
+                put("modelRevision", 1)
+            } else {
+                put("modelConfigId", JsonNull)
+                put("modelRevision", JsonNull)
+            }
             putJsonObject("detail") {
                 put("context", buildJsonObject {})
                 put("reasoning", message.effectiveThoughts().replace('\u0000', ' '))
@@ -214,19 +220,51 @@ class AccountSyncLocalRecorder @Inject constructor(
         val chat = chatRoomDao.getChatRoom(task.chatId) ?: return
         val thread = ensureThreadBinding(accountKey, chat)
         val current = dao.remoteById(accountKey, "scheduled_task", task.taskId)
+        val serverSchedule = localToServerSchedule(task.schedule)
+        if (serverSchedule == null) {
+            saveIssue(
+                accountKey = accountKey,
+                resourceType = "scheduled_task",
+                resourceId = task.taskId,
+                remoteSeq = "local-task-${task.taskId}",
+                reason = "scheduled_task_unsupported_schedule",
+                valueJson = null
+            )
+            return
+        }
+        val status = if (!task.enabled) "paused" else taskStatus(task).takeIf { it != "running" } ?: "idle"
         val value = buildJsonObject {
             put("id", task.taskId)
             put("threadId", thread.resourceId)
             put("prompt", task.prompt.replace('\u0000', ' '))
-            put("schedule", task.schedule.replace('\u0000', ' '))
+            put("schedule", serverSchedule)
             put("timezone", task.zoneId.replace('\u0000', ' '))
             put("enabled", task.enabled)
             put("revision", (current?.revision ?: 0) + 1)
-            put("status", taskStatus(task))
+            put("status", status)
             task.nextRunAt?.let { put("nextRunAt", java.time.Instant.ofEpochSecond(it).toString()) }
             task.lastRunAt?.let { put("lastRunAt", java.time.Instant.ofEpochSecond(it).toString()) }
         }
         enqueueLatest(accountKey, "scheduled_task", task.taskId, current?.revision, value)
+    }
+
+    private fun localToServerSchedule(schedule: String): String? {
+        val parts = schedule.trim().split(Regex("\\s+"))
+        return when (parts.firstOrNull()) {
+            "once" -> "@once"
+            "interval" -> parts.getOrNull(1)?.toLongOrNull()?.takeIf { it in 1..525600 }?.let { "@every ${it}m" }
+            "daily" -> {
+                val time = parts.getOrNull(1)?.let { runCatching { java.time.LocalTime.parse(it) }.getOrNull() } ?: return null
+                "${time.minute} ${time.hour} * * *"
+            }
+            "weekly" -> {
+                val dow = parts.getOrNull(1)?.let { runCatching { java.time.DayOfWeek.valueOf(it.uppercase()) }.getOrNull() } ?: return null
+                val time = parts.getOrNull(2)?.let { runCatching { java.time.LocalTime.parse(it) }.getOrNull() } ?: return null
+                val cronDow = if (dow == java.time.DayOfWeek.SUNDAY) 0 else dow.value
+                "${time.minute} ${time.hour} * * $cronDow"
+            }
+            else -> schedule.trim().takeIf { it == "@once" || it.startsWith("@every ") || parts.size == 5 }
+        }
     }
 
     private suspend fun ensureThreadBinding(accountKey: String, chatRoom: ChatRoomV2): AccountSyncBinding {

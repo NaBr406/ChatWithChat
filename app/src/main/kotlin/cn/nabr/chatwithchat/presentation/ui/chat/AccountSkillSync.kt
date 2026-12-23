@@ -241,7 +241,7 @@ internal class AccountSkillSync(
 
     private fun grantFor(key: TextSkillVariantKey): AccountSkillGrant = catalog.packages.single { grant ->
         key.packageId == "account/${grant.id}" && key.skillId == grant.digest && key.variantKey.toInt() in grant.variants.indices &&
-            grant.variants[key.variantKey.toInt()].dependencies.isEmpty()
+            grant.variants[key.variantKey.toInt()].dependencies.all { it == "mcp" }
     }
 
     suspend fun resolve(candidates: List<TextSkillInvocationCandidate>, settings: SettingRepository): Map<TextSkillVariantKey, AccountSkillVariant> {

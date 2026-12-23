@@ -196,15 +196,21 @@ class AccountSyncMaterializer @Inject constructor(
         }
         val enabled = value["enabled"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: false
         val status = value["status"]?.jsonPrimitive?.content.orEmpty()
+        val nextRunAt = value["nextRunAt"]?.jsonPrimitive?.contentOrNull?.toEpochSecondOrNull()
+        val localSchedule = serverToLocalSchedule(schedule, zoneId, nextRunAt)
+        if (localSchedule == null) {
+            issue(change, accountKey, "scheduled_task_unsupported_local_schedule")
+            return
+        }
         val task = ChatScheduledTask(
             taskId = taskId,
             chatId = thread.localChatId,
             title = prompt.take(200),
             prompt = prompt.take(8000),
-            schedule = schedule.take(128),
+            schedule = localSchedule.take(128),
             zoneId = zoneId,
             enabled = enabled,
-            nextRunAt = value["nextRunAt"]?.jsonPrimitive?.contentOrNull?.toEpochSecondOrNull(),
+            nextRunAt = nextRunAt,
             lastRunAt = value["lastRunAt"]?.jsonPrimitive?.contentOrNull?.toEpochSecondOrNull(),
             lastStatus = when (status) {
                 "running" -> ChatTaskStore.RUNNING
@@ -214,6 +220,46 @@ class AccountSyncMaterializer @Inject constructor(
             }
         )
         taskStore.applyMaterializedRemote(task)
+    }
+
+    private fun serverToLocalSchedule(schedule: String, zoneId: String, nextRunAt: Long?): String? {
+        val trimmed = schedule.trim()
+        val parts = trimmed.split(Regex("\\s+"))
+        if (parts.firstOrNull() in setOf("once", "daily", "weekly", "interval")) return trimmed
+        if (trimmed.equals("@once", ignoreCase = true)) {
+            val epoch = nextRunAt ?: java.time.Instant.now().epochSecond
+            val zone = runCatching { java.time.ZoneId.of(zoneId) }.getOrElse { java.time.ZoneOffset.UTC }
+            val dt = java.time.Instant.ofEpochSecond(epoch).atZone(zone).toLocalDateTime().withSecond(0).withNano(0)
+            return "once $dt"
+        }
+        val every = Regex("^@every\\s+(\\d+)\\s*([smhd])$", RegexOption.IGNORE_CASE).matchEntire(trimmed)
+        if (every != null) {
+            val amount = every.groupValues[1].toLongOrNull() ?: return null
+            val minutes = when (every.groupValues[2].lowercase()) {
+                "s" -> ((amount + 59) / 60).coerceAtLeast(1)
+                "m" -> amount
+                "h" -> amount * 60
+                "d" -> amount * 1440
+                else -> return null
+            }
+            return if (minutes in 1..525600) "interval $minutes" else null
+        }
+        if (parts.size == 5) {
+            val minute = parts[0].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+            val hour = parts[1].toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+            if (parts[2] == "*" && parts[3] == "*") {
+                val time = "%02d:%02d".format(hour, minute)
+                if (parts[4] == "*") return "daily $time"
+                val dowNum = parts[4].toIntOrNull() ?: return null
+                val dow = when (dowNum) {
+                    0, 7 -> java.time.DayOfWeek.SUNDAY
+                    in 1..6 -> java.time.DayOfWeek.of(dowNum)
+                    else -> return null
+                }
+                return "weekly ${dow.name} $time"
+            }
+        }
+        return null
     }
 
     private suspend fun parseObject(change: AccountSyncRemote, accountKey: String): JsonObject? = try {
