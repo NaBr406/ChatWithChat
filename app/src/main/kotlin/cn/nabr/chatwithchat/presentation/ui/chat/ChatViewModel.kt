@@ -2563,14 +2563,22 @@ class ChatViewModel @Inject constructor(
                     }
                     coroutineScope {
                         launch {
+                            var begunAttemptId: String? = null
                             turn.messages.collect { messages ->
                                 _groupedMessages.value = messages
                                 richInteractionActiveSlot = turn.request.turnIndex to turn.request.platformIndex
-                                richInteractionSource(
-                                    turn.request.turnIndex,
-                                    turn.request.platformIndex,
-                                    requireSelected = false
-                                )?.let { source -> richInteractionHost.beginAttempt(source, turn.attemptId) }
+                                // Only register the attempt once per turn.attemptId instead of hashing
+                                // the full growing answer+thoughts with SHA-256 on every 50ms publish.
+                                if (begunAttemptId != turn.attemptId) {
+                                    richInteractionSource(
+                                        turn.request.turnIndex,
+                                        turn.request.platformIndex,
+                                        requireSelected = false
+                                    )?.let { source ->
+                                        richInteractionHost.beginAttempt(source, turn.attemptId)
+                                        begunAttemptId = turn.attemptId
+                                    }
+                                }
                             }
                         }
                         launch { turn.loadingStates.collect { states -> _loadingStates.value = states } }

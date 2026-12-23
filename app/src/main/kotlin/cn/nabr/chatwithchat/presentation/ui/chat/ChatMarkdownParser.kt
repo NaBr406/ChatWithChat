@@ -21,6 +21,12 @@ data class InlineMathToken(
 )
 
 fun parseChatMarkdown(content: String): ParsedChatMarkdown {
+    if (!content.contains('$') && !content.contains("\\[") && !content.contains("\\(")) {
+        return ParsedChatMarkdown(
+            blocks = if (content.isBlank()) emptyList() else listOf(ChatMarkdownBlock.Markdown(content)),
+            inlineMath = emptyList()
+        )
+    }
     val blocks = mutableListOf<ChatMarkdownBlock>()
     val inlineMath = mutableListOf<InlineMathToken>()
     val markdownBuffer = StringBuilder()

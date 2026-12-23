@@ -1,0 +1,2 @@
+-keep class cn.nabr.chatwithchat.debug.StreamingReplayActivity { *; }
+-keep class cn.nabr.chatwithchat.debug.StreamingBenchReport** { *; }

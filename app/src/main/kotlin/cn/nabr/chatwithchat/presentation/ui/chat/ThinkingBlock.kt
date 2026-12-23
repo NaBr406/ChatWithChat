@@ -265,7 +265,12 @@ private fun ThinkingParagraphs(
     contentColor: Color
 ) {
     if (text.isBlank()) return
-    StreamingRevealContent(text, contentIdentity, isStreaming) {
+    StreamingRevealContent(
+        content = text,
+        identity = contentIdentity,
+        isStreaming = isStreaming,
+        style = ChatMarkdownStyle.THINKING
+    ) {
         IncrementalThinkingMarkdown(
             thoughts = text,
             isStreaming = isStreaming,

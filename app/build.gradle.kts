@@ -165,6 +165,16 @@ extensions.configure<ApplicationExtension> {
                 proguardFiles("proguard-memory-shadow-rules.pro")
             }
         }
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
+            applicationIdSuffix = ".benchmark"
+            versionNameSuffix = "-benchmark"
+            manifestPlaceholders["xiaomiSuperIslandDebug"] = "true"
+            proguardFiles("proguard-benchmark-rules.pro")
+        }
     }
     testBuildType = memoryTestBuildType
     compileOptions {
@@ -185,6 +195,8 @@ extensions.configure<ApplicationExtension> {
     }
     sourceSets {
         getByName("androidTest").assets.directories.add("$projectDir/schemas")
+        getByName("debug").kotlin.srcDirs("src/replay/kotlin")
+        getByName("benchmark").kotlin.srcDirs("src/replay/kotlin")
     }
 }
 

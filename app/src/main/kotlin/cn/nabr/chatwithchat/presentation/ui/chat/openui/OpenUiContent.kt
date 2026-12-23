@@ -27,6 +27,7 @@ import cn.nabr.chatwithchat.data.richcontent.openui.OpenUiContent
 import cn.nabr.chatwithchat.data.richcontent.openui.OpenUiPart
 import cn.nabr.chatwithchat.presentation.common.isSettingsDarkTheme
 import cn.nabr.chatwithchat.presentation.ui.chat.ChatMarkdown
+import cn.nabr.chatwithchat.presentation.ui.chat.LocalChatVisualLifecycle
 import cn.nabr.chatwithchat.presentation.ui.chat.OpenUiHostAction
 import cn.nabr.chatwithchat.presentation.ui.chat.OpenUiHostBinding
 
@@ -57,7 +58,9 @@ internal fun OpenUiChatContent(
                     }
                     is OpenUiPart.Program -> OpenUiProgram(
                         source = part.source,
-                        identity = "${binding?.identity ?: contentIdentity}:program:$index",
+                        // Use stable contentIdentity rather than binding?.identity so Cloud completion
+                        // never flips the program identity and collapses the WebView height to 1dp.
+                        identity = "$contentIdentity:program:$index",
                         isStreaming = isStreaming && !part.isComplete,
                         binding = binding,
                         onAction = onAction
@@ -79,11 +82,13 @@ private fun OpenUiProgram(
     val density = LocalDensity.current
     val dark = isSettingsDarkTheme()
     val owner = LocalLifecycleOwner.current
+    val visualLifecycle = LocalChatVisualLifecycle.current
     val currentBinding by rememberUpdatedState(binding)
     val currentOnAction by rememberUpdatedState(onAction)
+    val cacheKey = "$identity@${density.fontScale}"
     // Seeded from the cache so a WebView recreated on scroll-back opens at its last height instead of
     // 1 dp, which blanked the answer and made the list jump.
-    var height by remember(identity) { mutableDoubleStateOf(OpenUiHeightCache.get(identity) ?: 1.0) }
+    var height by remember(identity) { mutableDoubleStateOf(OpenUiHeightCache.get(cacheKey) ?: 1.0) }
     val viewHolder = remember { arrayOfNulls<OpenUiWebView>(1) }
     var unavailable by remember { mutableStateOf(false) }
     // Compose Constraints have a finite representation. Exceptionally huge documents remain
@@ -106,8 +111,9 @@ private fun OpenUiProgram(
                 webView.onHeight = { nextHeight ->
                     if (height != nextHeight) {
                         height = nextHeight
+                        visualLifecycle?.notifyContentLayoutChanged()
                     }
-                    if (nextHeight > 1.0) OpenUiHeightCache.put(identity, nextHeight)
+                    if (nextHeight > 1.0) OpenUiHeightCache.put(cacheKey, nextHeight)
                 }
                 webView.onAction = { action, value ->
                     currentBinding?.let { current ->

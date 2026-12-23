@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -209,7 +210,11 @@ internal fun CloudThreadMenu(
 internal fun CloudTurn(state: MainCloudState, index: Int, vm: ChatViewModel, onOpenUi: (OpenUiHostAction) -> Unit, onCopy: (String) -> Unit) {
     val run = state.runs.getOrNull(index)
     val input = run?.input ?: state.pendingInput ?: return
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    val visualLifecycle = LocalChatVisualLifecycle.current
+    val notifyCloudContentChanged: () -> Unit = remember(visualLifecycle) {
+        { visualLifecycle?.notifyContentLayoutChanged() }
+    }
+    Column(Modifier.fillMaxWidth().graphicsLayer().padding(horizontal = 16.dp, vertical = 8.dp)) {
         if (run?.clientTurnId?.startsWith("legacy_note_") == true) {
             Text(stringResource(R.string.legacy_fact, input), style = MaterialTheme.typography.bodyMedium, color = settingsMaterialColors().secondaryLabel)
             return@Column
@@ -323,7 +328,7 @@ internal fun CloudTurn(state: MainCloudState, index: Int, vm: ChatViewModel, onO
             } else {
                 emptyList()
             }
-            SelectionContainer {
+            val bubbleContent: @Composable () -> Unit = {
                 OpponentChatBubble(
                     modifier = Modifier.padding(top = 12.dp),
                     text = run.text,
@@ -334,6 +339,7 @@ internal fun CloudTurn(state: MainCloudState, index: Int, vm: ChatViewModel, onO
                     toolProgress = progress,
                     showToolCards = true,
                     contentIdentity = run.id,
+                    onVisibleContentChanged = notifyCloudContentChanged,
                     isLoading = streaming,
                     isThinking = streaming && run.reasoning.isNotBlank() && run.text.isBlank(),
                     canRetry = canAct,
@@ -376,11 +382,16 @@ internal fun CloudTurn(state: MainCloudState, index: Int, vm: ChatViewModel, onO
                     },
                     canShowActions = !run.isStreaming,
                     renderRichContent = run.text.contains("<ui-"),
-                    smoothStreaming = false,
+                    smoothStreaming = STREAMING_TEXT_SMOOTHING_ENABLED,
                     onCopyClick = if (run.text.isBlank()) null else ({ onCopy(AssistantContentProjection.toMarkdown(run.text)) }),
                     onSelectClick = if (run.text.isBlank()) null else ({ vm.openSelectTextSheet(AssistantContentProjection.toMarkdown(run.text)) }),
                     onRetryClick = { vm.retryCloudTurn(run) }
                 )
+            }
+            if (streaming) {
+                bubbleContent()
+            } else {
+                SelectionContainer { bubbleContent() }
             }
             run.usage?.let { usage ->
                 val record = usage.asTokenRecord()

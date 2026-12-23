@@ -46,6 +46,44 @@ internal fun CloudChatRun.withLiveDetails(live: CloudChatRun): CloudChatRun {
     return copy(toolEvents = events, accountMemoryUsed = live.accountMemoryUsed)
 }
 
+/**
+ * Throttles high-frequency SSE text/reasoning delta publications (~40ms cadence) while passing
+ * first-token and all non-delta events (status, tool, usage, terminal) through immediately.
+ */
+internal class CloudRunPublishThrottler(
+    private val publish: (CloudChatRun) -> Unit,
+    private val intervalMs: Long = CLOUD_SSE_PUBLISH_INTERVAL_MS,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+) {
+    private var lastPublishedAtMs = 0L
+    private var hasPublishedDelta = false
+    private var pendingRun: CloudChatRun? = null
+
+    fun onEvent(event: CloudChatEvent, updatedRun: CloudChatRun) {
+        val isDeltaOnly = event.type == "delta" || event.type == "reasoning"
+        val now = clockMs()
+        if (!isDeltaOnly || !hasPublishedDelta || now - lastPublishedAtMs >= intervalMs) {
+            if (isDeltaOnly) hasPublishedDelta = true
+            pendingRun = null
+            lastPublishedAtMs = now
+            publish(updatedRun)
+        } else {
+            pendingRun = updatedRun
+        }
+    }
+
+    fun flush() {
+        val pending = pendingRun ?: return
+        pendingRun = null
+        lastPublishedAtMs = clockMs()
+        publish(pending)
+    }
+
+    private companion object {
+        const val CLOUD_SSE_PUBLISH_INTERVAL_MS = 40L
+    }
+}
+
 /** Reconnect to an existing run only. No draft, submission or implicit approval is available here. */
 internal suspend fun recoverCloudPeerRun(
     thread: CloudChatThread,
@@ -62,18 +100,20 @@ internal suspend fun recoverCloudPeerRun(
     repeat(3) { attempt ->
         if (attempt > 0) delay(500L * attempt)
         if (cursor.isStreaming) {
+            val throttler = CloudRunPublishThrottler(publish)
             try {
                 // Last-Event-ID skips the status frame that may have carried a pending approval.
                 if (cursor.status == "running") resumeApproval(cursor.id)
                 follow(cursor.id, cursor.lastSeq) { event ->
                     cursor = cursor.applyEvent(event)
                     onEvent(event)
-                    publish(cursor)
+                    throttler.onEvent(event, cursor)
                 }
             } catch (error: IOException) {
                 if (!error.canResumeStream()) throw error
                 // The stream can close after any complete event. Reconcile before resubscribing.
             } finally {
+                throttler.flush()
                 endApproval(cursor.id)
             }
         }

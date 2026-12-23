@@ -328,7 +328,10 @@ fun ChatMarkdown(
     key(contentIdentity) {
         val markdownState = rememberMarkdownState(
             content = combinedMarkdown,
-            retainState = true
+            retainState = true,
+            flavour = SharedGfmFlavour,
+            parser = SharedTableCellParser,
+            immediate = true
         )
         val animations = markdownAnimations(animateTextSize = { this })
 
@@ -512,9 +515,15 @@ private class CodeChunkCache {
                     source != null -> source.subSequence(range.first, end)
                     else -> AnnotatedString(code.substring(range.first, end))
                 }
-                val entry = Entry(range, source, text)
-                if (index < entries.size) entries[index] = entry else entries += entry
-                entry
+                // Reuse the exact cached Entry when a completed historical chunk has identical text
+                // and syntax highlight spans across a new full-block highlight pass, so Compose skips it.
+                if (cached != null && cached.range == range && cached.text == text) {
+                    cached
+                } else {
+                    val entry = Entry(range, source, text)
+                    if (index < entries.size) entries[index] = entry else entries += entry
+                    entry
+                }
             }
         }
     }
@@ -534,14 +543,30 @@ private fun HighlightedCodeContent(
     sourceStart: Int
 ) {
     val currentCode by rememberUpdatedState(code)
+    val revealSession = LocalStreamingReveal.current
     var highlighted by remember(language, highlightsBuilder) { mutableStateOf<AnnotatedString?>(null) }
     LaunchedEffect(language, highlightsBuilder) {
-        // One worker always finishing on the newest code. Restarting the highlight for every revealed frame
-        // meant a long streaming block rarely finished one, and froze on its last result.
-        snapshotFlow { currentCode }.conflate().collect { latest ->
-            highlighted = withContext(Dispatchers.Default) {
-                buildHighlightedAnnotatedString(latest, language, highlightsBuilder)
+        // Adapt syntax re-highlighting cadence to code length while streaming so long code blocks
+        // do not repeatedly run full-buffer regex tokenization on every chunk; always highlight
+        // immediately on the first chunk and as soon as streaming completes.
+        var lastHighlightAtMs = 0L
+        snapshotFlow { currentCode to (revealSession?.isStreaming == true) }.conflate().collect { (latest, streaming) ->
+            val throttleMs = when {
+                latest.length < 1_500 -> CODE_HIGHLIGHT_STREAM_THROTTLE_MS
+                latest.length < 4_000 -> 360L
+                latest.length < 8_000 -> 650L
+                else -> 1_000L
             }
+            val nowMs = monotonicMillis()
+            val elapsed = nowMs - lastHighlightAtMs
+            if (streaming && lastHighlightAtMs > 0L && elapsed < throttleMs) {
+                delay(throttleMs - elapsed)
+            }
+            val targetCode = currentCode
+            highlighted = withContext(Dispatchers.Default) {
+                buildHighlightedAnnotatedString(targetCode, language, highlightsBuilder)
+            }
+            lastHighlightAtMs = monotonicMillis()
         }
     }
     val cache = remember(language, highlightsBuilder) { CodeChunkCache() }
@@ -590,7 +615,12 @@ private fun CodeChunkText(
     revealKey: Any,
     sourceStart: Int
 ) {
-    val revealDrawing = rememberStreamingRevealDrawing(text.text, revealKey, sourceStart)
+    val revealDrawing = rememberStreamingRevealDrawing(
+        text = text.text,
+        key = revealKey,
+        sourceStart = sourceStart,
+        allowBlur = false
+    )
     Text(
         text = text,
         onTextLayout = revealDrawing.onTextLayout,
@@ -816,6 +846,112 @@ private data class ParsedMarkdownTable(
     val rows: List<List<String>>
 )
 
+private const val CODE_HIGHLIGHT_STREAM_THROTTLE_MS = 180L
+private const val TABLE_COLUMN_WIDTH_STEP_DP = 16f
+private const val TABLE_COLUMN_UPDATE_MIN_INTERVAL_MS = 180L
+
+private val SharedGfmFlavour = GFMFlavourDescriptor()
+private val SharedTableCellParser = MarkdownParser(SharedGfmFlavour)
+
+/**
+ * Caches per-cell width measurements, parsed inline ASTs, and stabilized column widths across
+ * streaming updates so appending a new row never re-measures all historical cells or causes
+ * horizontal jitter.
+ */
+private class StreamingTableCache {
+    private val cellWidthPxCache = HashMap<String, Int>()
+    private val cellAstCache = HashMap<String, org.intellij.markdown.ast.ASTNode>()
+    private var lastStyleKey: Any? = null
+    private var stabilizedWidthsDp: List<Dp> = emptyList()
+    private var lastWidthUpdateAtMs: Long = 0L
+
+    fun parsedCellAst(cellText: String): org.intellij.markdown.ast.ASTNode =
+        cellAstCache.getOrPut(cellText) {
+            SharedTableCellParser.buildMarkdownTreeFromString(cellText)
+        }
+
+    fun resolveColumnWidths(
+        table: ParsedMarkdownTable,
+        textMeasurer: TextMeasurer,
+        style: TextStyle,
+        density: Density,
+        isStreaming: Boolean
+    ): List<Dp> {
+        val styleKey = Triple(style.fontSize, style.fontWeight, density.density to density.fontScale)
+        if (styleKey != lastStyleKey) {
+            cellWidthPxCache.clear()
+            stabilizedWidthsDp = emptyList()
+            lastStyleKey = styleKey
+        }
+
+        val colCount = table.header.size
+        val rawWidths = List(colCount) { columnIndex ->
+            var maxPx = measureCellWidthPx(table.header[columnIndex], textMeasurer, style)
+            for (row in table.rows) {
+                val cell = row.getOrNull(columnIndex) ?: continue
+                val w = measureCellWidthPx(cell, textMeasurer, style)
+                if (w > maxPx) maxPx = w
+            }
+            (with(density) { maxPx.toDp() } + 24.dp).coerceIn(112.dp, 248.dp)
+        }
+
+        if (!isStreaming || stabilizedWidthsDp.size != colCount) {
+            val resolved = if (isStreaming) {
+                rawWidths.map { quantizeTableWidthDp(it) }
+            } else {
+                rawWidths
+            }
+            stabilizedWidthsDp = resolved
+            lastWidthUpdateAtMs = monotonicMillis()
+            return resolved
+        }
+
+        // During streaming: keep column widths monotonic and quantized to 16dp steps,
+        // rate-limited so adding characters does not shake the whole table left and right.
+        val nowMs = monotonicMillis()
+        if (nowMs - lastWidthUpdateAtMs < TABLE_COLUMN_UPDATE_MIN_INTERVAL_MS) {
+            return stabilizedWidthsDp
+        }
+        var changed = false
+        val next = List(colCount) { idx ->
+            val current = stabilizedWidthsDp[idx]
+            val target = quantizeTableWidthDp(rawWidths[idx])
+            if (target > current) {
+                changed = true
+                target
+            } else {
+                current
+            }
+        }
+        if (changed) {
+            stabilizedWidthsDp = next
+            lastWidthUpdateAtMs = nowMs
+        }
+        return stabilizedWidthsDp
+    }
+
+    private fun measureCellWidthPx(
+        rawCell: String,
+        textMeasurer: TextMeasurer,
+        style: TextStyle
+    ): Int {
+        val visible = rawCell.visibleTableText()
+        if (visible.isEmpty()) return 0
+        return cellWidthPxCache.getOrPut(visible) {
+            textMeasurer.measure(
+                text = visible,
+                style = style,
+                maxLines = 1
+            ).size.width
+        }
+    }
+
+    private fun quantizeTableWidthDp(width: Dp): Dp {
+        val stepped = kotlin.math.ceil(width.value / TABLE_COLUMN_WIDTH_STEP_DP) * TABLE_COLUMN_WIDTH_STEP_DP
+        return stepped.dp.coerceIn(112.dp, 248.dp)
+    }
+}
+
 @Composable
 private fun ChatMarkdownTable(
     rawTable: String,
@@ -840,20 +976,23 @@ private fun ChatMarkdownTable(
 
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
-    val columnWidths = remember(table, style, density, textMeasurer) {
-        table.columnWidths(
-            textMeasurer = textMeasurer,
-            style = style,
-            density = density
-        )
-    }
+    val tableCache = remember(sourceStart) { StreamingTableCache() }
+    val horizontalScrollState = remember(sourceStart) { androidx.compose.foundation.ScrollState(0) }
+    val isStreaming = LocalStreamingReveal.current?.isStreaming == true
+    val columnWidths = tableCache.resolveColumnWidths(
+        table = table,
+        textMeasurer = textMeasurer,
+        style = style,
+        density = density,
+        isStreaming = isStreaming
+    )
     val materialColors = settingsMaterialColors()
     val tableShape = RoundedCornerShape(12.dp)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(horizontalScrollState)
             .padding(vertical = 8.dp)
     ) {
         Surface(
@@ -869,6 +1008,7 @@ private fun ChatMarkdownTable(
                     columnWidths = columnWidths,
                     style = style,
                     annotatorSettings = annotatorSettings,
+                    tableCache = tableCache,
                     backgroundColor = materialColors.grouped,
                     contentColor = contentColor,
                     isHeader = true,
@@ -882,22 +1022,25 @@ private fun ChatMarkdownTable(
                     )
                 }
                 table.rows.forEachIndexed { index, row ->
-                    ChatMarkdownTableRow(
-                        cells = row,
-                        columnWidths = columnWidths,
-                        style = style,
-                        annotatorSettings = annotatorSettings,
-                        backgroundColor = materialColors.field,
-                        contentColor = contentColor,
-                        isHeader = false,
-                        revealKey = "table:$sourceStart:row:$index",
-                        sourceStart = sourceStart + (rowOffsets.getOrNull(index + 2) ?: rawTable.length)
-                    )
-                    if (index < table.rows.lastIndex) {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = materialColors.separator
+                    key(index) {
+                        ChatMarkdownTableRow(
+                            cells = row,
+                            columnWidths = columnWidths,
+                            style = style,
+                            annotatorSettings = annotatorSettings,
+                            tableCache = tableCache,
+                            backgroundColor = materialColors.field,
+                            contentColor = contentColor,
+                            isHeader = false,
+                            revealKey = "table:$sourceStart:row:$index",
+                            sourceStart = sourceStart + (rowOffsets.getOrNull(index + 2) ?: rawTable.length)
                         )
+                        if (index < table.rows.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = materialColors.separator
+                            )
+                        }
                     }
                 }
             }
@@ -911,6 +1054,7 @@ private fun ChatMarkdownTableRow(
     columnWidths: List<Dp>,
     style: TextStyle,
     annotatorSettings: AnnotatorSettings,
+    tableCache: StreamingTableCache,
     backgroundColor: Color,
     contentColor: Color,
     isHeader: Boolean,
@@ -924,9 +1068,8 @@ private fun ChatMarkdownTableRow(
                 color = contentColor,
                 fontWeight = if (isHeader) FontWeight.SemiBold else style.fontWeight
             )
-            // The custom table shell bypasses the library table cell renderer, so parse inline Markdown here.
-            val cellNode = remember(cellText) {
-                MarkdownParser(GFMFlavourDescriptor()).buildMarkdownTreeFromString(cellText)
+            val cellNode = remember(cellText, tableCache) {
+                tableCache.parsedCellAst(cellText)
             }
             CompositionLocalProvider(LocalContentColor provides contentColor) {
                 Box(

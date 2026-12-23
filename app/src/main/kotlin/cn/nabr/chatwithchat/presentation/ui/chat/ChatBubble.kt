@@ -204,7 +204,11 @@ fun OpponentChatBubble(
             onDismiss = { openedCitation = null }
         )
     }
-    CompositionLocalProvider(LocalChatCitations provides citationContext) {
+    val revealCoordinator = remember(contentIdentity) { StreamingRevealCoordinator() }
+    CompositionLocalProvider(
+        LocalChatCitations provides citationContext,
+        LocalStreamingRevealCoordinator provides revealCoordinator
+    ) {
         Column(modifier = modifier) {
             if (hasThinkingContent) {
                 ThinkingBlockContent(
@@ -240,7 +244,12 @@ fun OpponentChatBubble(
                         modifier = Modifier.padding(vertical = 6.dp)
                     )
                 } else {
-                    StreamingRevealContent(displayText, contentIdentity, isTextStreaming) {
+                    StreamingRevealContent(
+                        content = displayText,
+                        identity = contentIdentity,
+                        isStreaming = isTextStreaming,
+                        style = ChatMarkdownStyle.ANSWER
+                    ) {
                         when {
                             isLoading && text.isBlank() && displayText.isBlank() && !hasThinkingContent && stickerRefs.isEmpty() && showPendingIndicator -> {
                                 ResponseLoadingIndicator(isThinking)

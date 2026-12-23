@@ -2124,16 +2124,18 @@ internal class MainCloudConversation(
                 return
             }
             var cursor=base
+            val throttler = CloudRunPublishThrottler({ if (current()) publish(it) })
             try {
                 if (base.status == "running" && base.lastSeq > 1) connections?.resumeApproval(client, base.id)
                 client.followRun(base.id,base.lastSeq) { event ->
                     if (current()) {
                         cursor = cursor.applyEvent(event)
                         connections?.event(client, event)
-                        publish(cursor)
+                        throttler.onEvent(event, cursor)
                     }
                 }
             } finally {
+                throttler.flush()
                 connections?.endApproval(client, base.id)
             }
             if (current()) {

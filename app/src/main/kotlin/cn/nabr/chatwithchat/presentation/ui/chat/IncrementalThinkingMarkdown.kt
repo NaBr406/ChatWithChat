@@ -16,12 +16,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 
@@ -374,15 +378,40 @@ internal fun IncrementalChatMarkdown(
         mutableStateOf(ThinkingMarkdownSnapshot(emptyList(), ""))
     }
     LaunchedEffect(contentIdentity) {
-        // One worker owns the accumulator. Finish each parse, then consume the newest full snapshot;
-        // cancelling a parse on every token can starve rendering during a continuous stream.
+        // One worker owns the accumulator. Throttle pending-tail Markdown commits dynamically based
+        // on tail length (36ms..80ms) while the per-grapheme reveal clock runs at full display Hz.
+        // Flushes immediately on completion or when new paragraph breaks arrive.
         val accumulator = ThinkingMarkdownAccumulator(
             softBreakCommitLength = if (style == ChatMarkdownStyle.THINKING) THINKING_SOFT_BREAK_COMMIT_LENGTH else 0
         )
+        var lastCommitAtMs = 0L
+        var lastCommittedBlockCount = 0
         snapshotFlow { input }.conflate().collect { (text, forceFlush) ->
-            snapshot = withContext(Dispatchers.Default) {
-                accumulator.update(text, forceFlush = forceFlush)
+            val tuning = StreamingRenderDebugConfig.tuning
+            val nowMs = monotonicMillis()
+            val tailLen = snapshot.pendingText.length
+            val minIntervalMs = (
+                tuning.markdownCommitMinIntervalMs *
+                    (1f + tailLen.toFloat() / tuning.markdownCommitTailScaleChars.coerceAtLeast(1))
+                ).toLong().coerceIn(tuning.markdownCommitMinIntervalMs, tuning.markdownCommitMaxIntervalMs)
+            val elapsed = nowMs - lastCommitAtMs
+            if (!forceFlush && lastCommitAtMs > 0L && elapsed < minIntervalMs && text.isNotEmpty()) {
+                delay(minIntervalMs - elapsed)
             }
+            val latest = input
+            val (updated, parseNanos) = withContext(Dispatchers.Default) {
+                val startNanos = System.nanoTime()
+                val next = accumulator.update(latest.first, forceFlush = latest.second)
+                next to (System.nanoTime() - startNanos)
+            }
+            StreamingRenderDebugConfig.metricsObserver?.onMarkdownParse(
+                durationNanos = parseNanos,
+                blockLength = updated.pendingText.length,
+                isPending = updated.blocks.size == lastCommittedBlockCount
+            )
+            lastCommittedBlockCount = updated.blocks.size
+            lastCommitAtMs = monotonicMillis()
+            snapshot = updated
         }
     }
 
@@ -391,8 +420,8 @@ internal fun IncrementalChatMarkdown(
 
         if (pendingAsMarkdown && snapshot.pendingText.isNotBlank()) {
             // Answers render the unfinished block as Markdown too, so syntax never flashes raw. Only this
-            // tail is reparsed per token; committed blocks above keep their parse and layout. The source
-            // offset matches the block it will be committed as, so reveal progress carries over.
+            // tail is reparsed at the throttled commit cadence; committed blocks above keep their parse and
+            // layout. The source offset matches the block it will be committed as, so reveal progress carries over.
             key(contentIdentity, "pending", snapshot.pendingStart) {
                 CompositionLocalProvider(LocalStreamingSourceOffset provides snapshot.pendingStart) {
                     ChatMarkdown(
@@ -401,7 +430,9 @@ internal fun IncrementalChatMarkdown(
                         content = if (isStreaming) snapshot.pendingText.withoutTrailingPartialLink() else snapshot.pendingText,
                         contentIdentity = "$contentIdentity:pending:${snapshot.pendingStart}",
                         renderMath = true,
-                        useMathJax = useMathJax,
+                        // Avoid thrashing headless MathJax WebView on an actively mutating tail block;
+                        // committed blocks above still render MathJax immediately.
+                        useMathJax = useMathJax && !isStreaming,
                         contentColor = contentColor,
                         style = style,
                         modifier = Modifier.fillMaxWidth().graphicsLayer()
@@ -410,18 +441,48 @@ internal fun IncrementalChatMarkdown(
             }
         } else if (snapshot.pendingText.isNotBlank()) {
             val preview = pendingThinkingPreview(snapshot.pendingText)
-            val displayed = if (isPendingAnimating && preview.isNotBlank()) preview + "●" else preview
             val prefixLength = if (preview == snapshot.pendingText) 0 else THINKING_PENDING_PREVIEW_PREFIX.length
             val previewStart = snapshot.pendingStart + snapshot.pendingText.length - preview.length + prefixLength
             val drawing = rememberStreamingRevealDrawing(
                 text = preview,
                 key = "pending:${snapshot.pendingStart}",
                 sourceStart = previewStart,
-                layoutText = displayed,
+                layoutText = preview,
                 windowPrefixLength = prefixLength
             )
+            val textLayoutState = remember(contentIdentity, snapshot.pendingStart) {
+                mutableStateOf<TextLayoutResult?>(null)
+            }
+            // Draw the thinking indicator dot in the draw phase using TextLayoutResult rather than
+            // concatenating "●" to the string, so text measurement, wrapping, line count, selection,
+            // and copy results are never altered (zero extra line wrap when the last line is full).
+            val cursorModifier = if (isPendingAnimating && preview.isNotBlank()) {
+                Modifier.drawWithContent {
+                    drawContent()
+                    val layout = textLayoutState.value ?: return@drawWithContent
+                    if (layout.layoutInput.text.text != preview || layout.lineCount <= 0) return@drawWithContent
+                    val lastVisibleIdx = preview.indexOfLast { it != '\n' && it != '\r' }
+                    val cursorOffset = if (lastVisibleIdx >= 0) {
+                        (lastVisibleIdx + 1).coerceAtMost(layout.layoutInput.text.length)
+                    } else {
+                        0
+                    }
+                    val cursorRect = layout.getCursorRect(cursorOffset)
+                    val dotRadius = 3.2.dp.toPx()
+                    val centerX = (cursorRect.left + dotRadius + 2.5.dp.toPx())
+                        .coerceAtMost((size.width - dotRadius).coerceAtLeast(dotRadius))
+                    val centerY = (cursorRect.top + cursorRect.bottom) * 0.5f
+                    drawCircle(
+                        color = contentColor.copy(alpha = 0.72f),
+                        radius = dotRadius,
+                        center = Offset(centerX, centerY)
+                    )
+                }
+            } else {
+                Modifier
+            }
             Text(
-                text = displayed,
+                text = preview,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = if (style == ChatMarkdownStyle.THINKING) 14.sp else 16.sp,
                     lineHeight = if (style == ChatMarkdownStyle.THINKING) 22.sp else 24.sp,
@@ -430,8 +491,16 @@ internal fun IncrementalChatMarkdown(
                 ),
                 color = contentColor,
                 // Own layer: redrawing the tail on every revealed frame must not re-record the blocks above it.
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).graphicsLayer().then(drawing.modifier),
-                onTextLayout = drawing.onTextLayout
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .graphicsLayer()
+                    .then(drawing.modifier)
+                    .then(cursorModifier),
+                onTextLayout = { result ->
+                    textLayoutState.value = result
+                    drawing.onTextLayout(result)
+                }
             )
         }
     }
@@ -466,6 +535,7 @@ private fun CommittedMarkdownBlock(
     style: ChatMarkdownStyle
 ) {
     val reveal = LocalStreamingReveal.current
+    StreamingRenderDebugConfig.metricsObserver?.onCommittedBlockComposed(block.id)
     // A committed block never grows. Changing this static local on every append invalidates its
     // entire Markdown subtree, including paragraphs that have long since scrolled off screen.
     val baseline = remember(block, reveal) { reveal?.appendStart }

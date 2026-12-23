@@ -109,9 +109,15 @@ internal fun DisplayMathView(
         ?: MathJaxDisplayHeightCache.get(request)
         ?: minimumHeightCssPx
 
+    val visualLifecycle = LocalChatVisualLifecycle.current
     LaunchedEffect(request, renderResult?.heightCssPx) {
         renderResult?.heightCssPx?.let { heightCssPx ->
-            MathJaxDisplayHeightCache.put(request, heightCssPx.coerceAtLeast(minimumHeightCssPx))
+            val clamped = heightCssPx.coerceAtLeast(minimumHeightCssPx)
+            val previous = MathJaxDisplayHeightCache.get(request)
+            MathJaxDisplayHeightCache.put(request, clamped)
+            if (previous == null || previous != clamped) {
+                visualLifecycle?.notifyContentLayoutChanged()
+            }
         }
     }
 
@@ -317,6 +323,7 @@ private fun estimateDisplayMathMinimumHeightPx(
     fontSizePx: Int
 ): Int {
     val lineCount = tex.split("\\\\").size.coerceAtLeast(1)
+    val hasMatrixOrAligned = tex.contains("\\begin{")
     val containsTallOperators = listOf(
         "\\frac",
         "\\dfrac",
@@ -332,10 +339,12 @@ private fun estimateDisplayMathMinimumHeightPx(
         "\\over"
     ).any(tex::contains)
     val baseEmHeight = when {
-        lineCount >= 3 -> 7.5f
-        lineCount == 2 -> 5.8f
-        containsTallOperators -> 4.8f
-        else -> 3.2f
+        lineCount >= 4 -> (2.2f * lineCount + 1.2f).coerceAtMost(14f)
+        lineCount == 3 -> if (containsTallOperators) 7.8f else 6.4f
+        lineCount == 2 -> if (containsTallOperators) 5.6f else 4.6f
+        hasMatrixOrAligned -> 5.2f
+        containsTallOperators -> 3.9f
+        else -> 2.7f
     }
     return (fontSizePx * baseEmHeight).roundToInt().coerceAtLeast(1)
 }

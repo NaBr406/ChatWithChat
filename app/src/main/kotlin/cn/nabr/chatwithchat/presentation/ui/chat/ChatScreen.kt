@@ -14,6 +14,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
@@ -55,7 +57,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,7 +76,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -116,7 +120,6 @@ import cn.nabr.chatwithchat.presentation.common.settingsCanvasBackground
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import java.io.File
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -124,11 +127,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 
 @OptIn(ExperimentalMaterial3Api::class)
-/** Time constant (1 / angular frequency) of the critically damped streaming follow scroll. */
-private const val STREAMING_FOLLOW_TIME_CONSTANT_MILLIS = 60f
+/** Brief quiet window after visual animations finish before suspending the follow loop. */
+private const val VISUAL_SETTLE_QUIET_MILLIS = 220f
 
-/** How long the follow keeps running after the stream ends with nothing left to follow. */
-private const val STREAMING_FOLLOW_SETTLE_MILLIS = 600f
+/** Safety ceiling for post-visual settle so the frame loop never runs indefinitely. */
+private const val VISUAL_SETTLE_MAX_MILLIS = 1_500f
 
 @Composable
 fun ChatScreen(
@@ -514,7 +517,8 @@ internal fun ChatContent(
     cloudCount: Int = 0,
     cloudKey: (Int) -> String = { it.toString() },
     cloudRounds: () -> List<RoundNavigationItem> = { emptyList() },
-    cloudTranscript: @Composable (Int) -> Unit = {}
+    cloudTranscript: @Composable (Int) -> Unit = {},
+    listState: LazyListState = rememberLazyListState()
 ) {
     val containerSize = LocalWindowInfo.current.containerSize
     val screenWidthDp = with(LocalDensity.current) { containerSize.width.toDp() }
@@ -523,12 +527,9 @@ internal fun ChatContent(
     val systemChatMargin = 32.dp
     val maximumUserChatBubbleWidth = ((screenWidthDp - systemChatMargin) * 0.78F).coerceAtMost(560.dp)
     val maximumOpponentChatBubbleWidth = screenWidthDp - systemChatMargin
-    val listState = rememberLazyListState()
     val glassContext = LocalChatGlass.current
     val composerBackdrop = glassContext?.backdrop
     val capturedContentBackdrop = glassContext?.captureBackdrop
-    val composerDensity = LocalDensity.current
-    var composerHeight by remember { mutableStateOf(68.dp) }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val lastMessageIndex = groupedMessages.userMessages.lastIndex
     val bottomItemIndex = if (cloudMode) cloudCount else groupedMessages.userMessages.size
@@ -571,16 +572,6 @@ internal fun ChatContent(
         }
     }
     val roundNavigatorMaxHeight = (screenHeightDp * 0.62f).coerceAtMost(520.dp)
-    val activeMetadataPlatformIndex = if (lastMessageIndex >= 0) {
-        indexStates.getOrElse(lastMessageIndex) { 0 }
-    } else {
-        0
-    }
-    val activeMetadataAssistant = groupedMessages.assistantMessages
-        .getOrNull(lastMessageIndex)
-        ?.getOrNull(activeMetadataPlatformIndex)
-    val activeTokenUsage = activeMetadataAssistant?.effectiveTokenUsage()
-    val activeSourceMetadata = activeMetadataAssistant?.sourceMetadata.orEmpty()
     // Build the session usage index once per message snapshot. Message rows must not each
     // flatten and scan the complete conversation while the active response is streaming.
     // Reuses the previous lists for keys whose usage did not change, so older turns keep the same
@@ -590,13 +581,10 @@ internal fun ChatContent(
         buildSessionTokenUsageIndex(groupedMessages.assistantMessages, previous = tokenUsageIndexCache[0])
             .also { tokenUsageIndexCache[0] = it }
     }
-    val activeSessionTokenUsages = sessionTokenUsagesFor(
-        index = sessionTokenUsageIndex,
-        platformUid = activeMetadataAssistant?.platformType.orEmpty(),
-        model = activeTokenUsage?.model.orEmpty()
-    )
-    val showStreamingMetadataFooter =
-        !isIdle && (activeTokenUsage != null || activeSourceMetadata.isNotEmpty())
+    val visualLifecycle = remember { ChatVisualLifecycle() }
+    SideEffect {
+        visualLifecycle.updateNetworkStreaming(!isIdle)
+    }
     val scope = rememberCoroutineScope()
     val programmaticScrollMutex = remember { Mutex() }
     val currentBottomItemIndex by rememberUpdatedState(bottomItemIndex)
@@ -612,9 +600,12 @@ internal fun ChatContent(
         mutableStateOf<ChatScrollIntent>(ChatScrollIntent.FollowingLatest)
     }
     var programmaticScrollInProgress by remember { mutableStateOf(false) }
-    var isStreamingFollowActive by remember { mutableStateOf(false) }
+    var userDragInProgress by remember { mutableStateOf(false) }
     var previousBottomItemIndex by remember { mutableStateOf(bottomItemIndex) }
     var hasHandledInitialLoad by rememberSaveable { mutableStateOf(false) }
+    val scrollSpring = remember(listState) { CriticallyDampedScrollSpring() }
+    val readingAnchorCompensator = remember(listState) { ReadingAnchorCompensator() }
+    val bottomSpacerHeightPx = with(LocalDensity.current) { 1.dp.toPx() }
     BackHandler(enabled = isRoundNavigatorOpen) {
         isRoundNavigatorOpen = false
     }
@@ -629,6 +620,7 @@ internal fun ChatContent(
     suspend fun runProgrammaticScroll(block: suspend () -> Unit) {
         programmaticScrollMutex.lock()
         programmaticScrollInProgress = true
+        scrollSpring.reset()
         try {
             block()
         } finally {
@@ -648,30 +640,39 @@ internal fun ChatContent(
         }
     }
 
-    fun requestScrollToLatestMessage() {
-        if (
-            scrollIntent != ChatScrollIntent.FollowingLatest ||
-            programmaticScrollInProgress ||
-            listState.isScrollInProgress
-        ) {
-            return
-        }
-        listState.requestScrollToItem(currentBottomItemIndex)
+    // Remembered so the active turn gets the same callback instance on every token.
+    // Never issues a competing scrollToItem jump; simply signals the unified visual lifecycle.
+    val followStreamingContent: () -> Unit = remember(visualLifecycle) {
+        { visualLifecycle.notifyContentLayoutChanged() }
     }
-
-    // The collectors below start once, so they must read the latest value, not the first.
-    val currentIsIdle by rememberUpdatedState(isIdle)
-
-    // Remembered so the active turn gets the same callback instance on every token. While streaming,
-    // the per-frame follow below already tracks the bottom; a jump here would fight it.
-    val followStreamingContent: () -> Unit = remember { { if (currentIsIdle) requestScrollToLatestMessage() } }
 
     fun requestFollowLatest() {
+        readingAnchorCompensator.reset()
         scrollIntent = reduceChatScrollIntent(scrollIntent, ChatScrollEvent.FollowLatestRequested)
     }
+
+    // Detect the user's touch drag immediately on the first drag event, before any fling begins.
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> {
+                    userDragInProgress = true
+                    scrollSpring.reset()
+                }
+                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                    userDragInProgress = false
+                }
+            }
+        }
+    }
+
+    // Observes user scroll gestures and maintains ReadingHistory anchor compensation.
+    // Never triggers competing auto-scroll jumps; all forward following belongs exclusively
+    // to the single unified follow loop below.
     LaunchedEffect(listState) {
         snapshotFlow {
-            val firstVisibleTurn = listState.layoutInfo.visibleItemsInfo
+            val layoutInfo = listState.layoutInfo
+            val firstVisibleTurn = layoutInfo.visibleItemsInfo
                 .firstOrNull { item -> item.key != CHAT_BOTTOM_KEY }
             ChatScrollViewport(
                 isScrollInProgress = listState.isScrollInProgress,
@@ -681,27 +682,39 @@ internal fun ChatContent(
                         turnKey = turnKey,
                         offset = listState.firstVisibleItemScrollOffset
                     )
-                }
+                },
+                firstVisibleOffset = firstVisibleTurn?.offset ?: 0,
+                firstVisibleKey = firstVisibleTurn?.key
             )
         }.collect { viewport ->
-            if (!programmaticScrollInProgress && viewport.isScrollInProgress) {
-                scrollIntent = reduceChatScrollIntent(
+            val userDriving = !programmaticScrollInProgress && (viewport.isScrollInProgress || userDragInProgress)
+            if (userDriving) {
+                scrollSpring.reset()
+                val nextIntent = reduceChatScrollIntent(
                     current = scrollIntent,
                     event = ChatScrollEvent.UserScrolled(
                         canScrollForward = viewport.canScrollForward,
                         anchor = viewport.anchor
                     )
                 )
+                scrollIntent = nextIntent
+                if (nextIntent is ChatScrollIntent.ReadingHistory) {
+                    readingAnchorCompensator.captureFrom(listState.layoutInfo, CHAT_BOTTOM_KEY)
+                } else {
+                    readingAnchorCompensator.reset()
+                }
             } else if (
-                currentIsIdle &&
-                !isStreamingFollowActive &&
-                scrollIntent.shouldRestoreFollowingViewport(
-                    isScrollInProgress = viewport.isScrollInProgress,
-                    canScrollForward = viewport.canScrollForward,
-                    isProgrammaticScrollInProgress = programmaticScrollInProgress
-                )
+                scrollIntent is ChatScrollIntent.ReadingHistory &&
+                !programmaticScrollInProgress &&
+                !viewport.isScrollInProgress
             ) {
-                requestScrollToLatestMessage()
+                // Compensate for async height changes above the viewport (images, MathJax, OpenUI,
+                // tool cards, thinking expand/collapse) so the paragraph being read stays locked.
+                val compensation = readingAnchorCompensator.computeCompensationDeltaPx(listState.layoutInfo)
+                if (abs(compensation) >= 1f) {
+                    listState.dispatchRawDelta(compensation)
+                }
+                readingAnchorCompensator.captureFrom(listState.layoutInfo, CHAT_BOTTOM_KEY)
             }
         }
     }
@@ -721,74 +734,101 @@ internal fun ChatContent(
         }
     }
 
-    // Follows the bottom once per display frame while streaming. Jumping to the bottom item on each
-    // publish moved the list a whole line at a time, 20 times a second, under text that fades in
-    // smoothly, and missed height changes that come from no publish (blocks expanding, formulas
-    // resizing) until the next one. `dispatchRawDelta` does not set `isScrollInProgress`, so the
-    // viewport collector above never mistakes this for the user scrolling.
+    // Single authoritative auto-scroll controller for streaming, pacer draining, reveal animations,
+    // and async post-idle layout growth (action bars, MathJax, OpenUI).
     //
-    // A critically damped spring rather than a plain exponential approach: text still grows a whole
-    // line at a time when it wraps, and an exponential approach starts each line at full speed. The
-    // spring keeps the velocity continuous, so a steady run of lines becomes a steady scroll.
-    //
-    // It keeps running briefly after the stream ends, while the pacer drains the last characters, and
-    // the idle "restore to bottom" jump in the collector above stays off until it stops.
-    LaunchedEffect(listState) {
+    // Never calls `requestScrollToItem` while streaming: computes exact remaining distance even when
+    // the 1dp bottom spacer moves just below the viewport, and advances smoothly with a refresh-rate-
+    // independent critically damped spring via `dispatchRawDelta` (which never trips user-scroll detection).
+    // Suspends completely when idle and settled (zero idle frame callbacks).
+    LaunchedEffect(listState, visualLifecycle) {
         while (true) {
-            snapshotFlow { currentIsIdle }.first { idle -> !idle }
-            isStreamingFollowActive = true
-            try {
-                var velocity = 0f // px per ms, positive towards the bottom
-                var settledMillis = 0f
-                var previousFrameNanos = withFrameNanos { it }
-                while (!currentIsIdle || settledMillis < STREAMING_FOLLOW_SETTLE_MILLIS) {
-                    val frameNanos = withFrameNanos { it }
-                    val frameMillis = ((frameNanos - previousFrameNanos) / 1_000_000f).coerceIn(1f, 100f)
-                    previousFrameNanos = frameNanos
-                    settledMillis += frameMillis
-                    if (
-                        !scrollIntent.shouldFollowStreaming(isStreaming = true) ||
-                        programmaticScrollInProgress ||
-                        listState.isScrollInProgress
-                    ) {
-                        velocity = 0f
-                        continue
-                    }
-                    val layoutInfo = listState.layoutInfo
-                    val lastIndex = layoutInfo.totalItemsCount - 1
-                    val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull() ?: continue
-                    if (lastVisible.index != lastIndex) {
-                        // The bottom is more than a screen away (a new turn, or a large block at once).
-                        listState.requestScrollToItem(lastIndex)
-                        velocity = 0f
-                        settledMillis = 0f
-                        continue
-                    }
-                    val contentEnd = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
-                    val gap = (lastVisible.offset + lastVisible.size - contentEnd).toFloat()
-                    if (gap <= 0.5f) {
-                        velocity = 0f
-                        if (gap > 0f) listState.dispatchRawDelta(gap)
-                        continue
-                    }
-                    settledMillis = 0f
-                    // Closed-form critically damped step, stable for any frame length.
-                    val omega = 1f / STREAMING_FOLLOW_TIME_CONSTANT_MILLIS
-                    val gapRate = -velocity
-                    val decay = exp(-omega * frameMillis)
-                    val nextGap = (gap + (gapRate + omega * gap) * frameMillis) * decay
-                    val nextGapRate = (gapRate - omega * (gapRate + omega * gap) * frameMillis) * decay
-                    velocity = (-nextGapRate).coerceAtLeast(0f)
-                    listState.dispatchRawDelta((gap - nextGap).coerceIn(0f, gap))
+            snapshotFlow {
+                val shouldFollow = scrollIntent == ChatScrollIntent.FollowingLatest &&
+                    !programmaticScrollInProgress &&
+                    !userDragInProgress &&
+                    !listState.isScrollInProgress
+                val hasGap = shouldFollow &&
+                    estimateRemainingBottomGapPx(listState.layoutInfo, bottomSpacerHeightPx) >
+                    CriticallyDampedScrollSpring.SNAP_THRESHOLD_PX
+                val layoutSignal = visualLifecycle.layoutMutationSignal
+                (shouldFollow && (visualLifecycle.isVisuallyActive || hasGap)) to layoutSignal
+            }.first { (active, _) -> active }
+
+            scrollSpring.reset()
+            var quietMillis = 0f
+            var postVisualElapsedMillis = 0f
+            var previousFrameNanos = withFrameNanos { it }
+
+            while (true) {
+                val frameNanos = withFrameNanos { it }
+                val frameMillis = ((frameNanos - previousFrameNanos) / 1_000_000f).coerceIn(1f, 50f)
+                previousFrameNanos = frameNanos
+
+                val userInterrupting = scrollIntent != ChatScrollIntent.FollowingLatest ||
+                    programmaticScrollInProgress ||
+                    userDragInProgress ||
+                    listState.isScrollInProgress
+                if (userInterrupting) {
+                    scrollSpring.reset()
+                    break
                 }
-            } finally {
-                isStreamingFollowActive = false
+
+                val visuallyActive = visualLifecycle.isVisuallyActive
+                val gap = estimateRemainingBottomGapPx(listState.layoutInfo, bottomSpacerHeightPx)
+
+                if (gap <= CriticallyDampedScrollSpring.SNAP_THRESHOLD_PX) {
+                    if (gap > 0f) {
+                        listState.dispatchRawDelta(gap)
+                    }
+                    scrollSpring.reset()
+                    if (!visuallyActive) {
+                        quietMillis += frameMillis
+                        postVisualElapsedMillis += frameMillis
+                        if (quietMillis >= VISUAL_SETTLE_QUIET_MILLIS || postVisualElapsedMillis >= VISUAL_SETTLE_MAX_MILLIS) {
+                            break
+                        }
+                    } else {
+                        quietMillis = 0f
+                        postVisualElapsedMillis = 0f
+                    }
+                    StreamingRenderDebugConfig.metricsObserver?.onScrollControllerStep(
+                        state = if (visuallyActive) "ACTIVE_AT_BOTTOM" else "SETTLING_QUIET",
+                        gapPx = gap,
+                        appliedDeltaPx = gap,
+                        velocityPxPerMs = scrollSpring.velocityPxPerMs
+                    )
+                    continue
+                }
+
+                quietMillis = 0f
+                if (!visuallyActive) {
+                    postVisualElapsedMillis += frameMillis
+                    if (postVisualElapsedMillis >= VISUAL_SETTLE_MAX_MILLIS) {
+                        listState.dispatchRawDelta(gap)
+                        scrollSpring.reset()
+                        break
+                    }
+                } else {
+                    postVisualElapsedMillis = 0f
+                }
+
+                val stepDelta = scrollSpring.step(gapPx = gap, frameMillis = frameMillis)
+                if (stepDelta > 0f) {
+                    listState.dispatchRawDelta(stepDelta)
+                }
+                StreamingRenderDebugConfig.metricsObserver?.onScrollControllerStep(
+                    state = if (visuallyActive) "FOLLOWING" else "SETTLING_SPRING",
+                    gapPx = gap,
+                    appliedDeltaPx = stepDelta,
+                    velocityPxPerMs = scrollSpring.velocityPxPerMs
+                )
             }
         }
     }
 
-    LaunchedEffect(isIdle) {
-        if (isIdle) {
+    LaunchedEffect(visualLifecycle.isVisuallyActive) {
+        if (!visualLifecycle.isVisuallyActive) {
             scrollIntent = reduceChatScrollIntent(scrollIntent, ChatScrollEvent.StreamCompleted)
         }
     }
@@ -864,206 +904,213 @@ internal fun ChatContent(
             )
         }
     ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .imePadding()
-        ) {
-            Box(
+        CompositionLocalProvider(LocalChatVisualLifecycle provides visualLifecycle) {
+            // Single-pass unified measurement: measures the composer stack first, then lays out the
+            // LazyColumn and floating overlays with the exact composer height in the SAME frame.
+            // Eliminates cross-frame onSizeChanged -> Compose state -> contentPadding layout feedback.
+            SubcomposeLayout(
                 modifier = Modifier
                     .fillMaxSize()
-            ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .captureChatBackdrop(capturedContentBackdrop, useOffscreenBackdrop)
-                        .settingsCanvasBackground(),
-                    state = listState,
-                    contentPadding = PaddingValues(
-                        top = innerPadding.calculateTopPadding() + 8.dp,
-                        bottom = composerHeight + 12.dp
-                    )
-                ) {
-                    if (!cloudMode && localBranchChoices.size > groupedMessages.userMessages.size) {
-                        item(key = "local-branch-selector") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) { constraints ->
+                val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+                val composerPlaceables = subcompose("composer") {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        cloudControls()
+                        if (sessionTextSkills.isNotEmpty()) {
+                            SessionTextSkillRow(
+                                bindings = sessionTextSkills,
+                                onEnabledChanged = onSessionTextSkillEnabled,
+                                onRemove = onSessionTextSkillRemoved
+                            )
+                        }
+                        WithConversationTaskHeader(taskChatId) { taskHeader ->
+                            ChatComposer(
+                                backdrop = composerBackdrop,
+                                inputState = inputState,
+                                chatEnabled = canUseChat,
+                                disabledHint = if (cloudMode) stringResource(R.string.ask_a_question) else null,
+                                attachmentMenuAvailable = richComposer,
+                                sendButtonEnabled = canSubmitOrEdit,
+                                isGenerating = !isIdle,
+                                onStopButtonClick = onStopButtonClick,
+                                isAttachmentImportInProgress = isAttachmentImportInProgress,
+                                selectedAttachments = selectedAttachments,
+                                selectedTextSkills = selectedTextSkills,
+                                availableTextSkills = availableTextSkills,
+                                onFilesSelected = onFilesSelected,
+                                onFileRemoved = onFileRemoved,
+                                onTextSkillsSelected = onTextSkillsSelected,
+                                onTextSkillRemoved = onTextSkillRemoved,
+                                taskHeader = taskHeader
                             ) {
-                                Box {
-                                    androidx.compose.material3.TextButton(onClick = { localBranchMenuOpen = true }) {
-                                        Text("恢复历史分支")
-                                    }
-                                    androidx.compose.material3.DropdownMenu(
-                                        expanded = localBranchMenuOpen,
-                                        onDismissRequest = { localBranchMenuOpen = false }
+                                requestFollowLatest()
+                                onSendButtonClick()
+                                focusManager.clearFocus()
+                            }
+                        }
+                    }
+                }.map { it.measure(looseConstraints.copy(minWidth = constraints.maxWidth, maxWidth = constraints.maxWidth)) }
+
+                val composerHeightPx = composerPlaceables.maxOfOrNull { it.height } ?: 0
+                val composerHeightDp = composerHeightPx.toDp()
+
+                val contentPlaceables = subcompose("content") {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .captureChatBackdrop(capturedContentBackdrop, useOffscreenBackdrop)
+                                .settingsCanvasBackground(),
+                            state = listState,
+                            contentPadding = PaddingValues(
+                                top = innerPadding.calculateTopPadding() + 8.dp,
+                                bottom = composerHeightDp + 12.dp
+                            )
+                        ) {
+                            if (!cloudMode && localBranchChoices.size > groupedMessages.userMessages.size) {
+                                item(key = "local-branch-selector") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End
                                     ) {
-                                        localBranchChoices.forEach { branch ->
-                                            androidx.compose.material3.DropdownMenuItem(
-                                                text = { Text(branch.content.lineSequence().firstOrNull().orEmpty().take(48)) },
-                                                onClick = {
-                                                    localBranchMenuOpen = false
-                                                    onSelectLocalBranch(branch.id)
+                                        Box {
+                                            androidx.compose.material3.TextButton(onClick = { localBranchMenuOpen = true }) {
+                                                Text("恢复历史分支")
+                                            }
+                                            androidx.compose.material3.DropdownMenu(
+                                                expanded = localBranchMenuOpen,
+                                                onDismissRequest = { localBranchMenuOpen = false }
+                                            ) {
+                                                localBranchChoices.forEach { branch ->
+                                                    androidx.compose.material3.DropdownMenuItem(
+                                                        text = { Text(branch.content.lineSequence().firstOrNull().orEmpty().take(48)) },
+                                                        onClick = {
+                                                            localBranchMenuOpen = false
+                                                            onSelectLocalBranch(branch.id)
+                                                        }
+                                                    )
                                                 }
-                                            )
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    }
-                    // One call site for every turn. The last turn used to be a separate `item {}`, so when
-                    // a new turn arrived the previous one moved to a different composable group and lost
-                    // its remembered state (expanded blocks, highlighting, parsed Markdown).
-                    items(
-                        count = if (cloudMode) 0 else groupedMessages.userMessages.size,
-                        key = { index -> turnKeys[index] },
-                        contentType = { "turn" }
-                    ) { index ->
-                        val isLastTurn = index == lastMessageIndex
-                        ChatMessagePair(
-                            messageIndex = index,
-                            message = groupedMessages.userMessages[index],
-                            assistantMessages = groupedMessages.assistantMessages.getOrNull(index) ?: emptyList(),
-                            sessionTokenUsages = sessionTokenUsagesFor(
-                                index = sessionTokenUsageIndex,
-                                assistantMessages = groupedMessages.assistantMessages.getOrNull(index) ?: emptyList(),
-                                platformIndex = indexStates.getOrElse(index) { 0 }
-                            ),
-                            platformIndexState = indexStates.getOrElse(index) { 0 },
-                            loadingStates = loadingStates,
-                            thinkingSlots = thinkingSlots,
-                            enabledPlatformLookup = enabledPlatformLookup,
-                            canUseChat = canUseChat && !cloudMode,
-                            isIdle = isIdle,
-                            canSubmitOrEdit = canSubmitOrEdit && !cloudMode,
-                            isActiveMessage = isLastTurn,
-                            showMetadata = !isLastTurn || !showStreamingMetadataFooter,
-                            maximumUserChatBubbleWidth = maximumUserChatBubbleWidth,
-                            maximumOpponentChatBubbleWidth = maximumOpponentChatBubbleWidth,
-                            onEditQuestion = onEditQuestion,
-                            onEditAssistant = onEditAssistant,
-                            onCopyText = onCopyText,
-                            onPlatformClick = onPlatformClick,
-                            onSelectText = onSelectText,
-                            onRetry = onRetry,
-                            onShowPreviousRevision = onShowPreviousRevision,
-                            onShowNextRevision = onShowNextRevision,
-                            bindRichInteraction = bindRichInteraction,
-                            onRichInteractionEvent = onRichInteractionEvent,
-                            bindOpenUi = bindOpenUi,
-                            onOpenUiAction = onOpenUiAction,
-                            stickerAssetResolver = stickerAssetResolver,
-                            onStreamingContentDisplayed = if (isLastTurn) followStreamingContent else NoStreamingCallback
-                        )
-                    }
-
-                    if (cloudMode) items(count = cloudCount, key = cloudKey) { index -> cloudTranscript(index) }
-                    item(key = CHAT_BOTTOM_KEY) {
-                        Spacer(modifier = Modifier.height(1.dp))
-                    }
-                }
-
-                if (showScrollToBottomButton) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(bottom = composerHeight + 16.dp),
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        ScrollToBottomButton {
-                            requestFollowLatest()
-                            scope.launch {
-                                scrollToLatestMessage(animated = true)
-                            }
-                        }
-                    }
-                }
-
-                androidx.compose.animation.AnimatedVisibility(
-                    modifier = Modifier.padding(top = innerPadding.calculateTopPadding()),
-                    visible = isRoundNavigatorOpen,
-                    enter = fadeIn(animationSpec = tween(140)) + scaleIn(
-                        animationSpec = tween(180),
-                        initialScale = 0.96f,
-                        transformOrigin = TransformOrigin(1f, 0f)
-                    ),
-                    exit = fadeOut(animationSpec = tween(110)) + scaleOut(
-                        animationSpec = tween(130),
-                        targetScale = 0.96f,
-                        transformOrigin = TransformOrigin(1f, 0f)
-                    )
-                ) {
-                    RoundNavigatorOverlay(
-                        items = roundNavigationItems,
-                        currentTurnIndex = currentTurnIndex,
-                        maxHeight = roundNavigatorMaxHeight,
-                        onDismiss = { isRoundNavigatorOpen = false },
-                        onTurnClick = { turnIndex ->
-                            isRoundNavigatorOpen = false
-                            val turnKey = turnKeys.getOrNull(turnIndex)
-                            if (turnKey != null) {
-                                scrollIntent = ChatScrollIntent.ReadingHistory(
-                                    ChatScrollAnchor(turnKey = turnKey, offset = 0)
+                            items(
+                                count = if (cloudMode) 0 else groupedMessages.userMessages.size,
+                                key = { index -> turnKeys[index] },
+                                contentType = { "turn" }
+                            ) { index ->
+                                val isLastTurn = index == lastMessageIndex
+                                ChatMessagePair(
+                                    messageIndex = index,
+                                    message = groupedMessages.userMessages[index],
+                                    assistantMessages = groupedMessages.assistantMessages.getOrNull(index) ?: emptyList(),
+                                    sessionTokenUsages = sessionTokenUsagesFor(
+                                        index = sessionTokenUsageIndex,
+                                        assistantMessages = groupedMessages.assistantMessages.getOrNull(index) ?: emptyList(),
+                                        platformIndex = indexStates.getOrElse(index) { 0 }
+                                    ),
+                                    platformIndexState = indexStates.getOrElse(index) { 0 },
+                                    loadingStates = loadingStates,
+                                    thinkingSlots = thinkingSlots,
+                                    enabledPlatformLookup = enabledPlatformLookup,
+                                    canUseChat = canUseChat && !cloudMode,
+                                    isIdle = isIdle,
+                                    canSubmitOrEdit = canSubmitOrEdit && !cloudMode,
+                                    isActiveMessage = isLastTurn,
+                                    maximumUserChatBubbleWidth = maximumUserChatBubbleWidth,
+                                    maximumOpponentChatBubbleWidth = maximumOpponentChatBubbleWidth,
+                                    onEditQuestion = onEditQuestion,
+                                    onEditAssistant = onEditAssistant,
+                                    onCopyText = onCopyText,
+                                    onPlatformClick = onPlatformClick,
+                                    onSelectText = onSelectText,
+                                    onRetry = onRetry,
+                                    onShowPreviousRevision = onShowPreviousRevision,
+                                    onShowNextRevision = onShowNextRevision,
+                                    bindRichInteraction = bindRichInteraction,
+                                    onRichInteractionEvent = onRichInteractionEvent,
+                                    bindOpenUi = bindOpenUi,
+                                    onOpenUiAction = onOpenUiAction,
+                                    stickerAssetResolver = stickerAssetResolver,
+                                    onStreamingContentDisplayed = if (isLastTurn) followStreamingContent else NoStreamingCallback
                                 )
                             }
-                            scope.launch {
-                                runProgrammaticScroll {
-                                    listState.animateScrollToItem(turnIndex)
+
+                            if (cloudMode) {
+                                items(
+                                    count = cloudCount,
+                                    key = cloudKey,
+                                    contentType = { "turn" }
+                                ) { index ->
+                                    cloudTranscript(index)
+                                }
+                            }
+                            item(key = CHAT_BOTTOM_KEY) {
+                                Spacer(modifier = Modifier.height(1.dp))
+                            }
+                        }
+
+                        if (showScrollToBottomButton) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(bottom = composerHeightDp + 16.dp),
+                                contentAlignment = Alignment.BottomCenter
+                            ) {
+                                ScrollToBottomButton {
+                                    requestFollowLatest()
+                                    scope.launch {
+                                        scrollToLatestMessage(animated = true)
+                                    }
                                 }
                             }
                         }
-                    )
-                }
-            }
 
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { composerHeight = with(composerDensity) { it.height.toDp() } }
-            ) {
-                cloudControls()
-                if (showStreamingMetadataFooter) {
-                    StreamingAssistantMetadataFooter(
-                        tokenUsage = activeTokenUsage,
-                        sessionUsages = activeSessionTokenUsages,
-                        sourceMetadata = activeSourceMetadata
-                    )
-                }
-
-                if (sessionTextSkills.isNotEmpty()) {
-                    SessionTextSkillRow(
-                        bindings = sessionTextSkills,
-                        onEnabledChanged = onSessionTextSkillEnabled,
-                        onRemove = onSessionTextSkillRemoved
-                    )
-                }
-                WithConversationTaskHeader(taskChatId) { taskHeader ->
-                    ChatComposer(
-                        backdrop = composerBackdrop,
-                        inputState = inputState,
-                        chatEnabled = canUseChat,
-                        disabledHint = if (cloudMode) stringResource(R.string.ask_a_question) else null,
-                        attachmentMenuAvailable = richComposer,
-                        sendButtonEnabled = canSubmitOrEdit,
-                        isGenerating = !isIdle,
-                        onStopButtonClick = onStopButtonClick,
-                        isAttachmentImportInProgress = isAttachmentImportInProgress,
-                        selectedAttachments = selectedAttachments,
-                        selectedTextSkills = selectedTextSkills,
-                        availableTextSkills = availableTextSkills,
-                        onFilesSelected = onFilesSelected,
-                        onFileRemoved = onFileRemoved,
-                        onTextSkillsSelected = onTextSkillsSelected,
-                        onTextSkillRemoved = onTextSkillRemoved,
-                        taskHeader = taskHeader
-                    ) {
-                        requestFollowLatest()
-                        onSendButtonClick()
-                        focusManager.clearFocus()
+                        androidx.compose.animation.AnimatedVisibility(
+                            modifier = Modifier.padding(top = innerPadding.calculateTopPadding()),
+                            visible = isRoundNavigatorOpen,
+                            enter = fadeIn(animationSpec = tween(140)) + scaleIn(
+                                animationSpec = tween(180),
+                                initialScale = 0.96f,
+                                transformOrigin = TransformOrigin(1f, 0f)
+                            ),
+                            exit = fadeOut(animationSpec = tween(110)) + scaleOut(
+                                animationSpec = tween(130),
+                                targetScale = 0.96f,
+                                transformOrigin = TransformOrigin(1f, 0f)
+                            )
+                        ) {
+                            RoundNavigatorOverlay(
+                                items = roundNavigationItems,
+                                currentTurnIndex = currentTurnIndex,
+                                maxHeight = roundNavigatorMaxHeight,
+                                onDismiss = { isRoundNavigatorOpen = false },
+                                onTurnClick = { turnIndex ->
+                                    isRoundNavigatorOpen = false
+                                    val turnKey = turnKeys.getOrNull(turnIndex)
+                                    if (turnKey != null) {
+                                        scrollIntent = ChatScrollIntent.ReadingHistory(
+                                            ChatScrollAnchor(turnKey = turnKey, offset = 0)
+                                        )
+                                    }
+                                    scope.launch {
+                                        runProgrammaticScroll {
+                                            listState.animateScrollToItem(turnIndex)
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
+                }.map { it.measure(constraints) }
+
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    contentPlaceables.forEach { it.placeRelative(0, 0) }
+                    val composerY = (constraints.maxHeight - composerHeightPx).coerceAtLeast(0)
+                    composerPlaceables.forEach { it.placeRelative(0, composerY) }
                 }
             }
         }
@@ -1264,11 +1311,7 @@ private fun ChatMessagePair(
                 attachments = selectedAssistantMessage?.attachments.orEmpty().map { it.filePathForDisplay },
                 stickerRefs = assistantStickerRefs,
                 stickerAssetResolver = stickerAssetResolver,
-                sourceMetadata = if (showMetadata) {
-                    selectedAssistantMessage?.sourceMetadata.orEmpty()
-                } else {
-                    emptyList()
-                },
+                sourceMetadata = selectedAssistantMessage?.sourceMetadata.orEmpty(),
                 contentIdentity = bubbleContentIdentity,
                 renderRichContent = !isInterruptedInitialRequest && displayedAssistantContent.contains("<ui-"),
                 interactionBinding = if (!isInterruptedInitialRequest && displayedAssistantContent.contains("<ui-")) {
@@ -1319,15 +1362,13 @@ private fun ChatMessagePair(
                 onShowPreviousRevision = { onShowPreviousRevision(messageIndex, platformIndexState) },
                 onShowNextRevision = { onShowNextRevision(messageIndex, platformIndexState) }
             )
-            if (showMetadata) {
-                TokenUsageRow(
-                    usage = selectedTokenUsage,
-                    sessionUsages = sessionTokenUsages,
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .widthIn(max = maximumOpponentChatBubbleWidth)
-                )
-            }
+            TokenUsageRow(
+                usage = selectedTokenUsage,
+                sessionUsages = sessionTokenUsages,
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .widthIn(max = maximumOpponentChatBubbleWidth)
+            )
         }
     }
 }
@@ -1377,33 +1418,6 @@ internal fun sessionTokenUsagesFor(
     return sessionTokenUsagesFor(index, usage.platformUid, usage.model)
 }
 
-@Composable
-private fun StreamingAssistantMetadataFooter(
-    tokenUsage: TokenUsageRecord?,
-    sessionUsages: List<TokenUsageRecord>,
-    sourceMetadata: List<MessageSourceMetadata>
-) {
-    if (tokenUsage == null && sourceMetadata.isEmpty()) return
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 360.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(start = 12.dp, end = 16.dp, top = 2.dp, bottom = 4.dp)
-    ) {
-        SourceMetadataBlock(
-            sources = sourceMetadata,
-            modifier = Modifier.padding(bottom = 4.dp)
-        )
-        TokenUsageRow(
-            usage = tokenUsage,
-            sessionUsages = sessionUsages,
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-}
-
 private fun assistantCandidateLabel(
     assistantMessage: MessageV2,
     platform: PlatformV2?,
@@ -1420,7 +1434,9 @@ private const val CHAT_BOTTOM_KEY = "chat-bottom"
 private data class ChatScrollViewport(
     val isScrollInProgress: Boolean,
     val canScrollForward: Boolean,
-    val anchor: ChatScrollAnchor?
+    val anchor: ChatScrollAnchor?,
+    val firstVisibleOffset: Int = 0,
+    val firstVisibleKey: Any? = null
 )
 
 @Composable

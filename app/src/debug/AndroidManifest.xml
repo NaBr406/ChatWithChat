@@ -1,2 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name=".debug.StreamingReplayActivity"
+            android:exported="true"
+            android:theme="@style/Theme.ChatWithChat"
+            android:windowSoftInputMode="adjustNothing" />
+    </application>
+</manifest>
