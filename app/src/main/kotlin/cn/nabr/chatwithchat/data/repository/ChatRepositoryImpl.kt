@@ -4699,10 +4699,18 @@ internal fun chatSystemPrompt(
     memoryPrompt: String?,
     contextSummary: String?,
     extraPrompt: String? = null,
-    includeRichContentPrompt: Boolean = true
+    includeRichContentPrompt: Boolean = true,
+    corePrompt: String = CoreSystemPrompt.TEXT,
+    jsonToolRichContent: Boolean = false
 ): String? = mergePromptSections(
-    CoreSystemPrompt.TEXT,
-    if (includeRichContentPrompt) RichContentPromptBuilder().build() else null,
+    corePrompt,
+    if (includeRichContentPrompt) {
+        RichContentPromptBuilder().let { builder ->
+            if (jsonToolRichContent) builder.buildJsonAnswerContentPrompt() else builder.build()
+        }
+    } else {
+        null
+    },
     mergePromptSections(
         platformSystemPrompt,
         runtimeContextPrompt,

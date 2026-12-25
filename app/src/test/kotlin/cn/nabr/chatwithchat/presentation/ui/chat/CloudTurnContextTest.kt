@@ -10,6 +10,7 @@ import cn.nabr.chatwithchat.data.model.ApiProtocol
 import cn.nabr.chatwithchat.data.model.ClientType
 import cn.nabr.chatwithchat.data.model.LastSelectedModel
 import cn.nabr.chatwithchat.data.model.ReasoningMode
+import cn.nabr.chatwithchat.data.model.ToolCallStrategy
 import cn.nabr.chatwithchat.data.prompt.CoreSystemPrompt
 import cn.nabr.chatwithchat.data.repository.SettingRepository
 import cn.nabr.chatwithchat.data.richcontent.RichContentPromptBuilder
@@ -87,8 +88,12 @@ class CloudTurnContextTest {
             """.trimIndent()
         }.build(ref, skills = listOf(skill))
         val prompt = result.prompt
-        val prefix = listOf(CoreSystemPrompt.TEXT, RichContentPromptBuilder().build(), local.systemPrompt!!, "Boundary: synthetic")
+        val prefix = listOf(CoreSystemPrompt.CLOUD_TEXT, RichContentPromptBuilder().build(), local.systemPrompt!!, "Boundary: synthetic")
         assertTrue(prompt.startsWith(prefix.joinToString("\n\n") { it.trim() }))
+        assertFalse("chatwithchatharness" in prompt)
+        assertFalse("按需能力发现工具" in prompt)
+        assertFalse("提交记忆提案" in prompt)
+        assertTrue("<cwc-memory-observation>" in prompt)
         assertTrue(prompt.indexOf("Selected body") in 0 until prompt.indexOf("Selected reference"))
         assertTrue(prompt.indexOf("Selected reference") < prompt.lastIndexOf("运行时上下文："))
         assertTrue(ZoneId.systemDefault().id in prompt)
@@ -146,7 +151,7 @@ class CloudTurnContextTest {
         }
         val small = builder(window = 6_000).build(ref)
         assertEquals(4_800, small.getValue("inputBudgetTokens").jsonPrimitive.int)
-        assertTrue("local-guidance" in small.prompt && small.prompt.startsWith(CoreSystemPrompt.TEXT.trim()))
+        assertTrue("local-guidance" in small.prompt && small.prompt.startsWith(CoreSystemPrompt.CLOUD_TEXT.trim()))
         assertFalse(RichContentPromptBuilder().build() in small.prompt)
     }
 
@@ -179,6 +184,14 @@ class CloudTurnContextTest {
         assertEquals(budget.effectiveInputBudget, result.getValue("inputBudgetTokens").jsonPrimitive.int)
         assertEquals(budget.recentRawTail, result.getValue("historyBudgetTokens").jsonPrimitive.int)
         assertFalse("contextStrategy" in result)
+    }
+
+    @Test
+    fun jsonToolStrategyUsesJsonCompatibleRichContentPrompt() = runBlocking {
+        val jsonProfile = local.copy(toolCallStrategy = ToolCallStrategy.JSON)
+        val result = builder(listOf(jsonProfile)).build(ref)
+        assertTrue(RichContentPromptBuilder().buildJsonAnswerContentPrompt().trim() in result.prompt)
+        assertEquals(JsonPrimitive("JSON"), result["toolCallStrategy"])
     }
 
     @Test

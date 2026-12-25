@@ -16,10 +16,12 @@ import cn.nabr.chatwithchat.data.database.entity.PlatformV2
 import cn.nabr.chatwithchat.data.model.ApiProtocol
 import cn.nabr.chatwithchat.data.model.ClientType
 import cn.nabr.chatwithchat.data.model.ReasoningMode
+import cn.nabr.chatwithchat.data.model.ToolCallStrategy
 import cn.nabr.chatwithchat.data.model.defaultReasoningMode
 import cn.nabr.chatwithchat.data.network.apiPath
 import cn.nabr.chatwithchat.data.network.chatUrl
 import cn.nabr.chatwithchat.data.network.providerEndpoint
+import cn.nabr.chatwithchat.data.prompt.CoreSystemPrompt
 import cn.nabr.chatwithchat.data.repository.chatSystemPrompt
 import cn.nabr.chatwithchat.data.repository.SettingRepository
 import cn.nabr.chatwithchat.data.repository.currentRuntimeContextPrompt
@@ -28,8 +30,10 @@ import cn.nabr.chatwithchat.data.repository.mergePromptSections
 import cn.nabr.chatwithchat.data.textskill.TextSkillInvocationCandidate
 import cn.nabr.chatwithchat.data.textskill.TextSkillInvocationCompiler
 import cn.nabr.chatwithchat.data.tool.ChatTaskAction
+import cn.nabr.chatwithchat.data.tool.ToolCallingMode
 import cn.nabr.chatwithchat.data.tool.ToolDefinition
 import java.net.URI
+import java.time.ZoneId
 import javax.inject.Inject
 import javax.inject.Provider
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +67,8 @@ class CloudTurnContextBuilder internal constructor(
         platformUid: String? = null,
         reasoningMode: ReasoningMode? = null,
         skills: List<TextSkillInvocationCandidate> = emptyList(),
-        usePlatformCounter: Boolean = false
+        usePlatformCounter: Boolean = false,
+        includeTimezone: Boolean = false
     ): JsonObject {
         val selected = skills.toList()
         return withContext(Dispatchers.IO) {
@@ -92,12 +97,20 @@ class CloudTurnContextBuilder internal constructor(
             }
             val skillPrompt = if (selected.isEmpty()) null else compileSkills(selected).withoutInstallationMetadata()
             listOfNotNull(platform?.systemPrompt, skillPrompt).forEach { checkCloudInstructions(it, platforms) }
-            val counter = platform?.takeIf { usePlatformCounter }?.let { ContextTokenCounter.forPlatform(it) }
-            val (prompt, promptCost) = cloudPrompt(platform?.systemPrompt, skillPrompt, budget.effectiveInputBudget, counter)
             val toolMode = settingRepository.fetchToolCallingMode()
             val searchMode = settingRepository.fetchWebSearchMode()
             val stickers = settingRepository.fetchAutomaticStickerRepliesEnabled()
             val overrides = settingRepository.fetchToolEnablementOverrides()
+            val counter = platform?.takeIf { usePlatformCounter }?.let { ContextTokenCounter.forPlatform(it) }
+            val jsonToolRichContent = platform?.toolCallStrategy == ToolCallStrategy.JSON &&
+                (toolMode != ToolCallingMode.Off || stickers)
+            val (prompt, promptCost) = cloudPrompt(
+                platform?.systemPrompt,
+                skillPrompt,
+                budget.effectiveInputBudget,
+                counter,
+                jsonToolRichContent = jsonToolRichContent
+            )
             // Preferences only, never a tool grant. Dynamic MCP names can identify private servers.
             val disabled = overrides.disabledToolNames.intersect(builtInToolNames)
             val enabled = overrides.enabledToolNames.intersect(builtInToolNames) - disabled
@@ -112,6 +125,7 @@ class CloudTurnContextBuilder internal constructor(
                 put("toolCallingMode", toolMode.storageValue)
                 put("webSearchMode", searchMode.storageValue)
                 put("automaticStickerRepliesEnabled", stickers)
+                if (includeTimezone) put("timezone", ZoneId.systemDefault().id)
                 put("enabledToolNames", JsonArray(enabled.sorted().map(::JsonPrimitive)))
                 put("disabledToolNames", JsonArray(disabled.sorted().map(::JsonPrimitive)))
                 if (platform != null) {
@@ -131,17 +145,41 @@ class CloudTurnContextBuilder internal constructor(
 private const val MAX_CLOUD_TOKENS = 16_000_000
 private const val MAX_PROMPT_BYTES = 384 * 1024
 
-private fun cloudPrompt(platformPrompt: String?, skillPrompt: String?, inputBudget: Int, counter: ContextTokenCounter?): Pair<String, Int> {
+private fun cloudPrompt(
+    platformPrompt: String?,
+    skillPrompt: String?,
+    inputBudget: Int,
+    counter: ContextTokenCounter?,
+    jsonToolRichContent: Boolean = false
+): Pair<String, Int> {
     val instructions = mergePromptSections(platformPrompt, skillPrompt)
     val runtime = currentRuntimeContextPrompt()
-    val full = checkNotNull(chatSystemPrompt(instructions, runtime, null, null))
+    val full = checkNotNull(
+        chatSystemPrompt(
+            instructions,
+            runtime,
+            null,
+            null,
+            corePrompt = CoreSystemPrompt.CLOUD_TEXT,
+            jsonToolRichContent = jsonToolRichContent
+        )
+    )
     // fitHistory charges the system prompt before examining history. For small windows, omit only
     // the optional OpenUI contract rather than raising the limit or truncating user instructions.
     val bytes = full.encodeToByteArray().size
     fun cost(value: String, size: Int) = (counter?.estimateText(value) ?: ((size + 2) / 3)).coerceAtLeast((size + 5) / 6) + 4
     val estimate = cost(full, bytes)
     if (bytes <= MAX_PROMPT_BYTES && estimate < inputBudget) return full to estimate
-    val plain = checkNotNull(chatSystemPrompt(instructions, runtime, null, null, includeRichContentPrompt = false))
+    val plain = checkNotNull(
+        chatSystemPrompt(
+            instructions,
+            runtime,
+            null,
+            null,
+            includeRichContentPrompt = false,
+            corePrompt = CoreSystemPrompt.CLOUD_TEXT
+        )
+    )
     require(plain.encodeToByteArray().size <= MAX_PROMPT_BYTES) { "Cloud instructions exceed the request limit." }
     return plain to cost(plain, plain.encodeToByteArray().size)
 }
