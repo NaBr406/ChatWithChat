@@ -120,11 +120,11 @@ internal class LeakedToolCallMarkupFilter {
          */
         private val SENTINEL: Pattern = Pattern.compile(
             buildString {
-                val keyword = "(?:tool[_▁]calls?|invoke|parameter|function[_▁]calls?)"
+                val pipeKeyword = "(?:tool[_▁]calls?|invoke|parameter|function[_▁]calls?|(?<=[|｜\\s])calls?(?=[\\s>|｜]))"
                 append("<\\s{0,4}/?\\s{0,4}(?:")
-                // Pipe-delimited envelope, any delimiter run: <|DSML|tool_calls>, <||DSML||invoke name=...>,
-                // </||DSML||parameter>, <｜tool▁calls▁begin｜>.
-                append("[|｜][^<>\\r\\n]{0,24}").append(keyword)
+                // Pipe-delimited envelope, any delimiter run: <|DSML|tool_calls>, <｜DSML｜calls>,
+                // <||DSML||invoke name=...>, </||DSML||parameter>, <｜tool▁calls▁begin｜>.
+                append("[|｜][^<>\\r\\n]{0,24}").append(pipeKeyword)
                 append("|")
                 // Bare protocol tags carrying an argument name.
                 append("(?:invoke|tool[_▁]call|function[_▁]call)\\s{1,4}name\\s{0,4}=")

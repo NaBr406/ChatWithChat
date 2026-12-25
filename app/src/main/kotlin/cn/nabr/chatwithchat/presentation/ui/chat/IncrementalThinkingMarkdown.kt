@@ -393,10 +393,17 @@ internal fun IncrementalChatMarkdown(
             val tuning = StreamingRenderDebugConfig.tuning
             val nowMs = monotonicMillis()
             val tailLen = snapshot.pendingText.length
+            val maxIntervalMs = if (pendingAsMarkdown) {
+                tuning.markdownCommitMaxIntervalMs
+            } else {
+                // Plain-text thinking preview uses O(delta) scanning without Markdown reparsing,
+                // so keep commits tighter to avoid bunching frames into coarse chunks on fast models.
+                minOf(tuning.markdownCommitMaxIntervalMs, 24L)
+            }
             val minIntervalMs = (
                 tuning.markdownCommitMinIntervalMs *
                     (1f + tailLen.toFloat() / tuning.markdownCommitTailScaleChars.coerceAtLeast(1))
-                ).toLong().coerceIn(tuning.markdownCommitMinIntervalMs, tuning.markdownCommitMaxIntervalMs)
+                ).toLong().coerceIn(tuning.markdownCommitMinIntervalMs, maxIntervalMs)
             val elapsed = nowMs - lastCommitAtMs
             if (!forceFlush && lastCommitAtMs > 0L && elapsed < minIntervalMs && text.isNotEmpty()) {
                 delay(minIntervalMs - elapsed)

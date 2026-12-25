@@ -37,6 +37,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import java.util.regex.Pattern
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -45,11 +46,22 @@ import kotlinx.coroutines.flow.first
 
 internal const val STREAMING_REVEAL_DURATION_MILLIS = 210L
 internal const val STREAMING_THINKING_REVEAL_DURATION_MILLIS = 160L
+private const val MICROS_PER_MILLI = 1_000L
 private const val GRAPHEME_SCAN_LOOKBEHIND = 32
 private const val ALIGN_SYNTAX_LOOKAHEAD = 64
 private const val REFERENCE_LINE_HEIGHT_DP = 25f
 private const val ALPHA_VISIBLE_THRESHOLD = 0.996f
 private const val ALPHA_INVISIBLE_THRESHOLD = 0.004f
+private const val TIMELINE_MIN_ORDERING_STEP_MS = 0.05
+private const val TIMELINE_PAUSE_RESET_MS = 800.0
+private const val TIMELINE_WARM_UP_WINDOW_MS = 280.0
+private const val TIMELINE_WARM_UP_FLOOR_MS = 24.0
+private const val TIMELINE_RATE_EMA_TAU_MS = 240.0
+private const val TIMELINE_CORRECTION_HORIZON_MS = 240.0
+private const val ADAPTIVE_FADE_LOW_CPS = 150f
+private const val ADAPTIVE_FADE_HIGH_CPS = 900f
+private const val ADAPTIVE_FADE_MIN_SCALE = 0.68f
+private const val ADAPTIVE_FADE_MIN_MS = 100L
 
 internal val STREAMING_REVEAL_EASING = CubicBezierEasing(0.33f, 0f, 0.67f, 1f)
 
@@ -71,53 +83,162 @@ internal fun streamingRevealBlurWeight(eased: Float): Float {
 
 /**
  * Shared wall-clock timeline that serializes per-grapheme birth timestamps across blocks
- * and streaming commits while bounding backlog so high-speed streams compress stagger
- * cleanly instead of accumulating invisible queues or raising initial opacity.
+ * and streaming commits with sub-millisecond precision.
+ *
+ * Key invariants:
+ * - Strictly monotonic: [nextBirthUs] never rewinds behind previously scheduled graphemes, so
+ *   later batches can never appear before earlier ones or leave invisible gaps.
+ * - Rate-matched: tracks incoming character throughput and sets stagger to match the stream's
+ *   true cadence (from slow models at `baseStaggerMs` up to 1500+ cps high-speed models) so
+ *   commits stitch smoothly without sawtooth speed jumps or chunky batching.
+ * - Backlog-bounded: smoothly regulates excess lead back toward one commit interval and enforces
+ *   [maxBacklogMs] by compressing step down to sub-millisecond ordering epsilon instead of
+ *   clamping `startAt` backwards.
  */
 internal class StreamingRevealTimeline(
     private val maxBacklogMs: Long = StreamingRenderDebugConfig.tuning.maxBacklogBudgetMs,
+    @Suppress("unused")
     private val minStaggerMs: Float = StreamingRenderDebugConfig.tuning.minCharStaggerMs
 ) {
-    private var nextBirthMs: Long = 0L
+    private var nextBirthUs: Long = 0L
+    private var lastScheduleNowUs: Long = -1L
+    private var lastCommitDtMs: Double = 0.0
+    private var lastCommitAlpha: Double = 0.0
+    private var smoothedCharsPerMs: Double = 0.0
+    private var warmUpChars: Int = 0
+    private var warmUpElapsedMs: Double = 0.0
+    private var recentCommitIntervalMs: Double = 32.0
+
+    val currentCharsPerSecond: Float
+        get() = (smoothedCharsPerMs * 1_000.0).toFloat()
 
     fun reset(nowMs: Long = 0L) {
-        nextBirthMs = nowMs
+        nextBirthUs = nowMs * MICROS_PER_MILLI
+        lastScheduleNowUs = -1L
+        lastCommitDtMs = 0.0
+        lastCommitAlpha = 0.0
+        smoothedCharsPerMs = 0.0
+        warmUpChars = 0
+        warmUpElapsedMs = 0.0
+        recentCommitIntervalMs = 32.0
+    }
+
+    /** Advances floor to [nowMs] without rewinding an active shared timeline backwards. */
+    fun syncFloor(nowMs: Long) {
+        val nowUs = nowMs * MICROS_PER_MILLI
+        if (nextBirthUs < nowUs) {
+            nextBirthUs = nowUs
+        }
     }
 
     /**
-     * Schedules [graphemeCount] consecutive graphemes with monotonic birth timestamps.
-     * Every grapheme receives its own independent start time; under high throughput, stagger
-     * compresses dynamically to fit [maxBacklogMs] down to [minStaggerMs].
+     * Schedules [graphemeCount] consecutive graphemes with strictly monotonic microsecond birth
+     * timestamps. Under high throughput, stagger adapts smoothly to match arrival cadence down to
+     * sub-millisecond intervals while keeping strict ordering and bounded latency.
+     */
+    fun scheduleMicros(
+        graphemeCount: Int,
+        baseStaggerMs: Float,
+        nowMs: Long
+    ): LongArray {
+        if (graphemeCount <= 0) return LongArray(0)
+        val nowUs = nowMs * MICROS_PER_MILLI
+        val clampedBudgetMs = maxBacklogMs.coerceAtLeast(16L).toDouble()
+        val idealStepMs = baseStaggerMs.toDouble().coerceAtLeast(0.0)
+
+        // 1. Update smoothed arrival throughput & commit interval.
+        val prevNowUs = lastScheduleNowUs
+        if (prevNowUs < 0L || nowUs < prevNowUs) {
+            warmUpChars = graphemeCount
+            warmUpElapsedMs = 0.0
+            smoothedCharsPerMs = 0.0
+            lastCommitDtMs = 0.0
+            lastCommitAlpha = 0.0
+            recentCommitIntervalMs = 32.0
+        } else {
+            val dtMs = (nowUs - prevNowUs).toDouble() / MICROS_PER_MILLI
+            if (dtMs > TIMELINE_PAUSE_RESET_MS) {
+                warmUpChars = graphemeCount
+                warmUpElapsedMs = 0.0
+                smoothedCharsPerMs *= 0.5
+                lastCommitDtMs = 0.0
+                lastCommitAlpha = 0.0
+                recentCommitIntervalMs = 32.0
+            } else if (dtMs >= 1.0) {
+                recentCommitIntervalMs += (dtMs.coerceIn(8.0, 80.0) - recentCommitIntervalMs) * 0.25
+                warmUpChars += graphemeCount
+                warmUpElapsedMs += dtMs
+                val instantRate = graphemeCount.toDouble() / dtMs
+                lastCommitDtMs = dtMs
+                if (warmUpElapsedMs < TIMELINE_WARM_UP_WINDOW_MS) {
+                    smoothedCharsPerMs = warmUpChars.toDouble() / max(warmUpElapsedMs, TIMELINE_WARM_UP_FLOOR_MS)
+                    lastCommitAlpha = 0.0
+                } else {
+                    val alpha = 1.0 - exp(-dtMs / TIMELINE_RATE_EMA_TAU_MS)
+                    smoothedCharsPerMs += (instantRate - smoothedCharsPerMs) * alpha
+                    lastCommitAlpha = alpha
+                }
+            } else {
+                // Additional leaf observed in the same commit millisecond: fold its graphemes into
+                // the same commit window so throughput estimation is invariant to leaf splitting.
+                warmUpChars += graphemeCount
+                if (lastCommitAlpha > 0.0 && lastCommitDtMs >= 1.0) {
+                    smoothedCharsPerMs += (graphemeCount.toDouble() / lastCommitDtMs) * lastCommitAlpha
+                } else if (warmUpElapsedMs >= 1.0) {
+                    smoothedCharsPerMs = warmUpChars.toDouble() / max(warmUpElapsedMs, TIMELINE_WARM_UP_FLOOR_MS)
+                }
+            }
+        }
+        lastScheduleNowUs = nowUs
+
+        // 2. Strictly monotonic start time: NEVER clamp startUs backwards behind nextBirthUs.
+        val startUs = max(nextBirthUs, nowUs)
+        val leadMs = (startUs - nowUs).toDouble() / MICROS_PER_MILLI
+
+        if (idealStepMs == 0.0) {
+            nextBirthUs = startUs
+            return LongArray(graphemeCount) { startUs }
+        }
+
+        // 3. Velocity-matched step with smooth proportional backlog regulation.
+        val baseRate = max(smoothedCharsPerMs, 1.0 / idealStepMs)
+        val targetLeadMs = recentCommitIntervalMs.coerceIn(16.0, clampedBudgetMs * 0.35)
+        val excessLeadMs = (leadMs - targetLeadMs).coerceAtLeast(0.0)
+        val effectiveRate = baseRate * (1.0 + excessLeadMs / TIMELINE_CORRECTION_HORIZON_MS)
+        var stepMs = (1.0 / effectiveRate).coerceAtMost(idealStepMs)
+
+        // 4. Hard budget guard: compress cleanly within maxBacklogMs while keeping strict order.
+        val hardHeadroomMs = clampedBudgetMs - leadMs
+        if (graphemeCount > 1 && leadMs + (graphemeCount - 1) * stepMs > clampedBudgetMs) {
+            stepMs = if (hardHeadroomMs > 0.0) {
+                min(stepMs, hardHeadroomMs / (graphemeCount - 1))
+            } else {
+                TIMELINE_MIN_ORDERING_STEP_MS
+            }
+        } else if (graphemeCount == 1 && hardHeadroomMs <= 0.0) {
+            stepMs = TIMELINE_MIN_ORDERING_STEP_MS
+        }
+
+        val minOrderingUs = max(1L, (TIMELINE_MIN_ORDERING_STEP_MS * MICROS_PER_MILLI).toLong())
+        val stepUs = max(minOrderingUs, (stepMs * MICROS_PER_MILLI).toLong())
+
+        val births = LongArray(graphemeCount) { idx ->
+            startUs + idx * stepUs
+        }
+        nextBirthUs = startUs + graphemeCount * stepUs
+        return births
+    }
+
+    /**
+     * Schedules [graphemeCount] consecutive graphemes and returns millisecond birth timestamps.
      */
     fun schedule(
         graphemeCount: Int,
         baseStaggerMs: Float,
         nowMs: Long
     ): LongArray {
-        if (graphemeCount <= 0) return LongArray(0)
-        val clampedBudget = maxBacklogMs.coerceAtLeast(16L)
-        val idealStep = baseStaggerMs.coerceAtLeast(0f)
-        val effectiveMinStep = if (idealStep == 0f) 0f else min(idealStep, minStaggerMs)
-
-        val startAt = max(nextBirthMs, nowMs).coerceAtMost(nowMs + clampedBudget)
-        val budgetEnd = nowMs + clampedBudget
-        val idealLast = startAt + ((graphemeCount - 1) * idealStep).toLong()
-
-        val step = if (graphemeCount > 1 && idealLast > budgetEnd) {
-            if (startAt < budgetEnd) {
-                ((budgetEnd - startAt).toFloat() / (graphemeCount - 1)).coerceAtLeast(effectiveMinStep)
-            } else {
-                effectiveMinStep
-            }
-        } else {
-            idealStep
-        }
-
-        val births = LongArray(graphemeCount) { idx ->
-            startAt + (idx * step).toLong()
-        }
-        nextBirthMs = startAt + (graphemeCount * step).toLong()
-        return births
+        val micros = scheduleMicros(graphemeCount, baseStaggerMs, nowMs)
+        return LongArray(micros.size) { idx -> micros[idx] / MICROS_PER_MILLI }
     }
 }
 
@@ -125,7 +246,8 @@ internal data class StreamingRevealBucket(
     val start: Int,
     val end: Int,
     val birthMs: Long,
-    val durationMs: Long
+    val durationMs: Long,
+    val birthUs: Long = birthMs * MICROS_PER_MILLI
 )
 
 private val graphemePattern = Pattern.compile("\\X")
@@ -237,17 +359,20 @@ internal fun streamingRevealStart(text: String, appendedAt: Int): Int {
 internal class StreamingRevealSession(
     private val fadeDurationMs: Long = StreamingRenderDebugConfig.tuning.answerFadeDurationMs,
     private val baseStaggerMs: Float = StreamingRenderDebugConfig.tuning.baseCharStaggerMs,
-    internal val timeline: StreamingRevealTimeline = StreamingRevealTimeline()
+    internal val timeline: StreamingRevealTimeline = StreamingRevealTimeline(),
+    private val ownsTimeline: Boolean = true
 ) {
     private class LeafState(
         val text: String,
         val boundaries: IntArray,
-        val births: LongArray,
+        val birthsUs: LongArray,
+        val durationsMs: IntArray,
         val sourceStart: Int,
         val sourceEnd: Int,
-        val observedSourceLength: Int
+        val observedSourceLength: Int,
+        val windowPrefixLength: Int = 0
     ) {
-        val graphemeCount: Int get() = births.size
+        val graphemeCount: Int get() = birthsUs.size
     }
 
     private data class CompletedAppend(val start: Int, val receivedAt: Long)
@@ -270,17 +395,35 @@ internal class StreamingRevealSession(
 
     fun hasActiveAnimations(nowMs: Long): Boolean = latestRevealEndMs > nowMs
 
+    private fun currentFadeDurationMs(): Int {
+        val base = fadeDurationMs.coerceAtLeast(1L)
+        val cps = timeline.currentCharsPerSecond
+        if (cps <= ADAPTIVE_FADE_LOW_CPS) return base.toInt()
+        val t = ((cps - ADAPTIVE_FADE_LOW_CPS) / (ADAPTIVE_FADE_HIGH_CPS - ADAPTIVE_FADE_LOW_CPS))
+            .coerceIn(0f, 1f)
+        val scale = 1f - (1f - ADAPTIVE_FADE_MIN_SCALE) * t
+        val minAllowed = min(base, ADAPTIVE_FADE_MIN_MS)
+        return (base * scale).toLong().coerceIn(minAllowed, base).toInt()
+    }
+
     fun forceSettle(nowMs: Long) {
         latestRevealEndMs = 0L
-        timeline.reset(nowMs)
+        if (ownsTimeline) {
+            timeline.reset(nowMs)
+        } else {
+            timeline.syncFloor(nowMs)
+        }
+        val defaultDuration = fadeDurationMs.toInt()
         leaves.replaceAll { _, state ->
             LeafState(
                 text = state.text,
                 boundaries = state.boundaries,
-                births = LongArray(state.births.size) { 0L },
+                birthsUs = LongArray(state.birthsUs.size) { 0L },
+                durationsMs = IntArray(state.durationsMs.size) { defaultDuration },
                 sourceStart = state.sourceStart,
                 sourceEnd = state.sourceEnd,
-                observedSourceLength = state.observedSourceLength
+                observedSourceLength = state.observedSourceLength,
+                windowPrefixLength = state.windowPrefixLength
             )
         }
         leavesBySourceStart.clear()
@@ -297,10 +440,18 @@ internal class StreamingRevealSession(
             appendStart = text.length
             completedAppend = null
             latestRevealEndMs = 0L
-            timeline.reset(now)
-        } else if (text != previous) {
-            appendStart = previous.length
-            completedAppend = if (isStreaming && !streaming) CompletedAppend(appendStart, now) else null
+            if (ownsTimeline) {
+                timeline.reset(now)
+            } else {
+                timeline.syncFloor(now)
+            }
+        } else {
+            if (text != previous) {
+                appendStart = previous.length
+            }
+            if (isStreaming && !streaming) {
+                completedAppend = CompletedAppend(appendStart, now)
+            }
         }
         if (streaming) completedAppend = null
         source = text
@@ -319,33 +470,28 @@ internal class StreamingRevealSession(
         newLeafBaseline: Int? = null,
         windowPrefixLength: Int = 0
     ): List<StreamingRevealBucket> {
-        val previous = leaves[key] ?: leavesBySourceStart[sourceStart]?.takeIf {
+        val exactPrevious = leaves[key] ?: leavesBySourceStart[sourceStart]?.takeIf {
             // Handoff when a pending tail block is promoted to a committed block at the same sourceStart
             it.sourceStart == sourceStart
+        }
+        val coveringParent = if (exactPrevious == null && sourceStart >= 0 && windowPrefixLength == 0) {
+            findCoveringLeaf(sourceStart)
+        } else {
+            null
         }
         val finalAppend = completedAppend?.takeIf { now - it.receivedAt < fadeDurationMs + 120L }
         val canReveal = isStreaming || finalAppend != null
         val sourceEnd = sourceStart + text.length - windowPrefixLength
 
         val nextState = when {
-            previous != null && previous.text == text && (windowPrefixLength == 0 || previous.sourceEnd == sourceEnd) -> {
-                previous
+            exactPrevious != null &&
+                exactPrevious.text == text &&
+                (windowPrefixLength == 0 || exactPrevious.sourceEnd == sourceEnd) -> {
+                exactPrevious
             }
-            previous == null -> {
-                buildInitialLeafState(
-                    text = text,
-                    sourceStart = sourceStart,
-                    sourceEnd = sourceEnd,
-                    now = now,
-                    canReveal = canReveal,
-                    newLeafBaseline = newLeafBaseline,
-                    finalAppend = finalAppend,
-                    windowPrefixLength = windowPrefixLength
-                )
-            }
-            text.startsWith(previous.text) && (windowPrefixLength == 0 || text.length > previous.text.length) -> {
-                buildAppendedLeafState(
-                    previous = previous,
+            exactPrevious == null && coveringParent != null -> {
+                buildInheritedSubLeafState(
+                    parent = coveringParent,
                     text = text,
                     sourceStart = sourceStart,
                     sourceEnd = sourceEnd,
@@ -353,9 +499,31 @@ internal class StreamingRevealSession(
                     canReveal = canReveal
                 )
             }
+            exactPrevious == null -> {
+                buildInitialLeafState(
+                    text = text,
+                    sourceStart = sourceStart,
+                    sourceEnd = sourceEnd,
+                    now = now,
+                    canReveal = canReveal,
+                    newLeafBaseline = newLeafBaseline,
+                    windowPrefixLength = windowPrefixLength
+                )
+            }
+            text.startsWith(exactPrevious.text) && (windowPrefixLength == 0 || text.length > exactPrevious.text.length) -> {
+                buildAppendedLeafState(
+                    previous = exactPrevious,
+                    text = text,
+                    sourceStart = sourceStart,
+                    sourceEnd = sourceEnd,
+                    now = now,
+                    canReveal = canReveal,
+                    windowPrefixLength = windowPrefixLength
+                )
+            }
             else -> {
                 buildRewrittenOrShiftedLeafState(
-                    previous = previous,
+                    previous = exactPrevious,
                     text = text,
                     sourceStart = sourceStart,
                     sourceEnd = sourceEnd,
@@ -373,13 +541,61 @@ internal class StreamingRevealSession(
 
         val buckets = activeBucketsFor(nextState, now)
         if (buckets.isNotEmpty()) {
-            val endAt = buckets.maxOf { it.birthMs + it.durationMs }
+            val endAt = buckets.maxOf { (it.birthUs + MICROS_PER_MILLI - 1L) / MICROS_PER_MILLI + it.durationMs }
             if (endAt > latestRevealEndMs) {
                 latestRevealEndMs = endAt
                 animationRevision.intValue++
             }
         }
         return buckets
+    }
+
+    private fun findCoveringLeaf(sourceStart: Int): LeafState? {
+        var best: LeafState? = null
+        for (candidate in leaves.values) {
+            if (candidate.sourceStart in 0 until sourceStart && sourceStart < candidate.sourceEnd) {
+                if (best == null || candidate.observedSourceLength > best.observedSourceLength) {
+                    best = candidate
+                }
+            }
+        }
+        return best
+    }
+
+    private fun buildInheritedSubLeafState(
+        parent: LeafState,
+        text: String,
+        sourceStart: Int,
+        sourceEnd: Int,
+        now: Long,
+        canReveal: Boolean
+    ): LeafState {
+        val boundaries = graphemeClusterBoundaries(text)
+        val count = boundaries.size - 1
+        val birthsUs = LongArray(count) { 0L }
+        val defaultDuration = fadeDurationMs.toInt()
+        val durationsMs = IntArray(count) { defaultDuration }
+        val observedLen = source?.length ?: sourceEnd
+
+        val approxParentChar = (parent.windowPrefixLength + (sourceStart - parent.sourceStart))
+            .coerceIn(parent.windowPrefixLength, parent.text.length)
+        val startParentGrapheme = firstGraphemeAtOrAfter(parent.boundaries, approxParentChar)
+        val matched = alignPreviousBirths(
+            previous = parent,
+            text = text,
+            boundaries = boundaries,
+            outBirthsUs = birthsUs,
+            outDurationsMs = durationsMs,
+            initialPrevIdx = startParentGrapheme
+        )
+        if (canReveal && matched < count && (observedLen > parent.observedSourceLength || sourceEnd > parent.sourceEnd)) {
+            val newCount = count - matched
+            val scheduled = timeline.scheduleMicros(newCount, baseStaggerMs, now)
+            val dur = currentFadeDurationMs()
+            scheduled.copyInto(birthsUs, destinationOffset = matched)
+            durationsMs.fill(dur, fromIndex = matched, toIndex = count)
+        }
+        return LeafState(text, boundaries, birthsUs, durationsMs, sourceStart, sourceEnd, observedLen, 0)
     }
 
     private fun buildInitialLeafState(
@@ -389,17 +605,26 @@ internal class StreamingRevealSession(
         now: Long,
         canReveal: Boolean,
         newLeafBaseline: Int?,
-        finalAppend: CompletedAppend?,
         windowPrefixLength: Int
     ): LeafState {
         val boundaries = graphemeClusterBoundaries(text)
         val count = boundaries.size - 1
         val observedLen = source?.length ?: sourceEnd
+        val defaultDuration = fadeDurationMs.toInt()
         if (!canReveal || count == 0) {
-            return LeafState(text, boundaries, LongArray(count) { 0L }, sourceStart, sourceEnd, observedLen)
+            return LeafState(
+                text = text,
+                boundaries = boundaries,
+                birthsUs = LongArray(count) { 0L },
+                durationsMs = IntArray(count) { defaultDuration },
+                sourceStart = sourceStart,
+                sourceEnd = sourceEnd,
+                observedSourceLength = observedLen,
+                windowPrefixLength = windowPrefixLength
+            )
         }
 
-        val baseline = maxOf(newLeafBaseline ?: initialLength, initialLength, finalAppend?.start ?: 0)
+        val baseline = maxOf(newLeafBaseline ?: initialLength, initialLength)
         val raw = source.orEmpty()
         val revealCharStart = when {
             sourceStart >= baseline -> windowPrefixLength
@@ -422,13 +647,16 @@ internal class StreamingRevealSession(
         }
 
         val firstAnimatedGrapheme = firstGraphemeAtOrAfter(boundaries, revealCharStart)
-        val births = LongArray(count) { 0L }
+        val birthsUs = LongArray(count) { 0L }
+        val durationsMs = IntArray(count) { defaultDuration }
         val newCount = count - firstAnimatedGrapheme
         if (newCount > 0) {
-            val scheduled = timeline.schedule(newCount, baseStaggerMs, now)
-            scheduled.copyInto(births, destinationOffset = firstAnimatedGrapheme)
+            val scheduled = timeline.scheduleMicros(newCount, baseStaggerMs, now)
+            val dur = currentFadeDurationMs()
+            scheduled.copyInto(birthsUs, destinationOffset = firstAnimatedGrapheme)
+            durationsMs.fill(dur, fromIndex = firstAnimatedGrapheme, toIndex = count)
         }
-        return LeafState(text, boundaries, births, sourceStart, sourceEnd, observedLen)
+        return LeafState(text, boundaries, birthsUs, durationsMs, sourceStart, sourceEnd, observedLen, windowPrefixLength)
     }
 
     private fun buildAppendedLeafState(
@@ -437,11 +665,14 @@ internal class StreamingRevealSession(
         sourceStart: Int,
         sourceEnd: Int,
         now: Long,
-        canReveal: Boolean
+        canReveal: Boolean,
+        windowPrefixLength: Int
     ): LeafState {
         val boundaries = graphemeClusterBoundaries(text)
         val count = boundaries.size - 1
-        val births = LongArray(count) { 0L }
+        val birthsUs = LongArray(count) { 0L }
+        val defaultDuration = fadeDurationMs.toInt()
+        val durationsMs = IntArray(count) { defaultDuration }
         val observedLen = source?.length ?: sourceEnd
 
         val prevLen = previous.text.length
@@ -450,22 +681,25 @@ internal class StreamingRevealSession(
         // was extended (e.g., ZWJ emoji or combining mark), keep it settled/clear so it doesn't flash.
         var preserved = 0
         while (preserved < prevCount && preserved < count && boundaries[preserved + 1] <= prevLen) {
-            births[preserved] = previous.births[preserved]
+            birthsUs[preserved] = previous.birthsUs[preserved]
+            durationsMs[preserved] = previous.durationsMs[preserved]
             preserved++
         }
         // If an existing grapheme spanned across prevLen (extended cluster), mark it settled (0L).
         var firstNew = preserved
         if (firstNew < count && boundaries[firstNew] < prevLen && boundaries[firstNew + 1] > prevLen) {
-            births[firstNew] = 0L
+            birthsUs[firstNew] = 0L
             firstNew++
         }
 
         val newCount = count - firstNew
         if (canReveal && newCount > 0) {
-            val scheduled = timeline.schedule(newCount, baseStaggerMs, now)
-            scheduled.copyInto(births, destinationOffset = firstNew)
+            val scheduled = timeline.scheduleMicros(newCount, baseStaggerMs, now)
+            val dur = currentFadeDurationMs()
+            scheduled.copyInto(birthsUs, destinationOffset = firstNew)
+            durationsMs.fill(dur, fromIndex = firstNew, toIndex = count)
         }
-        return LeafState(text, boundaries, births, sourceStart, sourceEnd, observedLen)
+        return LeafState(text, boundaries, birthsUs, durationsMs, sourceStart, sourceEnd, observedLen, windowPrefixLength)
     }
 
     private fun buildRewrittenOrShiftedLeafState(
@@ -479,7 +713,9 @@ internal class StreamingRevealSession(
     ): LeafState {
         val boundaries = graphemeClusterBoundaries(text)
         val count = boundaries.size - 1
-        val births = LongArray(count) { 0L }
+        val birthsUs = LongArray(count) { 0L }
+        val defaultDuration = fadeDurationMs.toInt()
+        val durationsMs = IntArray(count) { defaultDuration }
         val observedLen = source?.length ?: sourceEnd
 
         // Sliding thinking preview window (prefix "…\n" shifted forward)
@@ -495,56 +731,63 @@ internal class StreamingRevealSession(
             )
             val firstNew = firstGraphemeAtOrAfter(boundaries, revealCharStart)
             // Shift surviving births from the previous window for continuity
-            val shift = (previous.sourceEnd - sourceEnd).let { -it }
+            val shift = sourceEnd - previous.sourceEnd
             if (shift > 0 && previous.graphemeCount > 0) {
                 val prevBodyStart = firstGraphemeAtOrAfter(previous.boundaries, windowPrefixLength)
                 val currBodyStart = firstGraphemeAtOrAfter(boundaries, windowPrefixLength)
                 for (i in currBodyStart until firstNew) {
                     val srcIdx = prevBodyStart + (i - currBodyStart) + (previous.graphemeCount - prevBodyStart - (firstNew - currBodyStart))
-                    if (srcIdx in previous.births.indices) {
-                        births[i] = previous.births[srcIdx]
+                    if (srcIdx in previous.birthsUs.indices) {
+                        birthsUs[i] = previous.birthsUs[srcIdx]
+                        durationsMs[i] = previous.durationsMs[srcIdx]
                     }
                 }
             }
             val newCount = count - firstNew
             if (newCount > 0) {
-                val scheduled = timeline.schedule(newCount, baseStaggerMs, now)
-                scheduled.copyInto(births, destinationOffset = firstNew)
+                val scheduled = timeline.scheduleMicros(newCount, baseStaggerMs, now)
+                val dur = currentFadeDurationMs()
+                scheduled.copyInto(birthsUs, destinationOffset = firstNew)
+                durationsMs.fill(dur, fromIndex = firstNew, toIndex = count)
             }
-            return LeafState(text, boundaries, births, sourceStart, sourceEnd, observedLen)
+            return LeafState(text, boundaries, birthsUs, durationsMs, sourceStart, sourceEnd, observedLen, windowPrefixLength)
         }
 
         // Markdown formatting rewrite (e.g., "**word" -> "word", "[label](url" -> "label", "# title" -> "title").
         // Preserve birth timestamps for every previously visible grapheme so in-flight animations
         // continue smoothly without popping to 100%, and schedule any newly appended trailing graphemes
         // even when stripped Markdown markers make rendered `text.length <= previous.text.length`.
-        val matched = alignPreviousBirths(previous, text, boundaries, births)
+        val matched = alignPreviousBirths(previous, text, boundaries, birthsUs, durationsMs)
         val rawGrew = observedLen > previous.observedSourceLength
         if (canReveal && matched < count && (rawGrew || sourceEnd > previous.sourceEnd)) {
             val newCount = count - matched
-            val scheduled = timeline.schedule(newCount, baseStaggerMs, now)
-            scheduled.copyInto(births, destinationOffset = matched)
+            val scheduled = timeline.scheduleMicros(newCount, baseStaggerMs, now)
+            val dur = currentFadeDurationMs()
+            scheduled.copyInto(birthsUs, destinationOffset = matched)
+            durationsMs.fill(dur, fromIndex = matched, toIndex = count)
         }
-        return LeafState(text, boundaries, births, sourceStart, sourceEnd, observedLen)
+        return LeafState(text, boundaries, birthsUs, durationsMs, sourceStart, sourceEnd, observedLen, windowPrefixLength)
     }
 
     /**
      * Aligns graphemes of [text] against [previous] in order (skipping removed Markdown syntax
      * markers like `*`, `_`, `` ` ``, `#`, `[`, `]`, `(` in [previous]) and copies each matched
-     * grapheme's original birth timestamp into [outBirths]. Returns the index of the first
+     * grapheme's original birth timestamp into [outBirthsUs]. Returns the index of the first
      * unmatched trailing grapheme.
      */
     private fun alignPreviousBirths(
         previous: LeafState,
         text: String,
         boundaries: IntArray,
-        outBirths: LongArray
+        outBirthsUs: LongArray,
+        outDurationsMs: IntArray,
+        initialPrevIdx: Int = 0
     ): Int {
         val prevText = previous.text
         val prevBounds = previous.boundaries
         val prevCount = previous.graphemeCount
-        val currCount = outBirths.size
-        var prevIdx = 0
+        val currCount = outBirthsUs.size
+        var prevIdx = initialPrevIdx.coerceIn(0, prevCount)
         var currIdx = 0
 
         while (currIdx < currCount && prevIdx < prevCount) {
@@ -565,7 +808,8 @@ internal class StreamingRevealSession(
                 }
             }
             if (foundPrev >= 0) {
-                outBirths[currIdx] = previous.births[foundPrev]
+                outBirthsUs[currIdx] = previous.birthsUs[foundPrev]
+                outDurationsMs[currIdx] = previous.durationsMs[foundPrev]
                 prevIdx = foundPrev + 1
                 currIdx++
             } else {
@@ -618,38 +862,60 @@ internal class StreamingRevealSession(
         val count = state.graphemeCount
         if (count == 0) return emptyList()
 
+        val nowUs = now * MICROS_PER_MILLI
         val result = ArrayList<StreamingRevealBucket>(16)
         var bucketStartChar = -1
         var bucketEndChar = -1
-        var bucketBirthMs = Long.MIN_VALUE
+        var bucketBirthUs = Long.MIN_VALUE
+        var bucketDurationMs = 0L
 
         for (i in 0 until count) {
-            val birth = state.births[i]
-            if (birth == 0L || now - birth >= fadeDurationMs) {
+            val birthUs = state.birthsUs[i]
+            val durMs = state.durationsMs[i].toLong()
+            if (birthUs == 0L || nowUs - birthUs >= durMs * MICROS_PER_MILLI) {
                 if (bucketStartChar >= 0) {
-                    result += StreamingRevealBucket(bucketStartChar, bucketEndChar, bucketBirthMs, fadeDurationMs)
+                    result += StreamingRevealBucket(
+                        start = bucketStartChar,
+                        end = bucketEndChar,
+                        birthMs = bucketBirthUs / MICROS_PER_MILLI,
+                        durationMs = bucketDurationMs,
+                        birthUs = bucketBirthUs
+                    )
                     bucketStartChar = -1
-                    bucketBirthMs = Long.MIN_VALUE
+                    bucketBirthUs = Long.MIN_VALUE
                 }
                 continue
             }
             val gStart = state.boundaries[i]
             val gEnd = state.boundaries[i + 1]
             // Preserve every distinct grapheme birth timestamp; only merge contiguous chars that
-            // share the exact same birthMs (e.g. when stagger is 0).
-            if (bucketStartChar >= 0 && birth == bucketBirthMs && gStart == bucketEndChar) {
+            // share the exact same sub-millisecond birthUs and durationMs.
+            if (bucketStartChar >= 0 && birthUs == bucketBirthUs && durMs == bucketDurationMs && gStart == bucketEndChar) {
                 bucketEndChar = gEnd
             } else {
                 if (bucketStartChar >= 0) {
-                    result += StreamingRevealBucket(bucketStartChar, bucketEndChar, bucketBirthMs, fadeDurationMs)
+                    result += StreamingRevealBucket(
+                        start = bucketStartChar,
+                        end = bucketEndChar,
+                        birthMs = bucketBirthUs / MICROS_PER_MILLI,
+                        durationMs = bucketDurationMs,
+                        birthUs = bucketBirthUs
+                    )
                 }
                 bucketStartChar = gStart
                 bucketEndChar = gEnd
-                bucketBirthMs = birth
+                bucketBirthUs = birthUs
+                bucketDurationMs = durMs
             }
         }
         if (bucketStartChar >= 0) {
-            result += StreamingRevealBucket(bucketStartChar, bucketEndChar, bucketBirthMs, fadeDurationMs)
+            result += StreamingRevealBucket(
+                start = bucketStartChar,
+                end = bucketEndChar,
+                birthMs = bucketBirthUs / MICROS_PER_MILLI,
+                durationMs = bucketDurationMs,
+                birthUs = bucketBirthUs
+            )
         }
         return result
     }
@@ -699,7 +965,8 @@ internal fun StreamingRevealContent(
             timeline = coordinator?.sharedTimeline ?: StreamingRevealTimeline(
                 maxBacklogMs = tuning.maxBacklogBudgetMs,
                 minStaggerMs = tuning.minCharStaggerMs
-            )
+            ),
+            ownsTimeline = coordinator == null
         )
     }
     val now = monotonicMillis()
@@ -873,8 +1140,8 @@ private class CachedLineGrapheme(
     val right: Float,
     val start: Int,
     val end: Int,
-    val birthMs: Long,
-    val durationMs: Long
+    val birthUs: Long,
+    val durationUs: Float
 )
 
 private class CachedRevealLine(
@@ -904,13 +1171,18 @@ private fun buildCachedRevealLines(
         val startLine = result.getLineForOffset(bucket.start).coerceIn(0, result.lineCount - 1)
         val endLine = result.getLineForOffset((bucket.end - 1).coerceAtLeast(bucket.start))
             .coerceIn(0, result.lineCount - 1)
+        val durationUs = (bucket.durationMs * MICROS_PER_MILLI).coerceAtLeast(1L).toFloat()
         for (lineIndex in startLine..endLine) {
             val lineStart = result.getLineStart(lineIndex)
             val lineVisEnd = result.getLineEnd(lineIndex, visibleEnd = true)
             val segStart = max(bucket.start, lineStart)
             val segEnd = min(bucket.end, lineVisEnd)
             if (segStart >= segEnd) continue
-            val rect = result.getPathForRange(segStart, segEnd).getBounds()
+            val rect = if (segEnd == segStart + 1) {
+                result.getBoundingBox(segStart)
+            } else {
+                result.getPathForRange(segStart, segEnd).getBounds()
+            }
             if (rect.width <= 0.01f || rect.height <= 0.01f) continue
             val list = byLine.getOrPut(lineIndex) { ArrayList(12) }
             list += CachedLineGrapheme(
@@ -918,8 +1190,8 @@ private fun buildCachedRevealLines(
                 right = rect.right,
                 start = segStart,
                 end = segEnd,
-                birthMs = bucket.birthMs,
-                durationMs = bucket.durationMs
+                birthUs = bucket.birthUs,
+                durationUs = durationUs
             )
             if (lineIndex < minLine) minLine = lineIndex
             if (lineIndex > maxLine) maxLine = lineIndex
@@ -1089,13 +1361,14 @@ internal fun rememberStreamingRevealDrawing(
             val activeGraphemeCount = buckets.sumOf { it.end - it.start }
 
             onDrawWithContent {
-                val now = session.frameClockMs.longValue.takeIf { it > 0L } ?: monotonicMillis()
+                val nowMs = session.frameClockMs.longValue.takeIf { it > 0L } ?: monotonicMillis()
+                val nowUs = nowMs * MICROS_PER_MILLI
                 if (activeBounds == null || !ValueAnimator.areAnimatorsEnabled()) {
                     // Guard against a 1-frame full-opacity pop if draw runs before TextLayoutResult updates
                     // on a brand-new fully-unborn leaf.
                     val hidePendingMount = activeBounds == null &&
                         ValueAnimator.areAnimatorsEnabled() &&
-                        buckets.firstOrNull()?.let { it.start == 0 && now <= it.birthMs } == true
+                        buckets.firstOrNull()?.let { it.start == 0 && nowUs <= it.birthUs } == true
                     if (!hidePendingMount) {
                         drawContent()
                     }
@@ -1106,10 +1379,10 @@ internal fun rememberStreamingRevealDrawing(
                 var anyBlurred = false
                 for (line in cachedLines) {
                     for (g in line.orderedGraphemes) {
-                        val elapsed = now - g.birthMs
-                        if (elapsed < g.durationMs) {
+                        val elapsedUs = nowUs - g.birthUs
+                        if (elapsedUs < g.durationUs) {
                             anyActive = true
-                            if (useBlur && elapsed > 0L) {
+                            if (useBlur && elapsedUs > 0L) {
                                 anyBlurred = true
                             }
                         }
@@ -1154,7 +1427,7 @@ internal fun rememberStreamingRevealDrawing(
 
                         if (line.isMixedBidi) {
                             for (g in line.orderedGraphemes) {
-                                val rawP = ((now - g.birthMs).toFloat() / g.durationMs).coerceIn(0f, 1f)
+                                val rawP = ((nowUs - g.birthUs).toFloat() / g.durationUs).coerceIn(0f, 1f)
                                 val sharpAlpha = streamingRevealSharpAlpha(
                                     STREAMING_REVEAL_EASING.transform(rawP),
                                     canUseHardwareBlur
@@ -1172,7 +1445,7 @@ internal fun rememberStreamingRevealDrawing(
                         var maxAlpha = 0f
                         val spans = ArrayList<RevealGraphemeSpan>(line.orderedGraphemes.size)
                         for (g in line.orderedGraphemes) {
-                            val rawP = ((now - g.birthMs).toFloat() / g.durationMs).coerceIn(0f, 1f)
+                            val rawP = ((nowUs - g.birthUs).toFloat() / g.durationUs).coerceIn(0f, 1f)
                             val alpha = streamingRevealSharpAlpha(
                                 STREAMING_REVEAL_EASING.transform(rawP),
                                 canUseHardwareBlur
@@ -1259,7 +1532,7 @@ internal fun rememberStreamingRevealDrawing(
                                         if (g.left > prevX) {
                                             recordingCanvas.drawRect(prevX, top, g.left, bottom, clearPaint)
                                         }
-                                        val rawP = ((now - g.birthMs).toFloat() / g.durationMs).coerceIn(0f, 1f)
+                                        val rawP = ((nowUs - g.birthUs).toFloat() / g.durationUs).coerceIn(0f, 1f)
                                         val w = streamingRevealBlurWeight(STREAMING_REVEAL_EASING.transform(rawP))
                                         dstInPaint.shader = null
                                         dstInPaint.color = ((w * 255f).roundToInt().coerceIn(0, 255)) shl 24
@@ -1275,7 +1548,7 @@ internal fun rememberStreamingRevealDrawing(
                                 var maxBlur = 0f
                                 val blurSpans = ArrayList<RevealGraphemeSpan>(line.orderedGraphemes.size)
                                 for (g in line.orderedGraphemes) {
-                                    val rawP = ((now - g.birthMs).toFloat() / g.durationMs).coerceIn(0f, 1f)
+                                    val rawP = ((nowUs - g.birthUs).toFloat() / g.durationUs).coerceIn(0f, 1f)
                                     val w = streamingRevealBlurWeight(STREAMING_REVEAL_EASING.transform(rawP))
                                     if (w > maxBlur) maxBlur = w
                                     blurSpans += RevealGraphemeSpan(g.left, g.right, w)

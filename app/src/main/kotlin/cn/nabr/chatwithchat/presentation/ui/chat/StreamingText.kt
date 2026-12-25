@@ -144,14 +144,17 @@ internal class StreamingTextPacer(
         if (arrived > 0) {
             // After a long network pause (>1.2s), gently rebase arrival average so resumption ramps cleanly.
             if (idleSinceLastArrivalMillis > PAUSE_RESET_MILLIS && arrivedSinceStart > 0) {
-                arrivalCharsPerMillis *= 0.5f
+                arrivalCharsPerMillis *= 0.7f
             }
             idleSinceLastArrivalMillis = 0f
         } else {
             idleSinceLastArrivalMillis += elapsed
         }
 
-        if (isStreaming && (arrived > 0 || arrivedSinceStart > 0)) {
+        if (
+            isStreaming &&
+            (arrived > 0 || (arrivedSinceStart > 0 && idleSinceLastArrivalMillis <= RESERVE_PAUSE_THRESHOLD_MILLIS))
+        ) {
             arrivedSinceStart += arrived
             millisSinceStart += elapsed
             arrivalCharsPerMillis = if (millisSinceStart < rateTimeConstantMillis) {
@@ -164,7 +167,12 @@ internal class StreamingTextPacer(
         if (isStreaming || targetChanged || backlog <= 0) drainCharsPerMillis = 0f
         if (backlog <= 0) {
             credit = 0f
-            releaseCharsPerMillis = 0f
+            // Smoothly decay release velocity across brief dry spells instead of cliff-resetting to 0,
+            // preventing slow-then-surge stutters when high-speed bursts have short inter-packet gaps.
+            releaseCharsPerMillis *= exp(-elapsed / IDLE_SPEED_DECAY_MILLIS)
+            if (releaseCharsPerMillis < minCharsPerMillis * 0.5f) {
+                releaseCharsPerMillis = 0f
+            }
             return 0
         }
 
@@ -210,6 +218,7 @@ internal class StreamingTextPacer(
         const val PAUSE_RESET_MILLIS = 1_200f
         const val RESERVE_PAUSE_THRESHOLD_MILLIS = 420f
         const val RESERVE_RELAX_MILLIS = 260f
+        const val IDLE_SPEED_DECAY_MILLIS = 380f
     }
 }
 

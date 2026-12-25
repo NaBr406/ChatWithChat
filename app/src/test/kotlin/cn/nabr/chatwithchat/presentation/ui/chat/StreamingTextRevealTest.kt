@@ -327,4 +327,106 @@ class StreamingTextRevealTest {
         // Trailing unborn region ends at exact 0 alpha
         assertEquals(0, stops.colors.last() ushr 24)
     }
+
+    @Test
+    fun highSpeedModel_above400Cps_remainsStrictlyMonotonicWithoutOutOfOrderGaps() {
+        val timeline = StreamingRevealTimeline(maxBacklogMs = 280L)
+        var prevLastBirthUs = Long.MIN_VALUE
+        var nowMs = 1_000L
+
+        // Simulate 1000 cps commits (40 chars every 40ms) plus a sudden 300-char burst followed by a new paragraph.
+        val batches = List(25) { 40 } + listOf(300, 60, 40, 40)
+        for (count in batches) {
+            val birthsUs = timeline.scheduleMicros(graphemeCount = count, baseStaggerMs = 12f, nowMs = nowMs)
+            assertEquals(count, birthsUs.size)
+            assertTrue(
+                "batch at $nowMs must never rewind before previous batch tail ($prevLastBirthUs vs ${birthsUs.first()})",
+                birthsUs.first() > prevLastBirthUs
+            )
+            for (i in 1 until birthsUs.size) {
+                assertTrue("strictly increasing birthUs at $i", birthsUs[i] > birthsUs[i - 1])
+            }
+            val leadMs = (birthsUs.last() / 1_000L) - nowMs
+            assertTrue("backlog must stay bounded (got ${leadMs}ms at $nowMs)", leadMs <= 300L)
+            prevLastBirthUs = birthsUs.last()
+            nowMs += 40L
+        }
+    }
+
+    @Test
+    fun highSpeedModel_steadyStream_maintainsUniformPaceWithoutSawtoothSpeedJumps() {
+        val timeline = StreamingRevealTimeline(maxBacklogMs = 280L)
+        val batchStepsUs = mutableListOf<Double>()
+        var nowMs = 0L
+
+        // 800 cps delivered in 40ms commits (32 chars each -> ideal step = 1250us/char)
+        repeat(40) {
+            val birthsUs = timeline.scheduleMicros(graphemeCount = 32, baseStaggerMs = 16f, nowMs = nowMs)
+            val avgStepUs = (birthsUs.last() - birthsUs.first()).toDouble() / (birthsUs.size - 1)
+            batchStepsUs += avgStepUs
+            nowMs += 40L
+        }
+
+        // After warm-up (~15 commits), steady-state step should track ~1250us/char smoothly with tight variance.
+        val steady = batchStepsUs.drop(15)
+        val minStep = steady.min()
+        val maxStep = steady.max()
+        assertTrue("expected steady step near 1250us, got $minStep..$maxStep", minStep in 900.0..1500.0)
+        assertTrue("expected no sawtooth jumps (ratio=${maxStep / minStep})", maxStep / minStep < 1.35)
+    }
+
+    @Test
+    fun sharedTimeline_newSessionAttach_doesNotRewindEarlierInFlightBirths() {
+        val shared = StreamingRevealTimeline(maxBacklogMs = 280L)
+        val thinking = StreamingRevealSession(fadeDurationMs = 160L, baseStaggerMs = 12f, timeline = shared, ownsTimeline = false)
+        val answer = StreamingRevealSession(fadeDurationMs = 210L, baseStaggerMs = 16f, timeline = shared, ownsTimeline = false)
+
+        thinking.updateSource("", true, now = 0L)
+        thinking.updateSource("thinking step one", true, now = 20L)
+        val thinkingBuckets = thinking.observe("t", "thinking step one", 0, 20L)
+        val thinkingTailUs = thinkingBuckets.last().birthUs
+
+        // Answer mounts while thinking tail is still queued in the future; shared timeline must not rewind.
+        answer.updateSource("", true, now = 40L)
+        answer.updateSource("answer start", true, now = 40L)
+        val answerBuckets = answer.observe("a", "answer start", 0, 40L)
+        assertTrue(
+            "answer birthUs (${answerBuckets.first().birthUs}) must follow thinking tail ($thinkingTailUs)",
+            answerBuckets.first().birthUs > thinkingTailUs
+        )
+    }
+
+    @Test
+    fun pendingMultiNodePromotion_inheritsInFlightBirthsForSubsequentNodes() {
+        val session = StreamingRevealSession(fadeDurationMs = 160L, baseStaggerMs = 12f)
+        session.updateSource("", true, now = 0L)
+        val rawBlock = "first paragraph\n\nsecond paragraph"
+        session.updateSource(rawBlock, true, now = 20L)
+        val pendingBuckets = session.observe(0 to "pending:0", rawBlock, sourceStart = 0, now = 20L)
+        val secondStartOffset = rawBlock.indexOf("second")
+        val secondBirthInPending = pendingBuckets.first { it.start <= secondStartOffset && it.end > secondStartOffset }.birthUs
+
+        // Promote pending raw text into two separate Markdown paragraph nodes at sourceStart=0 and sourceStart=17.
+        val node0 = session.observe(0 to 0, "first paragraph", sourceStart = 0, now = 50L, newLeafBaseline = rawBlock.length)
+        val node1 = session.observe(0 to secondStartOffset, "second paragraph", sourceStart = secondStartOffset, now = 50L, newLeafBaseline = rawBlock.length)
+
+        assertTrue(node0.isNotEmpty())
+        assertTrue("second promoted node must preserve in-flight animation instead of popping to 100%", node1.isNotEmpty())
+        assertEquals(secondBirthInPending, node1.first().birthUs)
+    }
+
+    @Test
+    fun streamEndFlush_withoutTextChangeOnTerminalFrame_stillAnimatesPendingLeaf() {
+        val session = StreamingRevealSession(fadeDurationMs = 210L, baseStaggerMs = 16f)
+        session.updateSource("", true, now = 0L)
+        session.updateSource("first\n\nfinal tail", true, now = 20L)
+        session.observe("first", "first", sourceStart = 0, now = 20L)
+
+        // Stream completes without changing text on the terminal frame, and IncrementalChatMarkdown flushes the tail.
+        session.updateSource("first\n\nfinal tail", false, now = 35L)
+        val tailBuckets = session.observe("tail", "final tail", sourceStart = 7, now = 35L, newLeafBaseline = 5)
+        assertTrue("final flushed tail should animate smoothly instead of popping in", tailBuckets.isNotEmpty())
+        assertEquals(0, tailBuckets.first().start)
+        assertEquals("final tail".length, tailBuckets.last().end)
+    }
 }

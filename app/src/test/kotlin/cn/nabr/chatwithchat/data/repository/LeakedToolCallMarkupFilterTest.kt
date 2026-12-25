@@ -53,6 +53,21 @@ class LeakedToolCallMarkupFilterTest {
     }
 
     @Test
+    fun `deepseek v41 calls envelope and spaced delimiters are recognised`() {
+        val v41 = "<｜DSML｜calls> <｜DSML｜invoke name=\"web_search\"> " +
+            "<｜DSML｜parameter name=\"query\" string=\"true\">2027年农历十一月十八</｜DSML｜parameter> " +
+            "</｜DSML｜invoke> </｜DSML｜calls>"
+        assertFiltered(text = v41, expectedVisible = "", expectedThinking = v41)
+        assertFiltered(text = "查一下。$v41", expectedVisible = "查一下。", expectedThinking = v41)
+
+        val spaced = "< | DSML | calls> < | DSML | invoke name=\"web_search\"> </ | DSML | calls>"
+        assertFiltered(text = spaced, expectedVisible = "", expectedThinking = spaced)
+        val liveDeepSeek = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"web_search\">\n</｜｜DSML｜｜ calls>"
+        assertFiltered(text = liveDeepSeek, expectedVisible = "", expectedThinking = liveDeepSeek)
+        assertFiltered(text = "text </｜DSML｜calls>", expectedVisible = "text ", expectedThinking = "</｜DSML｜calls>")
+    }
+
+    @Test
     fun `special token style tool call openings are recognised`() {
         listOf(
             "<｜tool▁calls▁begin｜>",
@@ -103,6 +118,8 @@ class LeakedToolCallMarkupFilterTest {
             // `<parameter>` and `<invoke>` without a delimiter or a name= attribute stay renderable.
             "<parameter>generic xml</parameter>",
             "<invoke>bare</invoke>",
+            "<calls>ordinary xml</calls>",
+            "<|DSML|called> not a tool call",
             "a pipe table: | a | b |",
             "a < b | c > d"
         ).forEach { text ->

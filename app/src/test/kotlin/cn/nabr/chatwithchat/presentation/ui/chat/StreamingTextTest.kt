@@ -142,4 +142,30 @@ class StreamingTextTest {
 
         assertTrue(releases.all { it == 0 })
     }
+
+    @Test
+    fun pacer_briefDrySpellBetweenHighSpeedBursts_preservesMomentumWithoutStutter() {
+        val pacer = StreamingTextPacer()
+        var target = 0
+        var visible = 0
+
+        // Warm up at ~600 cps (10 chars per 16ms frame) for 1 second.
+        repeat(60) {
+            target += 10
+            visible += pacer.advance(16f, target, target - visible, isStreaming = true)
+        }
+        // Drain completely to backlog == 0 and experience 2 brief dry frames (32ms).
+        repeat(20) {
+            visible += pacer.advance(16f, target, target - visible, isStreaming = true)
+        }
+        assertEquals(target, visible)
+        repeat(2) {
+            assertEquals(0, pacer.advance(16f, target, 0, isStreaming = true))
+        }
+
+        // Next burst arrives: first frame after brief dry spell should maintain momentum instead of resetting near 1 char.
+        target += 40
+        val resumedRelease = pacer.advance(16f, target, target - visible, isStreaming = true)
+        assertTrue("expected momentum preserved after brief dry spell, got $resumedRelease", resumedRelease >= 5)
+    }
 }
