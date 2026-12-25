@@ -11,9 +11,16 @@ import cn.nabr.chatwithchat.data.textskill.SkillInvocationSource
 import cn.nabr.chatwithchat.data.textskill.SkillStandardStatus
 import cn.nabr.chatwithchat.data.textskill.TextSkillCompatibility
 import cn.nabr.chatwithchat.data.textskill.TextSkillInvocationCandidate
+import cn.nabr.chatwithchat.data.textskill.TextSkillPackageRepository
 import cn.nabr.chatwithchat.data.textskill.TextSkillSelectionScope
 import cn.nabr.chatwithchat.data.textskill.TextSkillVariantKey
 import cn.nabr.chatwithchat.data.textskill.sha256
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -121,5 +128,47 @@ class AccountSkillsTest {
         assertTrue(invalid(variant.copy(references = listOf(AccountSkillText("a.md", "Bearer synthetic-test-value")))))
         assertTrue(invalid(variant.copy(body = "x".repeat(131073))))
         assertEquals(pack, Json.decodeFromString<AccountSkillPack>(pack.checkedContent()))
+    }
+
+    @Test
+    fun directCloudArchiveInspectionBuildsValidatedPackWithoutInstallingLocally() = runBlocking {
+        val root = Files.createTempDirectory("cloud-skill-inspect-test").toFile()
+        try {
+            val repository = TextSkillPackageRepository(root) { null }
+            val archive = ByteArrayOutputStream().use { out ->
+                ZipOutputStream(out).use { zip ->
+                    zip.putNextEntry(ZipEntry("SKILL.md"))
+                    zip.write(
+                        """
+                        ---
+                        name: Brief
+                        description: Summarize messages
+                        ---
+                        Write a summary following [style](references/style.md).
+                        """.trimIndent().toByteArray()
+                    )
+                    zip.closeEntry()
+                    zip.putNextEntry(ZipEntry("references/style.md"))
+                    zip.write("Use two sentences".toByteArray())
+                    zip.closeEntry()
+                }
+                out.toByteArray()
+            }
+
+            val inspected = repository.accountPackFromStream(ByteArrayInputStream(archive), "brief.zip")
+
+            assertEquals("Brief", inspected.title)
+            assertEquals(1, inspected.variants.size)
+            val inspectedVariant = inspected.variants.single()
+            assertEquals("Brief", inspectedVariant.name)
+            assertTrue(inspectedVariant.body.contains("Write a summary"))
+            assertEquals(listOf(AccountSkillText("references/style.md", "Use two sentences")), inspectedVariant.references)
+            assertTrue(inspectedVariant.dependencies.isEmpty())
+            assertEquals(inspected, Json.decodeFromString<AccountSkillPack>(inspected.checkedContent()))
+            assertTrue(repository.packages.value.isEmpty())
+            assertTrue(root.listFiles().orEmpty().isEmpty())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

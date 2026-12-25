@@ -14,6 +14,7 @@ import cn.nabr.chatwithchat.data.textskill.TextSkillInstallPreview
 import cn.nabr.chatwithchat.data.textskill.TextSkillPackageRepository
 import cn.nabr.chatwithchat.data.textskill.TextSkillVariantKey
 import cn.nabr.chatwithchat.presentation.ui.chat.accountPack
+import cn.nabr.chatwithchat.presentation.ui.chat.accountPackFromUri
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -65,6 +66,8 @@ class SkillsViewModel @Inject constructor(
     }
 
     internal suspend fun reviewAccountPack(item: InstalledSkillPackage) = packageRepository.accountPack(item)
+
+    internal suspend fun inspectAccountPack(uri: Uri) = packageRepository.accountPackFromUri(uri)
 
     fun requestImport(uri: Uri) {
         if (_isImporting.value) return

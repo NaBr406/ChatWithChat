@@ -79,6 +79,11 @@ internal class AccountSkillSync(
         publish(library)
     }
 
+    suspend fun seedLibrary(raw: JsonObject) = lock.withLock {
+        check(!closed)
+        accept(Json.decodeFromJsonElement(raw))
+    }
+
     suspend fun refresh() = lock.withLock {
         check(!closed)
         accept(Json.decodeFromJsonElement(request { accountSkillLibrary() }))

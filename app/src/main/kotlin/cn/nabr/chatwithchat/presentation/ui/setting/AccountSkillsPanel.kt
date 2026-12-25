@@ -1,5 +1,6 @@
 package cn.nabr.chatwithchat.presentation.ui.setting
 
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -49,6 +50,7 @@ private data class SkillReview(
     val pack: AccountSkillPack,
     val content: String,
     val expected: AccountSkillLibrary,
+    val uploading: Boolean = false,
     val local: InstalledSkillPackage? = null,
     val grant: AccountSkillGrant? = null
 )
@@ -56,6 +58,7 @@ private data class SkillReview(
 internal class SkillControls(
     val header: @Composable () -> Unit,
     val onUpload: (InstalledSkillPackage) -> Unit,
+    val onImportUri: (Uri) -> Unit,
     val enabled: Boolean
 )
 
@@ -137,26 +140,40 @@ internal fun rememberAccountSkillsPanel(
         }
     }
     review?.let { plan ->
-        val uploading = plan.local != null
+        val uploading = plan.uploading
         val previous = plan.expected.packages.filter { it.title == plan.pack.title }.maxByOrNull { it.version }
         val recipient = listOfNotNull(state.accountEmail, state.origin).joinToString("\n")
         HigActionDialog(
             title = when {
                 !uploading -> plan.grant?.displayTitle ?: plan.pack.title
                 previous != null -> stringResource(R.string.skill_update_title, previous.displayTitle)
+                plan.local == null -> stringResource(R.string.skill_cloud_import_title)
                 else -> stringResource(R.string.skill_sync_title)
             },
             detail = if (uploading && previous != null) stringResource(R.string.skill_update_notice) else null,
             message = if (uploading) stringResource(R.string.skill_sync_notice, recipient) else null,
-            primaryActionLabel = stringResource(if (uploading) R.string.cloud_sync else R.string.close),
-            isPrimaryActionEnabled = !busy && (plan.local == null || plan.expected == library && plan.local in local),
+            primaryActionLabel = stringResource(
+                when {
+                    !uploading -> R.string.close
+                    plan.local == null -> R.string.confirm
+                    else -> R.string.cloud_sync
+                }
+            ),
+            isPrimaryActionEnabled = !busy && (!uploading || (plan.expected == library && (plan.local == null || plan.local in local))),
             onPrimaryAction = {
                 review = null
-                if (plan.local != null) perform {
-                    val latest = viewModel.reviewAccountPack(plan.local)
-                    val content = withContext(Dispatchers.IO) { latest.checkedContent(settings.fetchPlatformV2s()) }
+                if (uploading) perform {
+                    val content = if (plan.local != null) {
+                        val latest = viewModel.reviewAccountPack(plan.local)
+                        withContext(Dispatchers.IO) { latest.checkedContent(settings.fetchPlatformV2s()) }
+                    } else {
+                        plan.content
+                    }
                     check(current() && content == plan.content && plan.expected == session.state.value.skillLibrary)
                     sync.upload(plan.expected, content, previous?.id)
+                    if (plan.local == null && current()) {
+                        report(app.getString(R.string.skills_imported, plan.pack.variants.size))
+                    }
                 }
             },
             onDismissRequest = { review = null },
@@ -210,9 +227,58 @@ internal fun rememberAccountSkillsPanel(
             if (current()) {
                 if (expected.packages.any { it.digest == sha256(content) }) {
                     report(app.getString(R.string.skill_already_saved))
-                } else review = SkillReview(pack, content, expected, local = item)
+                } else review = SkillReview(pack, content, expected, uploading = true, local = item)
             }
         }
     }
-    return SkillControls(header, upload, !busy && library != null)
+    val importToCloud: (Uri) -> Unit = { uri ->
+        if (!busy && current()) {
+            busy = true
+            scope.launch {
+                try {
+                    val expected = session.state.value.skillLibrary ?: run {
+                        try {
+                            sync.refresh()
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            if (current()) report(app.getString(R.string.skill_sync_failed))
+                            return@launch
+                        }
+                        session.state.value.skillLibrary
+                    }
+                    if (expected == null || !current()) {
+                        if (current()) report(app.getString(R.string.skill_sync_failed))
+                        return@launch
+                    }
+                    val pack = try {
+                        viewModel.inspectAccountPack(uri)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        if (current()) report(error.message ?: app.getString(R.string.skill_import_failed))
+                        return@launch
+                    }
+                    val content = try {
+                        withContext(Dispatchers.IO) { pack.checkedContent(settings.fetchPlatformV2s()) }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        if (current()) report(app.getString(R.string.skill_upload_unavailable))
+                        return@launch
+                    }
+                    if (current()) {
+                        if (expected.packages.any { it.digest == sha256(content) }) {
+                            report(app.getString(R.string.skill_already_saved))
+                        } else {
+                            review = SkillReview(pack, content, expected, uploading = true)
+                        }
+                    }
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+    return SkillControls(header, upload, importToCloud, !busy && library != null)
 }

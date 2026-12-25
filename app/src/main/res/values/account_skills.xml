@@ -1,7 +1,8 @@
 <resources>
     <string name="skill_account_library">账号技能</string>
     <string name="skill_on_device">本机技能</string>
-    <string name="skill_account_empty">点本机技能旁的云朵，可选择同步到账号。</string>
+    <string name="skill_account_empty">可点击右下角直接导入到账号，或点本机技能旁的云朵同步。</string>
+    <string name="skill_cloud_import_title">导入技能到账号？</string>
     <string name="skill_sync_title">同步技能包？</string>
     <string name="skill_sync_named">将「%1$s」同步到账号</string>
     <string name="skill_sync_notice">%1$s\n\n名称、正文、依赖类型和直接引用的文本会以明文保存在账号服务中，其他登录设备可读取。请检查下方内容是否含有隐私信息。不会上传压缩包或脚本，也不会授予工具权限。\n\n在聊天中选用后，模型将收到相应内容。会话选择跨设备生效，单次选择仅用于本次发送。</string>

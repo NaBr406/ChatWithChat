@@ -1,11 +1,13 @@
 package cn.nabr.chatwithchat.presentation.ui.chat
 
+import android.net.Uri
 import cn.nabr.chatwithchat.data.database.entity.PlatformV2
 import cn.nabr.chatwithchat.data.textskill.InstalledSkillPackage
 import cn.nabr.chatwithchat.data.textskill.PendingTextSkillSelection
 import cn.nabr.chatwithchat.data.textskill.SelectedTextSkill
 import cn.nabr.chatwithchat.data.textskill.SkillCapability
 import cn.nabr.chatwithchat.data.textskill.SkillFrontmatterParser
+import cn.nabr.chatwithchat.data.textskill.TextSkillContentPreview
 import cn.nabr.chatwithchat.data.textskill.TextSkillInvocationCandidate
 import cn.nabr.chatwithchat.data.textskill.TextSkillLimits
 import cn.nabr.chatwithchat.data.textskill.TextSkillPackageRepository
@@ -14,6 +16,7 @@ import cn.nabr.chatwithchat.data.textskill.TextSkillVariantKey
 import cn.nabr.chatwithchat.data.textskill.key
 import cn.nabr.chatwithchat.data.textskill.sha256
 import cn.nabr.chatwithchat.data.textskill.toSelectableTextSkills
+import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -80,14 +83,14 @@ internal data class AccountSkillPack(val title: String, val variants: List<Accou
 private fun String.validSkillLabel(max: Int = 256) = isNotBlank() && encodeToByteArray().size <= max &&
     none { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }
 
-// Read through the installer: it verifies both the entry hash and every direct
-// dependency against the registry. Never enumerate the underlying ZIP or disk.
-internal suspend fun TextSkillPackageRepository.accountPack(item: InstalledSkillPackage): AccountSkillPack = withContext(Dispatchers.IO) {
-    require(item.variants.size in 1..32 && item in packages.value)
+internal fun buildAccountSkillPack(
+    item: InstalledSkillPackage,
+    previews: List<TextSkillContentPreview>
+): AccountSkillPack {
+    require(item.variants.size in 1..32 && item.variants.size == previews.size)
     val parser = SkillFrontmatterParser()
     var remaining = TextSkillLimits.MAX_REQUEST_TEXT_BYTES
-    val entries = item.variants.map { variant ->
-        val preview = checkNotNull(readContentPreview(variant.key(item.packageId)))
+    val entries = item.variants.zip(previews).map { (variant, preview) ->
         val body = parser.parse(preview.entryMarkdown).body
         remaining -= body.encodeToByteArray().size + preview.references.sumOf { it.content.encodeToByteArray().size }
         require(remaining >= 0)
@@ -98,8 +101,31 @@ internal suspend fun TextSkillPackageRepository.accountPack(item: InstalledSkill
         }
         AccountSkillVariant(variant.displayName, body, preview.references.map { AccountSkillText(it.path, it.content) }, dependencies)
     }
+    return AccountSkillPack(entries.first().name, entries)
+}
+
+// Read through the installer: it verifies both the entry hash and every direct
+// dependency against the registry. Never enumerate the underlying ZIP or disk.
+internal suspend fun TextSkillPackageRepository.accountPack(item: InstalledSkillPackage): AccountSkillPack = withContext(Dispatchers.IO) {
+    require(item.variants.size in 1..32 && item in packages.value)
+    val previews = item.variants.map { variant ->
+        checkNotNull(readContentPreview(variant.key(item.packageId)))
+    }
     require(item in packages.value)
-    AccountSkillPack(entries.first().name, entries)
+    buildAccountSkillPack(item, previews)
+}
+
+internal suspend fun TextSkillPackageRepository.accountPackFromUri(uri: Uri): AccountSkillPack = withContext(Dispatchers.IO) {
+    val inspected = inspectArchive(uri)
+    buildAccountSkillPack(inspected.packageItem, inspected.contentPreviews)
+}
+
+internal suspend fun TextSkillPackageRepository.accountPackFromStream(
+    input: InputStream,
+    sourceName: String
+): AccountSkillPack = withContext(Dispatchers.IO) {
+    val inspected = inspectArchive(input, sourceName)
+    buildAccountSkillPack(inspected.packageItem, inspected.contentPreviews)
 }
 
 @Serializable
@@ -136,7 +162,7 @@ internal data class AccountSkillSession(val revision: Int, val bindings: List<Ac
                 devices[binding.digest] ?: SelectedTextSkill("device/missing", binding.digest, "0", unavailable)
             } else {
                 val pack = library.packages.single { it.id == binding.id && it.digest == binding.digest }
-                require(pack.variants[binding.index].dependencies.isEmpty())
+                require(pack.variants[binding.index].dependencies.all { it == "mcp" })
                 pack.pick(binding.index)
             }
             PendingTextSkillSelection(selected, TextSkillSelectionScope.SESSION, binding.enabled)
@@ -169,7 +195,7 @@ internal fun deviceSkillIndex(packages: List<InstalledSkillPackage>, thread: Str
 
 private fun AccountSkillLibrary.choices(sourceLabel: String): List<SelectedTextSkill> =
     packages.flatMap { pack ->
-        pack.variants.indices.filter { pack.variants[it].dependencies.isEmpty() }.map { index ->
+        pack.variants.indices.filter { pack.variants[it].dependencies.all { dep -> dep == "mcp" } }.map { index ->
             val skill = pack.pick(index)
             skill.copy(displayName = "${skill.displayName} · $sourceLabel")
         }
@@ -207,7 +233,7 @@ internal fun compileAccountSkills(
                 continue
             }
             val variant = account.getValue(candidate.key)
-            require(variant.dependencies.isEmpty())
+            require(variant.dependencies.all { it == "mcp" })
             val source = candidate.source.name.lowercase()
             val sections = listOf(variant.body) + variant.references.map { it.text }
             appendLine("<text_skill_context>")

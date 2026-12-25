@@ -76,6 +76,9 @@ import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+internal fun shouldImportSkillToCloud(cloudConnected: Boolean, accountSkillsAvailable: Boolean): Boolean =
+    cloudConnected && accountSkillsAvailable
+
 /**
  * Local text-skill library with one card per installed package and a ZIP import button.
  *
@@ -100,7 +103,7 @@ fun SkillsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val session = MainCloudConversationHost.forApplication(LocalContext.current)
     val cloud by session.state.collectAsStateWithLifecycle()
-    val account = if (cloud.connected && cloud.accountSkillsAvailable) {
+    val account = if (shouldImportSkillToCloud(cloud.connected, cloud.accountSkillsAvailable)) {
         key(cloud.accountEpoch) {
             val scope = rememberCoroutineScope()
             rememberAccountSkillsPanel(session, cloud, skillsViewModel, packages) { text ->
@@ -111,7 +114,12 @@ fun SkillsScreen(
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        uri?.let(skillsViewModel::requestImport)
+        uri ?: return@rememberLauncherForActivityResult
+        if (account != null) {
+            account.onImportUri(uri)
+        } else {
+            skillsViewModel.requestImport(uri)
+        }
     }
     LaunchedEffect(message) {
         message?.let { text ->

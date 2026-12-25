@@ -42,16 +42,27 @@ data class TextSkillContentPreview(
     val references: List<TextSkillReference>
 )
 
+data class TextSkillArchiveInspection(
+    val packageItem: InstalledSkillPackage,
+    val contentPreviews: List<TextSkillContentPreview>
+)
+
 @Singleton
-class TextSkillPackageRepository @Inject constructor(
-    @ApplicationContext private val context: Context
+class TextSkillPackageRepository internal constructor(
+    private val root: File,
+    private val openInputStream: (Uri) -> InputStream?
 ) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(
+        root = File(context.filesDir, "skills"),
+        openInputStream = { uri -> context.contentResolver.openInputStream(uri) }
+    )
+
     private val discovery = AgentSkillDiscovery()
     private val frontmatterParser = SkillFrontmatterParser()
     private val referenceResolver = TextSkillReferenceResolver()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val mutex = Mutex()
-    private val root = File(context.filesDir, "skills")
     private val registryFile = File(root, "registry.json")
     private val pendingInstalls = mutableMapOf<String, PendingInstall>()
     private val _packages = MutableStateFlow(loadRegistry())
@@ -66,7 +77,7 @@ class TextSkillPackageRepository @Inject constructor(
     }
 
     suspend fun prepareInstall(uri: Uri): TextSkillInstallPreview = withContext(Dispatchers.IO) {
-        context.contentResolver.openInputStream(uri)?.use { input ->
+        openInputStream(uri)?.use { input ->
             prepareInstall(input, uri.lastPathSegment ?: "skill.zip")
         } ?: throw IllegalArgumentException("Unable to open the selected ZIP.")
     }
@@ -147,27 +158,59 @@ class TextSkillPackageRepository @Inject constructor(
         return packageItem to variant
     }
 
+    suspend fun inspectArchive(uri: Uri): TextSkillArchiveInspection = withContext(Dispatchers.IO) {
+        openInputStream(uri)?.use { input ->
+            inspectArchive(input, uri.lastPathSegment ?: "skill.zip")
+        } ?: throw IllegalArgumentException("Unable to open the selected ZIP.")
+    }
+
+    suspend fun inspectArchive(input: InputStream, sourceName: String): TextSkillArchiveInspection = withContext(Dispatchers.IO) {
+        root.mkdirs()
+        val staging = File(root, ".inspect-${UUID.randomUUID()}")
+        val source = File(staging, "source")
+        try {
+            source.mkdirs()
+            extractZip(input, source)
+            val packageItem = buildPackage(source, sourceName, packageId = UUID.randomUUID().toString())
+            val previews = packageItem.variants.map { variant ->
+                checkNotNull(readContentPreviewFromSource(source, variant)) {
+                    "Skill content preview could not be verified."
+                }
+            }
+            TextSkillArchiveInspection(packageItem, previews)
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
     suspend fun readContentPreview(key: TextSkillVariantKey): TextSkillContentPreview? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val (packageItem, variant) = resolveVariant(key) ?: return@withLock null
             val sourceRoot = File(packageDirectory(packageItem.packageId), "source")
-            val skillDirectory = if (variant.packageRelativeDir == ".") sourceRoot else {
-                sourceRoot.resolveRelativeFile(variant.packageRelativeDir) ?: return@withLock null
-            }
-            val entry = sourceRoot.resolveRelativeFile(variant.entryPath) ?: return@withLock null
-            if (!skillDirectory.isDirectory || !entry.isFile) return@withLock null
-            val entryBytes = runCatching { entry.readBytes() }.getOrNull() ?: return@withLock null
-            if (sha256(entryBytes) != variant.contentHash) return@withLock null
-            val entryMarkdown = entryBytes.decodeUtf8OrNull() ?: return@withLock null
-            val body = runCatching { frontmatterParser.parse(entryMarkdown).body }.getOrNull() ?: return@withLock null
-            val references = referenceResolver.resolve(skillDirectory, body)
-            if (!referencesMatchRegisteredVariant(variant, references)) return@withLock null
-            TextSkillContentPreview(
-                entryPath = variant.entryPath,
-                entryMarkdown = entryMarkdown,
-                references = references
-            )
+            readContentPreviewFromSource(sourceRoot, variant)
         }
+    }
+
+    private fun readContentPreviewFromSource(
+        sourceRoot: File,
+        variant: RegisteredTextSkillVariant
+    ): TextSkillContentPreview? {
+        val skillDirectory = if (variant.packageRelativeDir == ".") sourceRoot else {
+            sourceRoot.resolveRelativeFile(variant.packageRelativeDir) ?: return null
+        }
+        val entry = sourceRoot.resolveRelativeFile(variant.entryPath) ?: return null
+        if (!skillDirectory.isDirectory || !entry.isFile) return null
+        val entryBytes = runCatching { entry.readBytes() }.getOrNull() ?: return null
+        if (sha256(entryBytes) != variant.contentHash) return null
+        val entryMarkdown = entryBytes.decodeUtf8OrNull() ?: return null
+        val body = runCatching { frontmatterParser.parse(entryMarkdown).body }.getOrNull() ?: return null
+        val references = referenceResolver.resolve(skillDirectory, body)
+        if (!referencesMatchRegisteredVariant(variant, references)) return null
+        return TextSkillContentPreview(
+            entryPath = variant.entryPath,
+            entryMarkdown = entryMarkdown,
+            references = references
+        )
     }
 
     private fun buildPackage(source: File, sourceName: String, packageId: String): InstalledSkillPackage {
