@@ -62,6 +62,14 @@ class AccountSyncMaterializer @Inject constructor(
         }
     }
 
+    suspend fun cancelCloudDelegatedLocalTask(taskId: String) {
+        taskStore.cancelLocalWork(taskId)
+    }
+
+    suspend fun restoreLocalTasksAfterSignOut() {
+        taskStore.restorePendingWork()
+    }
+
     /** Removes exactly one remote resource without creating a local outbox operation. */
     suspend fun remove(accountKey: String, resourceType: String, resourceId: String) {
         when (resourceType) {
@@ -88,10 +96,127 @@ class AccountSyncMaterializer @Inject constructor(
         syncDao.deleteMaterializationIssuesForResource(accountKey, resourceType, resourceId)
     }
 
+    /**
+     * Removes local shadow rooms previously materialized from cloud-only threads (`enabledPlatform`
+     * empty) and prunes duplicate or orphaned conflict rows created by sync echo loops.
+     *
+     * Never writes to [AccountSyncLocalRecorder], so remote cloud threads stay intact on the server.
+     */
+    suspend fun cleanupShadowMaterializations(accountKey: String): Int = database.withTransaction {
+        var purgedRooms = 0
+        syncDao.bindings(accountKey)
+            .filter { it.resourceType == "thread" }
+            .forEach { binding ->
+                val localRoom = database.chatRoomDao().getChatRoom(binding.localChatId)
+                when {
+                    localRoom == null -> {
+                        syncDao.deleteResourceBindingsForChat(accountKey, binding.localChatId)
+                        syncDao.deleteBindingForChat(accountKey, binding.localChatId)
+                    }
+                    isShadowCloudRoom(localRoom) -> {
+                        purgeShadowChat(accountKey, binding, localRoom)
+                        purgedRooms += 1
+                    }
+                }
+            }
+
+        syncDao.deleteMaterializationIssuesByReasons(
+            accountKey,
+            listOf("message_version_missing_local_thread", "scheduled_task_missing_local_thread")
+        )
+
+        val conflicts = syncDao.conflicts(accountKey)
+        if (conflicts.isNotEmpty()) {
+            val staleConflictIds = mutableListOf<String>()
+            conflicts.groupBy { it.resourceType to it.resourceId }.forEach { (_, group) ->
+                val latest = group.maxWithOrNull(compareBy({ it.createdAt }, { it.opId })) ?: return@forEach
+                group.filter { it.opId != latest.opId }.forEach { staleConflictIds.add(it.opId) }
+                if (isObsoleteUpsertConflict(accountKey, latest)) {
+                    staleConflictIds.add(latest.opId)
+                }
+            }
+            if (staleConflictIds.isNotEmpty()) {
+                syncDao.deleteAccepted(staleConflictIds)
+            }
+        }
+        purgedRooms
+    }
+
+    private suspend fun isShadowCloudRoom(room: ChatRoomV2): Boolean =
+        room.enabledPlatform.isEmpty() && database.chatPlatformModelDao().getByChatId(room.id).isEmpty()
+
+    private suspend fun purgeShadowChat(
+        accountKey: String,
+        binding: AccountSyncBinding,
+        localRoom: ChatRoomV2
+    ) {
+        val messageResourceIds = linkedSetOf<String>()
+        syncDao.resourceBindingsForChat(accountKey, localRoom.id).forEach { resourceBinding ->
+            if (resourceBinding.resourceType == "message_version") {
+                messageResourceIds.add(resourceBinding.resourceId)
+            }
+        }
+        messageDao.loadMessages(localRoom.id).forEach { message ->
+            if (message.id > 0) {
+                messageResourceIds.add(syncMessageResourceId(localRoom.id, message.id))
+            }
+        }
+        syncDao.deleteOutboxForResource(accountKey, "thread", binding.resourceId)
+        syncDao.deleteMaterializationIssuesForResource(accountKey, "thread", binding.resourceId)
+        messageResourceIds.forEach { messageResourceId ->
+            syncDao.deleteOutboxForResource(accountKey, "message_version", messageResourceId)
+            syncDao.deleteMaterializationIssuesForResource(accountKey, "message_version", messageResourceId)
+        }
+        syncDao.deleteResourceBindingsForChat(accountKey, localRoom.id)
+        syncDao.deleteBindingForChat(accountKey, localRoom.id)
+        database.chatRoomDao().deleteChatRooms(localRoom)
+    }
+
+    private suspend fun isObsoleteUpsertConflict(
+        accountKey: String,
+        row: cn.nabr.chatwithchat.data.database.entity.AccountSyncOutbox
+    ): Boolean {
+        if (row.operation != "upsert") return false
+        val localValue = row.valueJson?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+        val remote = syncDao.remoteById(accountKey, row.resourceType, row.resourceId)
+        if (localValue != null && sameSyncedResourcePayload(row.resourceType, localValue, remote?.valueJson, json)) {
+            return true
+        }
+        return when (row.resourceType) {
+            "thread" -> {
+                val binding = syncDao.bindingForResource(accountKey, "thread", row.resourceId) ?: return true
+                val room = database.chatRoomDao().getChatRoom(binding.localChatId) ?: return true
+                room.enabledPlatform.isEmpty()
+            }
+            "message_version" -> {
+                val binding = syncDao.resourceBinding(accountKey, "message_version", row.resourceId) ?: return true
+                val messageId = binding.localMessageId ?: return true
+                val message = messageDao.getMessage(messageId) ?: return true
+                val room = database.chatRoomDao().getChatRoom(message.chatId) ?: return true
+                room.enabledPlatform.isEmpty()
+            }
+            else -> false
+        }
+    }
+
     private suspend fun applyThread(accountKey: String, change: AccountSyncRemote) {
         val binding = syncDao.bindingForResource(accountKey, "thread", change.resourceId)
         if (change.operation == "delete") {
             remove(accountKey, "thread", change.resourceId)
+            return
+        }
+        if (binding == null) {
+            // Cloud-only threads are served directly by MainCloudConversation and CloudThreadCacheStore.
+            // Do not materialize duplicate empty-platform shadow rooms into the local direct chat table.
+            return
+        }
+        val localRoom = database.chatRoomDao().getChatRoom(binding.localChatId)
+        if (localRoom == null) {
+            syncDao.deleteBindingForResource(accountKey, "thread", change.resourceId)
+            return
+        }
+        if (isShadowCloudRoom(localRoom)) {
+            purgeShadowChat(accountKey, binding, localRoom)
             return
         }
         val value = parseObject(change, accountKey) ?: return
@@ -100,15 +225,7 @@ class AccountSyncMaterializer @Inject constructor(
             issue(change, accountKey, "thread_missing_title")
             return
         }
-        val localRoom = binding?.let { database.chatRoomDao().getChatRoom(it.localChatId) }
-        if (localRoom != null) {
-            if (localRoom.title != title) database.chatRoomDao().updateChatRoomTitle(localRoom.id, title)
-        } else {
-            val localId = database.chatRoomDao().addChatRoom(
-                ChatRoomV2(title = title, enabledPlatform = emptyList())
-            ).toInt()
-            syncDao.saveBinding(AccountSyncBinding(accountKey, localId, "thread", change.resourceId))
-        }
+        if (localRoom.title != title) database.chatRoomDao().updateChatRoomTitle(localRoom.id, title)
     }
 
     private suspend fun applyMessage(accountKey: String, change: AccountSyncRemote) {
@@ -120,8 +237,9 @@ class AccountSyncMaterializer @Inject constructor(
         val value = parseObject(change, accountKey) ?: return
         val threadId = value["threadId"]?.jsonPrimitive?.content
         val thread = threadId?.let { syncDao.bindingForResource(accountKey, "thread", it) }
-        if (thread == null) {
-            issue(change, accountKey, "message_version_missing_local_thread")
+        val localRoom = thread?.let { database.chatRoomDao().getChatRoom(it.localChatId) }
+        if (thread == null || localRoom == null || localRoom.enabledPlatform.isEmpty()) {
+            // Belongs to a cloud-only thread (or a purged shadow room), not a local direct chat.
             return
         }
         val text = value["text"]?.jsonPrimitive?.content?.replace('\u0000', ' ') ?: ""
@@ -134,13 +252,15 @@ class AccountSyncMaterializer @Inject constructor(
         if (local != null) {
             messageDao.editMessages(local.copy(content = text, thoughts = reasoning, platformType = model))
         } else {
-            val userId = if (input.isBlank()) {
-                0
-            } else {
-                messageDao.addMessage(
-                    MessageV2(chatId = thread.localChatId, content = input, platformType = null)
-                ).toInt()
-            }
+            val timestamp = change.modifiedAt.toEpochSecondOrNow()
+            val userId = messageDao.addMessage(
+                MessageV2(
+                    chatId = thread.localChatId,
+                    content = input,
+                    platformType = null,
+                    createdAt = timestamp
+                )
+            ).toInt()
             val localId = messageDao.addMessage(
                 MessageV2(
                     chatId = thread.localChatId,
@@ -148,7 +268,7 @@ class AccountSyncMaterializer @Inject constructor(
                     thoughts = reasoning,
                     linkedMessageId = userId,
                     platformType = model,
-                    createdAt = change.modifiedAt.toEpochSecondOrNow()
+                    createdAt = timestamp
                 )
             ).toInt()
             syncDao.saveResourceBinding(
@@ -183,8 +303,9 @@ class AccountSyncMaterializer @Inject constructor(
             return
         }
         val thread = threadId?.let { syncDao.bindingForResource(accountKey, "thread", it) }
-        if (thread == null) {
-            issue(change, accountKey, "scheduled_task_missing_local_thread")
+        val localRoom = thread?.let { database.chatRoomDao().getChatRoom(it.localChatId) }
+        if (thread == null || localRoom == null || localRoom.enabledPlatform.isEmpty()) {
+            // Cloud-only thread tasks are managed natively via CloudScheduledTask.
             return
         }
         val prompt = value["prompt"]?.jsonPrimitive?.content?.replace('\u0000', ' ')

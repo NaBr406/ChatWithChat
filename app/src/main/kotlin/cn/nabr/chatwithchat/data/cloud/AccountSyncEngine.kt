@@ -89,6 +89,7 @@ internal class AccountSyncEngine(
 
     suspend fun synchronize(accountKey: String, client: AccountSyncTransport) {
         require(accountKey.isNotBlank())
+        materializer?.cleanupShadowMaterializations(accountKey)
         val pending = dao.pending(accountKey)
         if (pending.isNotEmpty()) {
             try {
@@ -103,8 +104,26 @@ internal class AccountSyncEngine(
                     )
                 })
                 val accepted = reply.accepted.map { it.opId }.toSet()
-                dao.deleteAccepted(accepted.toList())
+                if (accepted.isNotEmpty()) {
+                    dao.deleteAccepted(accepted.toList())
+                }
+                reply.accepted.forEach { change ->
+                    if (change.operation == "delete") {
+                        dao.deleteRemoteById(accountKey, change.resourceType, change.resourceId)
+                    } else {
+                        dao.saveRemote(change.remote(accountKey))
+                        if (change.resourceType == "scheduled_task") {
+                            materializer?.cancelCloudDelegatedLocalTask(change.resourceId)
+                        }
+                    }
+                }
                 reply.conflicts.forEach { conflict ->
+                    dao.deleteOtherConflictsForResource(
+                        accountKey,
+                        conflict.resourceType,
+                        conflict.resourceId,
+                        conflict.opId
+                    )
                     dao.markConflict(
                         conflict.opId,
                         json.encodeToString(AccountSyncConflict.serializer(), conflict),

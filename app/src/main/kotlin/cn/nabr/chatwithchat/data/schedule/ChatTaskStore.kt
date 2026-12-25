@@ -31,6 +31,16 @@ class ChatTaskStore @Inject constructor(
     suspend fun list(chatId: Int) = dao.list(chatId)
     internal suspend fun get(id: String) = db.withTransaction { dao.get(id) }
 
+    internal suspend fun isCloudDelegated(taskId: String): Boolean {
+        val accountKey = accountSyncLocalRecorder?.activeAccountKey()?.takeIf { it.isNotBlank() } ?: return false
+        return db.accountSyncDao().remoteById(accountKey, "scheduled_task", taskId) != null
+    }
+
+    suspend fun cancelLocalWork(taskId: String) {
+        val task = db.withTransaction { dao.get(taskId) } ?: return
+        cancelPending(task)
+    }
+
     suspend fun restorePendingWork(): List<ChatScheduledTask> {
         // Room can be restored from a backup independently of the system's pending jobs.
         // If the process died after claim(), WorkManager may have lost the unique work record.
@@ -39,6 +49,10 @@ class ChatTaskStore @Inject constructor(
         val workManager = WorkManager.getInstance(context)
         dao.pending().forEach { task ->
             val due = task.nextRunAt ?: return@forEach
+            if (isCloudDelegated(task.taskId)) {
+                cancelPending(task)
+                return@forEach
+            }
             val workActive = runCatching {
                 workManager.getWorkInfosForUniqueWork(workName(task.taskId, due)).get()
                     .any { !it.state.isFinished }
@@ -125,7 +139,14 @@ class ChatTaskStore @Inject constructor(
             if (old == null) dao.insert(task) else dao.update(task)
             old
         }
-        if (task.enabled && task.nextRunAt != null) enqueue(task) else previous?.let { cancelPending(it) }
+        if (isCloudDelegated(task.taskId)) {
+            previous?.let { cancelPending(it) }
+            cancelPending(task)
+        } else if (task.enabled && task.nextRunAt != null) {
+            enqueue(task)
+        } else {
+            previous?.let { cancelPending(it) }
+        }
     }
 
     /** Removes a server task without echoing the delete back to the server. */
@@ -253,6 +274,10 @@ class ChatTaskStore @Inject constructor(
     // WorkManager has a separate database. Wait for its durable enqueue before committing our row.
     // Workers always re-read the occurrence in Room, including after a rollback, pause or deletion.
     private suspend fun enqueue(task: ChatScheduledTask) {
+        if (isCloudDelegated(task.taskId)) {
+            cancelPending(task)
+            return
+        }
         val due = task.nextRunAt ?: return
         val request = OneTimeWorkRequestBuilder<ChatTaskWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())

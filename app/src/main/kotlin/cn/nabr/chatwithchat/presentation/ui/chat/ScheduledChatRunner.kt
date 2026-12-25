@@ -34,6 +34,10 @@ class ScheduledChatRunner @Inject constructor(
     /** False asks WorkManager to retry, typically because the user is chatting in this room. */
     suspend fun run(id: String, due: Long): Boolean {
         val task = store.get(id) ?: return true
+        if (store.isCloudDelegated(id)) {
+            store.cancelLocalWork(id)
+            return true
+        }
         if (task.lastRunAt == due && task.lastStatus == ChatTaskStore.RUNNING) {
             // A restarted worker must not replay a model request already submitted by the old process.
             if (store.finish(id, due, ChatTaskStore.STATUS_INTERRUPTED)) {

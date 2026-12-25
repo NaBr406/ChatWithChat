@@ -23,9 +23,14 @@ import javax.inject.Singleton
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -35,6 +40,56 @@ internal fun syncThreadResourceId(localChatId: Int): String =
 
 internal fun syncMessageResourceId(localChatId: Int, localMessageId: Int): String =
     UUID.nameUUIDFromBytes("cwc:local-message:$localChatId:$localMessageId".toByteArray(StandardCharsets.UTF_8)).toString()
+
+internal fun isRemoteThreadArchived(remoteValueJson: String?, json: Json): Boolean =
+    remoteValueJson?.let { raw ->
+        runCatching { json.parseToJsonElement(raw).jsonObject["archived"]?.jsonPrimitive?.booleanOrNull }.getOrNull()
+    } == true
+
+internal fun sameSyncedResourcePayload(
+    resourceType: String,
+    localValue: JsonObject,
+    remoteValueJson: String?,
+    json: Json
+): Boolean {
+    if (remoteValueJson.isNullOrBlank()) return false
+    val remoteValue = runCatching { json.parseToJsonElement(remoteValueJson).jsonObject }.getOrNull() ?: return false
+    return when (resourceType) {
+        "thread" -> {
+            localValue["title"]?.jsonPrimitive?.contentOrNull?.trim() ==
+                remoteValue["title"]?.jsonPrimitive?.contentOrNull?.trim() &&
+                localValue["archived"]?.jsonPrimitive?.booleanOrNull ==
+                remoteValue["archived"]?.jsonPrimitive?.booleanOrNull
+        }
+        "message_version" -> {
+            localValue["threadId"]?.jsonPrimitive?.contentOrNull ==
+                remoteValue["threadId"]?.jsonPrimitive?.contentOrNull &&
+                localValue["input"]?.jsonPrimitive?.contentOrNull.orEmpty() ==
+                remoteValue["input"]?.jsonPrimitive?.contentOrNull.orEmpty() &&
+                localValue["text"]?.jsonPrimitive?.contentOrNull.orEmpty() ==
+                remoteValue["text"]?.jsonPrimitive?.contentOrNull.orEmpty() &&
+                localValue["modelConfigId"]?.jsonPrimitive?.contentOrNull ==
+                remoteValue["modelConfigId"]?.jsonPrimitive?.contentOrNull &&
+                localValue["detail"]?.jsonObject?.get("reasoning")?.jsonPrimitive?.contentOrNull.orEmpty() ==
+                remoteValue["detail"]?.jsonObject?.get("reasoning")?.jsonPrimitive?.contentOrNull.orEmpty()
+        }
+        "scheduled_task" -> {
+            localValue["threadId"]?.jsonPrimitive?.contentOrNull ==
+                remoteValue["threadId"]?.jsonPrimitive?.contentOrNull &&
+                localValue["prompt"]?.jsonPrimitive?.contentOrNull ==
+                remoteValue["prompt"]?.jsonPrimitive?.contentOrNull &&
+                localValue["schedule"]?.jsonPrimitive?.contentOrNull ==
+                remoteValue["schedule"]?.jsonPrimitive?.contentOrNull &&
+                localValue["timezone"]?.jsonPrimitive?.contentOrNull ==
+                remoteValue["timezone"]?.jsonPrimitive?.contentOrNull &&
+                localValue["enabled"]?.jsonPrimitive?.booleanOrNull ==
+                remoteValue["enabled"]?.jsonPrimitive?.booleanOrNull &&
+                localValue["status"]?.jsonPrimitive?.contentOrNull ==
+                remoteValue["status"]?.jsonPrimitive?.contentOrNull
+        }
+        else -> false
+    }
+}
 
 @Singleton
 class AccountSyncLocalRecorder @Inject constructor(
@@ -47,18 +102,29 @@ class AccountSyncLocalRecorder @Inject constructor(
 ) {
     private val json = Json { encodeDefaults = true; explicitNulls = false }
 
+    fun activeAccountKey(): String? = accountStore.current()
+
+    fun clearActiveAccount(accountKey: String? = null) {
+        accountStore.clear(accountKey)
+    }
+
     suspend fun recordChat(chatRoom: ChatRoomV2) {
         val accountKey = accountStore.current() ?: return
-        recordChat(accountKey, chatRoom)
-        workScheduler.schedule()
+        if (chatRoom.id <= 0 || chatRoom.enabledPlatform.isEmpty()) return
+        if (recordChat(accountKey, chatRoom, fromStartupScan = false)) {
+            workScheduler.schedule()
+        }
     }
 
     suspend fun deleteChat(chatRoom: ChatRoomV2) {
         val accountKey = accountStore.current() ?: return
+        if (chatRoom.enabledPlatform.isEmpty()) return
         val binding = dao.binding(accountKey, chatRoom.id) ?: return
         messageDao.loadMessages(chatRoom.id).forEach { message ->
             if (message.platformType != null && message.id > 0) {
-                dao.deletePendingForResource(accountKey, "message_version", syncMessageResourceId(chatRoom.id, message.id))
+                val messageResourceId = dao.resourceBindingByLocalMessage(accountKey, "message_version", message.id)?.resourceId
+                    ?: syncMessageResourceId(chatRoom.id, message.id)
+                dao.deletePendingForResource(accountKey, "message_version", messageResourceId)
             }
         }
         scheduledTaskDao.list(chatRoom.id).forEach { task ->
@@ -81,25 +147,34 @@ class AccountSyncLocalRecorder @Inject constructor(
 
     suspend fun recordExistingChats(accountKey: String) {
         accountStore.set(accountKey)
-        chatRoomDao.getChatRooms().forEach { recordChat(accountKey, it) }
+        chatRoomDao.getChatRooms()
+            .filter { it.enabledPlatform.isNotEmpty() }
+            .forEach { recordChat(accountKey, it, fromStartupScan = true) }
     }
 
     /** Records the message rows that are the local equivalent of persisted assistant runs. */
     suspend fun recordMessages(chatId: Int) {
         val accountKey = accountStore.current() ?: return
         val chat = chatRoomDao.getChatRoom(chatId) ?: return
+        if (chat.enabledPlatform.isEmpty()) return
         val thread = ensureThreadBinding(accountKey, chat)
+        val currentThread = dao.remoteById(accountKey, "thread", thread.resourceId)
+        if (isRemoteThreadArchived(currentThread?.valueJson, json)) return
         val messages = messageDao.loadMessages(chatId)
+        var enqueued = false
         messages.filter { it.platformType != null && it.id > 0 }.forEach { message ->
-            recordMessage(accountKey, thread, message, messages)
+            if (recordMessage(accountKey, thread, message, messages, fromStartupScan = false)) {
+                enqueued = true
+            }
         }
-        workScheduler.schedule()
+        if (enqueued) workScheduler.schedule()
     }
 
     suspend fun recordScheduledTask(task: ChatScheduledTask) {
         val accountKey = accountStore.current() ?: return
-        recordScheduledTask(accountKey, task)
-        workScheduler.schedule()
+        if (recordScheduledTask(accountKey, task, fromStartupScan = false)) {
+            workScheduler.schedule()
+        }
     }
 
     suspend fun deleteScheduledTask(task: ChatScheduledTask) {
@@ -120,32 +195,55 @@ class AccountSyncLocalRecorder @Inject constructor(
         workScheduler.schedule()
     }
 
-    private suspend fun recordChat(accountKey: String, chatRoom: ChatRoomV2) {
-        if (chatRoom.id <= 0) return
+    private suspend fun recordChat(
+        accountKey: String,
+        chatRoom: ChatRoomV2,
+        fromStartupScan: Boolean
+    ): Boolean {
+        if (chatRoom.id <= 0 || chatRoom.enabledPlatform.isEmpty()) return false
         val binding = ensureThreadBinding(accountKey, chatRoom)
         val current = dao.remoteById(accountKey, binding.resourceType, binding.resourceId)
+        val archived = isRemoteThreadArchived(current?.valueJson, json)
         val value = buildJsonObject {
             put("id", binding.resourceId)
-            put("title", chatRoom.title.replace('\u0000', ' ').take(512))
+            put("title", chatRoom.title.replace('\u0000', ' ').trim().ifEmpty { "Untitled" }.take(120))
             put("revision", (current?.revision ?: 0) + 1)
-            put("archived", false)
+            put("archived", archived)
         }
-        enqueueLatest(accountKey, "thread", binding.resourceId, current?.revision, value)
+        var enqueued = enqueueIfChanged(
+            accountKey = accountKey,
+            resourceType = "thread",
+            resourceId = binding.resourceId,
+            current = current,
+            value = value,
+            skipIfOutboxExists = fromStartupScan
+        )
 
-        val messages = messageDao.loadMessages(chatRoom.id)
-        messages.filter { it.platformType != null && it.id > 0 }.forEach { message ->
-            recordMessage(accountKey, binding, message, messages)
+        if (!archived) {
+            val messages = messageDao.loadMessages(chatRoom.id)
+            messages.filter { it.platformType != null && it.id > 0 }.forEach { message ->
+                if (recordMessage(accountKey, binding, message, messages, fromStartupScan = fromStartupScan)) {
+                    enqueued = true
+                }
+            }
         }
-        scheduledTaskDao.list(chatRoom.id).forEach { recordScheduledTask(accountKey, it) }
+        scheduledTaskDao.list(chatRoom.id).forEach { task ->
+            if (recordScheduledTask(accountKey, task, fromStartupScan = fromStartupScan)) {
+                enqueued = true
+            }
+        }
+        return enqueued
     }
 
     private suspend fun recordMessage(
         accountKey: String,
         thread: AccountSyncBinding,
         message: MessageV2,
-        messages: List<MessageV2>
-    ) {
-        val resourceId = syncMessageResourceId(message.chatId, message.id)
+        messages: List<MessageV2>,
+        fromStartupScan: Boolean
+    ): Boolean {
+        val existingBinding = dao.resourceBindingByLocalMessage(accountKey, "message_version", message.id)
+        val resourceId = existingBinding?.resourceId ?: syncMessageResourceId(message.chatId, message.id)
         val current = dao.remoteById(accountKey, "message_version", resourceId)
         val input = messages.firstOrNull { it.id == message.linkedMessageId }?.content.orEmpty()
         val modelUuid = message.platformType?.takeIf { runCatching { UUID.fromString(it) }.isSuccess }
@@ -182,15 +280,17 @@ class AccountSyncLocalRecorder @Inject constructor(
                 put("usage", message.effectiveTokenUsage()?.let(json::encodeToJsonElement) ?: JsonNull)
             }
         }
-        dao.saveResourceBinding(
-            AccountSyncResourceBinding(
-                accountKey = accountKey,
-                resourceType = "message_version",
-                resourceId = resourceId,
-                localChatId = message.chatId,
-                localMessageId = message.id
+        if (existingBinding == null) {
+            dao.saveResourceBinding(
+                AccountSyncResourceBinding(
+                    accountKey = accountKey,
+                    resourceType = "message_version",
+                    resourceId = resourceId,
+                    localChatId = message.chatId,
+                    localMessageId = message.id
+                )
             )
-        )
+        }
         if (message.attachments.isNotEmpty()) {
             saveIssue(
                 accountKey = accountKey,
@@ -201,10 +301,21 @@ class AccountSyncLocalRecorder @Inject constructor(
                 valueJson = json.encodeToString(JsonElement.serializer(), value["detail"]!!)
             )
         }
-        enqueueLatest(accountKey, "message_version", resourceId, current?.revision, value)
+        return enqueueIfChanged(
+            accountKey = accountKey,
+            resourceType = "message_version",
+            resourceId = resourceId,
+            current = current,
+            value = value,
+            skipIfOutboxExists = fromStartupScan
+        )
     }
 
-    private suspend fun recordScheduledTask(accountKey: String, task: ChatScheduledTask) {
+    private suspend fun recordScheduledTask(
+        accountKey: String,
+        task: ChatScheduledTask,
+        fromStartupScan: Boolean
+    ): Boolean {
         val taskId = runCatching { UUID.fromString(task.taskId) }.getOrNull()
         if (taskId == null || task.chatId == null) {
             saveIssue(
@@ -215,9 +326,10 @@ class AccountSyncLocalRecorder @Inject constructor(
                 reason = if (task.chatId == null) "scheduled_task_has_no_local_thread" else "scheduled_task_id_is_not_uuid",
                 valueJson = null
             )
-            return
+            return false
         }
-        val chat = chatRoomDao.getChatRoom(task.chatId) ?: return
+        val chat = chatRoomDao.getChatRoom(task.chatId) ?: return false
+        if (chat.enabledPlatform.isEmpty()) return false
         val thread = ensureThreadBinding(accountKey, chat)
         val current = dao.remoteById(accountKey, "scheduled_task", task.taskId)
         val serverSchedule = localToServerSchedule(task.schedule)
@@ -230,7 +342,7 @@ class AccountSyncLocalRecorder @Inject constructor(
                 reason = "scheduled_task_unsupported_schedule",
                 valueJson = null
             )
-            return
+            return false
         }
         val status = if (!task.enabled) "paused" else taskStatus(task).takeIf { it != "running" } ?: "idle"
         val value = buildJsonObject {
@@ -245,7 +357,14 @@ class AccountSyncLocalRecorder @Inject constructor(
             task.nextRunAt?.let { put("nextRunAt", java.time.Instant.ofEpochSecond(it).toString()) }
             task.lastRunAt?.let { put("lastRunAt", java.time.Instant.ofEpochSecond(it).toString()) }
         }
-        enqueueLatest(accountKey, "scheduled_task", task.taskId, current?.revision, value)
+        return enqueueIfChanged(
+            accountKey = accountKey,
+            resourceType = "scheduled_task",
+            resourceId = task.taskId,
+            current = current,
+            value = value,
+            skipIfOutboxExists = fromStartupScan
+        )
     }
 
     private fun localToServerSchedule(schedule: String): String? {
@@ -274,6 +393,25 @@ class AccountSyncLocalRecorder @Inject constructor(
             resourceType = "thread",
             resourceId = syncThreadResourceId(chatRoom.id)
         ).also { dao.saveBinding(it) }
+    }
+
+    private suspend fun enqueueIfChanged(
+        accountKey: String,
+        resourceType: String,
+        resourceId: String,
+        current: cn.nabr.chatwithchat.data.database.entity.AccountSyncRemote?,
+        value: JsonObject,
+        skipIfOutboxExists: Boolean
+    ): Boolean {
+        if (sameSyncedResourcePayload(resourceType, value, current?.valueJson, json)) {
+            dao.deletePendingForResource(accountKey, resourceType, resourceId)
+            return false
+        }
+        if (skipIfOutboxExists && dao.outboxForResource(accountKey, resourceType, resourceId).isNotEmpty()) {
+            return false
+        }
+        enqueueLatest(accountKey, resourceType, resourceId, current?.revision, value)
+        return true
     }
 
     private suspend fun enqueueLatest(

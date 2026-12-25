@@ -206,6 +206,94 @@ class AccountSyncEngineInstrumentedTest {
         assertEquals(1, dao.pending(accountKey).count { it.resourceId == otherMessageId })
     }
 
+    @Test
+    fun synchronize_cloudOnlyThread_doesNotMaterializeShadowChatRoomAndCleansExistingShadows() = runBlocking {
+        val accountKey = "origin#account"
+        val dao = database.accountSyncDao()
+        val taskStore = ChatTaskStore(database, ApplicationProvider.getApplicationContext(), null)
+        val materializer = AccountSyncMaterializer(database, dao, database.messageDao(), taskStore)
+
+        // Pre-existing cloud shadow room and genuine local direct chat
+        val shadowChatId = database.chatRoomDao().addChatRoom(
+            ChatRoomV2(title = "Shadow Cloud Chat", enabledPlatform = emptyList())
+        ).toInt()
+        val shadowMessageId = database.messageDao().addMessage(
+            MessageV2(chatId = shadowChatId, content = "Shadow reply", platformType = "cloud")
+        ).toInt()
+        val shadowThreadId = UUID.randomUUID().toString()
+        val shadowEchoMsgId = syncMessageResourceId(shadowChatId, shadowMessageId)
+        dao.saveBinding(AccountSyncBinding(accountKey, shadowChatId, "thread", shadowThreadId))
+        dao.enqueue(
+            AccountSyncOutbox(
+                opId = UUID.randomUUID().toString(),
+                accountKey = accountKey,
+                resourceType = "thread",
+                resourceId = shadowThreadId,
+                operation = "upsert",
+                baseRevision = 1,
+                valueJson = """{"id":"$shadowThreadId","title":"Shadow Cloud Chat","revision":2,"archived":false}""",
+                conflictJson = """{"opId":"c1","resourceType":"thread","resourceId":"$shadowThreadId","reason":"revision_conflict"}"""
+            )
+        )
+        dao.enqueue(
+            AccountSyncOutbox(
+                opId = UUID.randomUUID().toString(),
+                accountKey = accountKey,
+                resourceType = "message_version",
+                resourceId = shadowEchoMsgId,
+                operation = "upsert",
+                baseRevision = null,
+                valueJson = """{"id":"$shadowEchoMsgId","threadId":"$shadowThreadId"}""",
+                conflictJson = """{"opId":"c2","resourceType":"message_version","resourceId":"$shadowEchoMsgId","reason":"invalid_parent"}"""
+            )
+        )
+
+        val directChatId = database.chatRoomDao().addChatRoom(
+            ChatRoomV2(title = "Real Direct Chat", enabledPlatform = listOf("platform-uid-1"))
+        ).toInt()
+
+        val remoteCloudThreadId = UUID.randomUUID().toString()
+        val remoteCloudMsgId = UUID.randomUUID().toString()
+        val client = object : AccountSyncTransport {
+            override suspend fun syncPull(after: String) = AccountSyncPullReply(
+                changes = listOf(
+                    AccountSyncChange(
+                        seq = "1",
+                        opId = "op-thread",
+                        resourceType = "thread",
+                        resourceId = remoteCloudThreadId,
+                        operation = "upsert",
+                        revision = 1,
+                        value = json.parseToJsonElement("""{"id":"$remoteCloudThreadId","title":"Cloud Only","revision":1,"archived":false}"""),
+                        modifiedAt = Instant.now().toString()
+                    ),
+                    AccountSyncChange(
+                        seq = "2",
+                        opId = "op-msg",
+                        resourceType = "message_version",
+                        resourceId = remoteCloudMsgId,
+                        operation = "upsert",
+                        revision = 1,
+                        value = json.parseToJsonElement("""{"id":"$remoteCloudMsgId","threadId":"$remoteCloudThreadId","input":"hi","text":"hello"}"""),
+                        modifiedAt = Instant.now().toString()
+                    )
+                ),
+                cursor = "2"
+            )
+
+            override suspend fun syncPush(operations: List<AccountSyncOperation>) =
+                AccountSyncPushReply(accepted = emptyList(), conflicts = emptyList(), cursor = "0")
+        }
+
+        AccountSyncEngine(dao, materializer).synchronize(accountKey, client)
+
+        assertNull(database.chatRoomDao().getChatRoom(shadowChatId))
+        assertEquals("Real Direct Chat", database.chatRoomDao().getChatRoom(directChatId)!!.title)
+        assertEquals(1, database.chatRoomDao().getChatRooms().size)
+        assertTrue(dao.conflicts(accountKey).isEmpty())
+        assertTrue(dao.materializationIssues(accountKey).isEmpty())
+    }
+
     private suspend fun enqueueConflict(
         dao: cn.nabr.chatwithchat.data.database.dao.AccountSyncDao,
         accountKey: String,

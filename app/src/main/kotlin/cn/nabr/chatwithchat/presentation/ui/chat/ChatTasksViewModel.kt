@@ -49,6 +49,8 @@ class ChatTasksViewModel @Inject constructor(
 
     fun delete(task: ChatScheduledTask) = launchEdit { store.delete(task.chatId, task.taskId) }
 
+    fun removeSyncedMirror(taskId: String) = launchEdit { store.removeMaterializedRemote(taskId) }
+
     private fun launchEdit(action: suspend () -> Unit) = viewModelScope.launch {
         try {
             action()

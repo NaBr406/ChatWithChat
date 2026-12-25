@@ -29,14 +29,26 @@ abstract class AccountSyncDao {
     @Query("DELETE FROM account_sync_binding WHERE accountKey = :accountKey AND resourceType = :resourceType AND resourceId = :resourceId")
     abstract suspend fun deleteBindingForResource(accountKey: String, resourceType: String, resourceId: String)
 
+    @Query("DELETE FROM account_sync_binding WHERE accountKey = :accountKey AND localChatId = :localChatId")
+    abstract suspend fun deleteBindingForChat(accountKey: String, localChatId: Int)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun saveResourceBinding(binding: AccountSyncResourceBinding)
 
     @Query("SELECT * FROM account_sync_resource_binding WHERE accountKey = :accountKey AND resourceType = :resourceType AND resourceId = :resourceId LIMIT 1")
     abstract suspend fun resourceBinding(accountKey: String, resourceType: String, resourceId: String): AccountSyncResourceBinding?
 
+    @Query("SELECT * FROM account_sync_resource_binding WHERE accountKey = :accountKey AND resourceType = :resourceType AND localMessageId = :localMessageId LIMIT 1")
+    abstract suspend fun resourceBindingByLocalMessage(accountKey: String, resourceType: String, localMessageId: Int): AccountSyncResourceBinding?
+
+    @Query("SELECT * FROM account_sync_resource_binding WHERE accountKey = :accountKey AND localChatId = :localChatId")
+    abstract suspend fun resourceBindingsForChat(accountKey: String, localChatId: Int): List<AccountSyncResourceBinding>
+
     @Query("DELETE FROM account_sync_resource_binding WHERE accountKey = :accountKey AND resourceType = :resourceType AND resourceId = :resourceId")
     abstract suspend fun deleteResourceBinding(accountKey: String, resourceType: String, resourceId: String)
+
+    @Query("DELETE FROM account_sync_resource_binding WHERE accountKey = :accountKey AND localChatId = :localChatId")
+    abstract suspend fun deleteResourceBindingsForChat(accountKey: String, localChatId: Int)
 
     @Query("SELECT * FROM account_sync_state WHERE accountKey = :accountKey")
     abstract suspend fun state(accountKey: String): AccountSyncState?
@@ -50,11 +62,17 @@ abstract class AccountSyncDao {
     @Query("SELECT * FROM account_sync_outbox WHERE accountKey = :accountKey AND conflictJson IS NULL ORDER BY createdAt, opId LIMIT :limit")
     abstract suspend fun pending(accountKey: String, limit: Int = 100): List<AccountSyncOutbox>
 
+    @Query("SELECT * FROM account_sync_outbox WHERE accountKey = :accountKey AND resourceType = :resourceType AND resourceId = :resourceId ORDER BY createdAt, opId")
+    abstract suspend fun outboxForResource(accountKey: String, resourceType: String, resourceId: String): List<AccountSyncOutbox>
+
     @Query("DELETE FROM account_sync_outbox WHERE accountKey = :accountKey AND resourceType = :resourceType AND resourceId = :resourceId AND conflictJson IS NULL")
     abstract suspend fun deletePendingForResource(accountKey: String, resourceType: String, resourceId: String)
 
     @Query("DELETE FROM account_sync_outbox WHERE accountKey = :accountKey AND resourceType = :resourceType AND resourceId = :resourceId")
     abstract suspend fun deleteOutboxForResource(accountKey: String, resourceType: String, resourceId: String)
+
+    @Query("DELETE FROM account_sync_outbox WHERE accountKey = :accountKey AND resourceType = :resourceType AND resourceId = :resourceId AND conflictJson IS NOT NULL AND opId <> :keepOpId")
+    abstract suspend fun deleteOtherConflictsForResource(accountKey: String, resourceType: String, resourceId: String, keepOpId: String)
 
     @Query("DELETE FROM account_sync_outbox WHERE opId IN (:opIds)")
     abstract suspend fun deleteAccepted(opIds: List<String>)
@@ -106,6 +124,9 @@ abstract class AccountSyncDao {
 
     @Query("DELETE FROM account_sync_materialization_issue WHERE accountKey = :accountKey AND resourceType = :resourceType AND resourceId = :resourceId")
     abstract suspend fun deleteMaterializationIssuesForResource(accountKey: String, resourceType: String, resourceId: String)
+
+    @Query("DELETE FROM account_sync_materialization_issue WHERE accountKey = :accountKey AND reason IN (:reasons)")
+    abstract suspend fun deleteMaterializationIssuesByReasons(accountKey: String, reasons: List<String>)
 
     @Transaction
     open suspend fun replaceConflictWithPending(oldOpId: String, replacement: AccountSyncOutbox) {
