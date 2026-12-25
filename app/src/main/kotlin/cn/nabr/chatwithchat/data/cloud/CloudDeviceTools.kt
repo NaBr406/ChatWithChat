@@ -142,14 +142,16 @@ internal class CloudDeviceTools @Inject constructor(
     suspend fun declarations(
         overrides: ToolEnablementOverrides,
         extended: Boolean = false,
-        cloudScheduledTasks: Boolean = false
+        cloudScheduledTasks: Boolean = false,
+        cloudMemoryTools: Boolean = false
     ): List<String> {
         return declarations(
             overrides,
             extended,
             settings.fetchToolCallingMode() == ToolCallingMode.Auto,
             extended && settings.fetchAutomaticStickerRepliesEnabled(),
-            cloudScheduledTasks
+            cloudScheduledTasks,
+            cloudMemoryTools
         )
     }
 
@@ -158,7 +160,8 @@ internal class CloudDeviceTools @Inject constructor(
         extended: Boolean,
         auto: Boolean,
         stickers: Boolean,
-        cloudScheduledTasks: Boolean = false
+        cloudScheduledTasks: Boolean = false,
+        cloudMemoryTools: Boolean = false
     ): List<String> {
         val names = if (extended) deviceDeclaredNames else legacyDeviceNames
         val selected = names.filter { (if (it in stickerNames) stickers else auto) && enabled(it, overrides) }.toMutableList()
@@ -170,7 +173,12 @@ internal class CloudDeviceTools @Inject constructor(
         } else {
             emptyList()
         }
-        return selected.map { "device:$it" } + cloudTasks
+        val cloudMemory = if (cloudMemoryTools && auto && "search_memory" !in overrides.disabledToolNames) {
+            listOf("cloud:search_memory")
+        } else {
+            emptyList()
+        }
+        return selected.map { "device:$it" } + cloudTasks + cloudMemory
     }
 
     private suspend fun enabled(name: String, overrides: ToolEnablementOverrides): Boolean {

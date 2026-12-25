@@ -500,14 +500,14 @@ class ToolExecutorTest {
         val executor = builtInExecutor(FakeWebSearchRepository(emptyList()))
 
         val webSearchPolicy = executor.policyFor(ToolDefinition.WebSearch.name)
-        assertEquals(3, webSearchPolicy.maxCallsPerRequest)
-        assertEquals(20, webSearchPolicy.maxCallsPerChat)
+        assertEquals(10, webSearchPolicy.maxCallsPerRequest)
+        assertEquals(50, webSearchPolicy.maxCallsPerChat)
         assertEquals("max_search_queries_per_request", webSearchPolicy.maxCallsPerRequestErrorKey)
         assertEquals("max_search_queries_per_chat", webSearchPolicy.maxCallsPerChatErrorKey)
 
         val fetchUrlPolicy = executor.policyFor(ToolDefinition.FetchUrl.name)
-        assertEquals(2, fetchUrlPolicy.maxCallsPerRequest)
-        assertEquals(4, fetchUrlPolicy.maxCallsPerChat)
+        assertEquals(8, fetchUrlPolicy.maxCallsPerRequest)
+        assertEquals(24, fetchUrlPolicy.maxCallsPerChat)
         assertEquals("max_fetched_urls_per_request", fetchUrlPolicy.maxCallsPerRequestErrorKey)
         assertEquals("max_fetched_urls_per_chat", fetchUrlPolicy.maxCallsPerChatErrorKey)
 

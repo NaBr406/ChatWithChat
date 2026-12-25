@@ -50,14 +50,14 @@ internal class AccountSkillSync(
         val localVersions: Set<String>
     )
 
-    private var pendingTurn: StagedTurn? = null
+    private val stagedTurns = mutableListOf<StagedTurn>()
     private var catalog = AccountSkillLibrary(0, emptyList())
 
     fun close() {
         closed = true
         sessions.clear()
         resolvedLocal.clear()
-        pendingTurn = null
+        synchronized(stagedTurns) { stagedTurns.clear() }
         catalog = AccountSkillLibrary(0, emptyList())
     }
 
@@ -199,7 +199,12 @@ internal class AccountSkillSync(
 
     fun stage(context: JsonObject, candidates: List<TextSkillInvocationCandidate>, versions: Set<String>) {
         check(!closed && versions == localVersions(candidates))
-        pendingTurn = if (candidates.isEmpty()) null else StagedTurn(java.lang.ref.WeakReference(context), candidates.toList(), versions)
+        synchronized(stagedTurns) {
+            stagedTurns.removeAll { it.context.get() == null || it.context.get() === context }
+            if (candidates.isNotEmpty()) {
+                stagedTurns += StagedTurn(java.lang.ref.WeakReference(context), candidates.toList(), versions)
+            }
+        }
     }
 
     fun forgetThread(threadId: String) {
@@ -207,19 +212,31 @@ internal class AccountSkillSync(
         resolvedLocal.remove(threadId)
     }
 
-    fun forgetTurn() {
-        pendingTurn = null
+    fun forgetTurn(context: JsonObject? = null) {
+        synchronized(stagedTurns) {
+            if (context == null) stagedTurns.clear()
+            else stagedTurns.removeAll { it.context.get() == null || it.context.get() === context }
+        }
+    }
+
+    private fun findStagedTurn(context: JsonObject?): StagedTurn? {
+        if (context == null) return null
+        return synchronized(stagedTurns) {
+            stagedTurns.removeAll { it.context.get() == null }
+            stagedTurns.lastOrNull { it.context.get() === context }
+        }
     }
 
     fun checkStagedSkills(context: JsonObject?) {
-        val (staged, picks, versions) = pendingTurn ?: return
+        val (staged, picks, versions) = findStagedTurn(context) ?: return
         check(context != null && staged.get() === context && versions == localVersions(picks))
     }
 
     suspend fun verifySubmission(threadId: String, context: JsonObject?) {
-        val turn = pendingTurn ?: return
+        val turn = findStagedTurn(context) ?: return
         verify(threadId, turn.picks)
-        check(pendingTurn === turn)
+        val stillPresent = synchronized(stagedTurns) { stagedTurns.any { it === turn } }
+        check(stillPresent)
         checkStagedSkills(context)
     }
 

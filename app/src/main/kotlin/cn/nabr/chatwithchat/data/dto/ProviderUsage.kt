@@ -41,11 +41,23 @@ data class ProviderUsage(
     @SerialName("cachedContentTokenCount")
     val cachedContentTokenCount: Int? = null,
 
+    @SerialName("thoughtsTokenCount")
+    val thoughtsTokenCount: Int? = null,
+
+    @SerialName("reasoning_tokens")
+    val reasoningTokens: Int? = null,
+
     @SerialName("prompt_tokens_details")
     val promptTokensDetails: PromptTokensDetails? = null,
 
     @SerialName("input_tokens_details")
-    val inputTokensDetails: InputTokensDetails? = null
+    val inputTokensDetails: InputTokensDetails? = null,
+
+    @SerialName("completion_tokens_details")
+    val completionTokensDetails: CompletionTokensDetails? = null,
+
+    @SerialName("output_tokens_details")
+    val outputTokensDetails: OutputTokensDetails? = null
 ) {
     fun toTokenUsageRecord(
         platform: PlatformV2,
@@ -61,13 +73,24 @@ data class ProviderUsage(
             cacheReadInputTokens != null ||
             cacheCreationInputTokens != null ||
             cachedContentTokenCount != null ||
+            thoughtsTokenCount != null ||
+            reasoningTokens != null ||
             promptTokensDetails != null ||
-            inputTokensDetails != null
+            inputTokensDetails != null ||
+            completionTokensDetails != null ||
+            outputTokensDetails != null
         if (!hasProviderUsage) return null
 
         val input = inputTokens ?: promptTokens ?: 0
         val output = outputTokens ?: completionTokens ?: 0
         val total = totalTokens ?: (input + output)
+        val resolvedReasoning = (
+            reasoningTokens
+                ?: completionTokensDetails?.reasoningTokens
+                ?: outputTokensDetails?.reasoningTokens
+                ?: thoughtsTokenCount
+            )?.takeIf { it >= 0 }
+        val isAnthropicCacheShape = cacheReadInputTokens != null || cacheCreationInputTokens != null
         val nestedCacheHit = inputTokensDetails?.cachedTokens ?: promptTokensDetails?.cachedTokens
         val nestedCacheWrite = inputTokensDetails?.cacheWriteTokens ?: promptTokensDetails?.cacheWriteTokens
         val explicitHit = promptCacheHitTokens ?: cacheReadInputTokens
@@ -124,7 +147,9 @@ data class ProviderUsage(
             cacheHitTokens = cacheValues?.hitTokens,
             cacheMissTokens = cacheValues?.missTokens,
             cacheWriteTokens = cacheValues?.writeTokens,
-            cacheStatus = cacheStatus
+            cacheStatus = cacheStatus,
+            reasoningTokens = resolvedReasoning,
+            inputExcludesCache = isAnthropicCacheShape
         )
     }
 }
@@ -145,4 +170,16 @@ data class InputTokensDetails(
 
     @SerialName("cache_write_tokens")
     val cacheWriteTokens: Int? = null
+)
+
+@Serializable
+data class CompletionTokensDetails(
+    @SerialName("reasoning_tokens")
+    val reasoningTokens: Int? = null
+)
+
+@Serializable
+data class OutputTokensDetails(
+    @SerialName("reasoning_tokens")
+    val reasoningTokens: Int? = null
 )

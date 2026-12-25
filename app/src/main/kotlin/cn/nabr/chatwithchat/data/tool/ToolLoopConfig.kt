@@ -30,7 +30,7 @@ data class ToolLoopConfig(
      *
      * Discovery still adds up to `maxDiscoveryCalls` rounds on top of this; see `ToolScopePlanner`.
      */
-    val maxToolRounds: Int = 16,
+    val maxToolRounds: Int = 32,
     /**
      * Raised from 4, which was narrow enough to be the limit a real task hit first.
      *
@@ -41,7 +41,7 @@ data class ToolLoopConfig(
      * resubmit (see `ToolArgumentStreamLimiter.register`). Total volume is still held by
      * [maxToolCallsPerChat], so this only controls how much of it may be spent at once.
      */
-    val maxToolCallsPerRound: Int = 16,
+    val maxToolCallsPerRound: Int = 32,
     /**
      * Raised from 30, which was the limit almost every deep task actually hit.
      *
@@ -58,7 +58,7 @@ data class ToolLoopConfig(
      * [maxTotalToolResultChars] had to move with it. Result volume, not call count, is what a raise really
      * costs, and a call whose result no longer fits comes back empty.
      */
-    val maxToolCallsPerChat: Int = 60,
+    val maxToolCallsPerChat: Int = 160,
     val toolTimeoutSeconds: Long = 20,
     val maxSearchResults: Int = 5,
     val maxFetchedPageChars: Int = 20_000,
@@ -79,7 +79,7 @@ data class ToolLoopConfig(
      * eviction order is now recency-based rather than positional (see `ToolPromptBuilder.formatScratchpad`),
      * but the budget still has to leave room for one whole result plus the steps that led to it.
      */
-    val maxScratchpadChars: Int = 40_000,
+    val maxScratchpadChars: Int = 64_000,
     /**
      * Raised with [maxToolCallsPerChat], but deliberately not in proportion.
      *
@@ -95,7 +95,7 @@ data class ToolLoopConfig(
      * Note the JSON fallback path does not see the raise: its injection limit is
      * `min(maxScratchpadChars, maxTotalToolResultChars)`, so [maxScratchpadChars] still clamps it to 40,000.
      */
-    val maxTotalToolResultChars: Int = 200_000,
+    val maxTotalToolResultChars: Int = 400_000,
     val fetchUrlBlockedDomains: Set<String> = emptySet(),
     val allowPrivateNetworkFetch: Boolean = false
 ) {

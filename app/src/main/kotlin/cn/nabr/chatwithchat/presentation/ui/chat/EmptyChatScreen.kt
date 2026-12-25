@@ -1,20 +1,30 @@
 package cn.nabr.chatwithchat.presentation.ui.chat
 
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -23,9 +33,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,14 +47,21 @@ import cn.nabr.chatwithchat.data.textskill.TextSkillSelectionScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.nabr.chatwithchat.R
+import cn.nabr.chatwithchat.data.cloud.CloudTaskRecommendation
 import cn.nabr.chatwithchat.data.model.ReasoningMode
 import cn.nabr.chatwithchat.data.textskill.PendingTextSkillSelection
 import cn.nabr.chatwithchat.presentation.common.settingsButtonColors
@@ -53,6 +72,9 @@ import cn.nabr.chatwithchat.presentation.ui.home.HomeViewModel
 import cn.nabr.chatwithchat.presentation.ui.home.canStartChat
 import cn.nabr.chatwithchat.presentation.ui.home.modelsOrEmpty
 import cn.nabr.chatwithchat.presentation.ui.home.shouldShowAddProvider
+import cn.nabr.chatwithchat.presentation.ui.setting.TaskRecommendationContextMenu
+import cn.nabr.chatwithchat.presentation.ui.setting.TaskRecommendationWhyDialog
+import cn.nabr.chatwithchat.presentation.ui.setting.recommendationVisualForCategory
 import cn.nabr.chatwithchat.util.FileUtils
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -67,7 +89,8 @@ fun EmptyChatScreen(
     onAddProvider: () -> Unit,
     onCloudChat: () -> Unit,
     onAccount: () -> Unit,
-    onManageModels: () -> Unit
+    onManageModels: () -> Unit,
+    onOpenRecommendationCreate: (String) -> Unit = {}
 ) {
     val lastSelectedModel by homeViewModel.lastSelectedModel.collectAsStateWithLifecycle()
     val homeModelsState by homeViewModel.homeModelsState.collectAsStateWithLifecycle()
@@ -87,6 +110,13 @@ fun EmptyChatScreen(
     val richComposer = !useCloud || cloud.richTurns
     val scope = rememberCoroutineScope()
     var preparing by remember(cloud.accountEpoch) { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(lifecycleState) {
+        if (lifecycleState == Lifecycle.State.RESUMED && !preparing) {
+            session.leaveConversation()
+        }
+    }
     val currentModelOptions = cloud.chatModelOptions(directOptions, useCloud)
     val currentModelLabel = currentModelOptions.firstOrNull { it.selected }?.label
         ?: if (useCloud) stringResource(R.string.chat_models) else currentModelOptions.firstOrNull()?.label ?: stringResource(R.string.chat_models)
@@ -109,6 +139,16 @@ fun EmptyChatScreen(
     val needsModels = useCloud && cloud.connected && cloud.byok && cloud.cloudModels.isEmpty() && !cloud.busy
     val missingLocalModel = !useCloud && homeModelsState is HomeModelsState.Ready && !canChat && !homeModelsState.shouldShowAddProvider()
     val materialColors = settingsMaterialColors()
+    val homeRecommendationReady = useCloud &&
+        (cloud.connected || revalidatingCached) &&
+        !pendingCloud &&
+        !needsModels &&
+        !cloud.generating &&
+        (canChat || revalidatingCached) &&
+        cloud.taskRecommendationsAvailable &&
+        cloud.taskRecommendationSettings?.enabled == true
+    val topHomeRecommendation = if (homeRecommendationReady) cloud.taskRecommendations.firstOrNull() else null
+    var whyHomeRecommendation by remember(cloud.accountEpoch) { mutableStateOf<CloudTaskRecommendation?>(null) }
 
     ChatGlassScope(backdrop = composerBackdrop) {
         Scaffold(
@@ -206,6 +246,37 @@ fun EmptyChatScreen(
                             color = materialColors.primaryLabel,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
+                        if (homeRecommendationReady) {
+                            // Reserve a steady compact slot below the greeting so async arrival never jolts the title.
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Box(
+                                modifier = Modifier.heightIn(min = 44.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                topHomeRecommendation?.let { rec ->
+                                    HomeRecommendationCapsule(
+                                        recommendation = rec,
+                                        enabled = cloud.connected,
+                                        onClick = { onOpenRecommendationCreate(rec.id) },
+                                        onWhy = { whyHomeRecommendation = rec },
+                                        onNotInterested = {
+                                            scope.launch {
+                                                runCatching { session.dismissTaskRecommendation(rec.id) }
+                                                    .onSuccess { dismissed ->
+                                                        if (dismissed) {
+                                                            Toast.makeText(
+                                                                context,
+                                                                context.getString(R.string.task_recommendation_dismissed),
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        }
+                                                    }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -359,6 +430,89 @@ fun EmptyChatScreen(
                 }
             }
         }
+    }
+
+    whyHomeRecommendation?.let { rec ->
+        val sourceThreadId = rec.sourceThreadId?.takeIf { id ->
+            cloud.threads.any { it.id == id && !it.archived }
+        }
+        TaskRecommendationWhyDialog(
+            recommendation = rec,
+            canOpenSourceThread = sourceThreadId != null,
+            onOpenSourceThread = sourceThreadId?.let { tid ->
+                {
+                    session.openThread(tid)
+                    onCloudChat()
+                }
+            },
+            onDismissRequest = { whyHomeRecommendation = null }
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HomeRecommendationCapsule(
+    recommendation: CloudTaskRecommendation,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    onWhy: () -> Unit,
+    onNotInterested: () -> Unit
+) {
+    val colors = settingsMaterialColors()
+    val visual = recommendationVisualForCategory(recommendation.category)
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Box {
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .clip(CircleShape)
+                .combinedClickable(
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                    onLongClick = { menuExpanded = true }
+                ),
+            shape = CircleShape,
+            color = colors.grouped,
+            border = BorderStroke(0.5.dp, colors.separatorStrong)
+        ) {
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    painter = painterResource(visual.icon),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = visual.tint
+                )
+                Text(
+                    text = recommendation.title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.primaryLabel,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = stringResource(R.string.task_recommendation_add),
+                    modifier = Modifier.size(18.dp),
+                    tint = colors.secondaryLabel
+                )
+            }
+        }
+        TaskRecommendationContextMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            onWhyRecommended = onWhy,
+            onNotInterested = onNotInterested
+        )
     }
 }
 

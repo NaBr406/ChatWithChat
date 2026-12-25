@@ -28,10 +28,18 @@ data class TokenUsageRecord(
     val cacheHitTokens: Int? = null,
     val cacheMissTokens: Int? = null,
     val cacheWriteTokens: Int? = null,
-    val cacheStatus: TokenCacheStatus = TokenCacheStatus.UNAVAILABLE
+    val cacheStatus: TokenCacheStatus = TokenCacheStatus.UNAVAILABLE,
+    val reasoningTokens: Int? = null,
+    val inputExcludesCache: Boolean = false
 ) {
     val hasTokens: Boolean
         get() = totalTokens > 0 || toolTotalTokens > 0
+
+    fun normalizedLedgerInputTokens(): Int {
+        val base = inputTokens.coerceAtLeast(0)
+        if (!inputExcludesCache) return base
+        return base + (cacheHitTokens?.coerceAtLeast(0) ?: 0) + (cacheWriteTokens?.coerceAtLeast(0) ?: 0)
+    }
 
     val cacheInputTokens: Int?
         get() = if (cacheStatus == TokenCacheStatus.KNOWN) {
@@ -115,6 +123,9 @@ fun List<TokenUsageRecord>.sumTokenUsage(
         any { it.cacheStatus == TokenCacheStatus.PARTIAL } -> TokenCacheStatus.PARTIAL
         else -> TokenCacheStatus.UNAVAILABLE
     }
+    val reasoningTokens = mapNotNull { it.reasoningTokens }.sum()
+        .takeIf { it != 0 || any { usage -> usage.reasoningTokens != null } }
+    val inputExcludesCache = any { it.inputExcludesCache }
     val details = flatMap { usage ->
         usage.details.ifEmpty {
             listOf(
@@ -149,7 +160,9 @@ fun List<TokenUsageRecord>.sumTokenUsage(
         cacheHitTokens = cacheHitTokens,
         cacheMissTokens = cacheMissTokens,
         cacheWriteTokens = cacheWriteTokens,
-        cacheStatus = cacheStatus
+        cacheStatus = cacheStatus,
+        reasoningTokens = reasoningTokens,
+        inputExcludesCache = inputExcludesCache
     )
 }
 

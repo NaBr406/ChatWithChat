@@ -419,7 +419,14 @@ internal class AccountConnections @Inject constructor(
         val auto = settings.fetchToolCallingMode() == ToolCallingMode.Auto
         val stickers = settings.fetchAutomaticStickerRepliesEnabled()
         val device = if (api.richTurns) {
-            deviceTools.declarations(overrides, api.supportsDeviceClaims, auto, stickers, api.supportsCloudScheduledTaskTools)
+            deviceTools.declarations(
+                overrides,
+                api.supportsDeviceClaims,
+                auto,
+                stickers,
+                api.supportsCloudScheduledTaskTools,
+                api.supportsCloudMemoryTools
+            )
         } else emptyList()
         check(client === api)
         if (!api.supportsDeviceClaims && (auto || stickers)) {

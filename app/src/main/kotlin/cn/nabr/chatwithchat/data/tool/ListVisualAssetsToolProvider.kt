@@ -130,8 +130,8 @@ class ListVisualAssetsToolProvider(
         const val VISUAL_ASSET_FORBIDDEN = "visual_asset_forbidden"
         const val DEFAULT_LIMIT = 50
         const val MAX_LIMIT = 200
-        const val MAX_CALLS_PER_REQUEST = 3
-        const val MAX_CALLS_PER_CHAT = 8
+        const val MAX_CALLS_PER_REQUEST = 6
+        const val MAX_CALLS_PER_CHAT = 20
         const val MAX_RESULT_CHARS = 12_000
     }
 }

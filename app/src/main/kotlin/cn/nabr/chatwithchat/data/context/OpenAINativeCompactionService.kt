@@ -8,6 +8,8 @@ import cn.nabr.chatwithchat.data.model.ClientType
 import cn.nabr.chatwithchat.data.network.OpenAIAPI
 import cn.nabr.chatwithchat.data.network.OpenAICompactionException
 import cn.nabr.chatwithchat.data.network.providerEndpoint
+import cn.nabr.chatwithchat.data.usage.UsageCategory
+import cn.nabr.chatwithchat.data.usage.UsageLedgerRecorder
 import kotlinx.coroutines.CancellationException
 
 /** Why native compaction could not be used for a request. */
@@ -60,7 +62,8 @@ sealed interface NativeCompactionInitOutcome {
  * summary of a summary.
  */
 class OpenAINativeCompactionService(
-    private val openAIAPI: OpenAIAPI
+    private val openAIAPI: OpenAIAPI,
+    private val usageLedgerRecorder: UsageLedgerRecorder = UsageLedgerRecorder.NoOp
 ) {
 
     fun supports(platform: PlatformV2): Boolean =
@@ -148,6 +151,11 @@ class OpenAINativeCompactionService(
                 ),
                 timeoutSeconds = platform.timeout,
                 endpoint = platform.providerEndpoint()
+            )
+            usageLedgerRecorder.recordActualProviderUsage(
+                providerUsage = result.usage,
+                platform = platform,
+                category = UsageCategory.COMPACTION
             )
             NativeCompactionInitOutcome.Initialized(
                 outputWindowJson = result.outputWindowJson,

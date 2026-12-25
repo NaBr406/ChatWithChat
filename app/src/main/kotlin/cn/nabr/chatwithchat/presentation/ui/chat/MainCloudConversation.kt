@@ -9,6 +9,9 @@ import cn.nabr.chatwithchat.data.model.ReasoningMode
 import cn.nabr.chatwithchat.data.textskill.PendingTextSkillSelection
 import cn.nabr.chatwithchat.data.textskill.TextSkillPackageRepository
 import cn.nabr.chatwithchat.data.textskill.TextSkillSelectionScope
+import cn.nabr.chatwithchat.data.usage.UsagePricingBundle
+import cn.nabr.chatwithchat.data.usage.UsageRange
+import cn.nabr.chatwithchat.data.usage.UsageSummary
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -22,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -116,8 +120,18 @@ internal data class MainCloudState(
     val registrationOffer: CloudRegistrationOffer? = null,
     val devicesAvailable: Boolean = false,
     val devices: List<CloudDeviceInfo>? = null,
+    val devicesLoading: Boolean = false,
+    val devicesError: String = "",
+    val cloudScheduledTasks: List<CloudScheduledTask> = emptyList(),
+    val taskRecommendationsAvailable: Boolean = false,
+    val scheduledTaskEndAtAvailable: Boolean = false,
+    val taskRecommendationSettings: CloudTaskRecommendationSettings? = null,
+    val taskRecommendations: List<CloudTaskRecommendation> = emptyList(),
+    val taskRecommendationsLoaded: Boolean = false,
+    val taskRecommendationsLoading: Boolean = false,
     val byok: Boolean = false,
     val richTurns: Boolean = false,
+    val temporalAwareness: Boolean = false,
     val turnVersions: Boolean = false,
     val deviceInference: Boolean = false,
     val contextCheckpoints: Boolean = false,
@@ -126,6 +140,7 @@ internal data class MainCloudState(
     val initialSkills: List<PendingTextSkillSelection> = emptyList(),
     val accountSkillsAvailable: Boolean = false,
     val cloudScheduledTaskTools: Boolean = false,
+    val cloudMemoryTools: Boolean = false,
     val skillLibrary: AccountSkillLibrary? = null,
     val skillSyncFailed: Boolean = false,
     val byokProtocols: Set<String> = emptySet(),
@@ -151,10 +166,21 @@ internal data class MainCloudState(
     val runInputMaxUtf8Bytes: Int? = null,
     val accountRecallAvailable: Boolean = false,
     val accountMemoryControls: Boolean = false,
+    val accountMemoryOverviewAvailable: Boolean = false,
+    val accountUsageAvailable: Boolean = false,
     val accountRecall: CloudAccountRecall? = null,
+    val memorySummary: CloudAccountMemorySummary? = null,
+    val memorySummaryLoading: Boolean = false,
+    val memoryOverview: CloudAccountMemoryOverview? = null,
+    val memoryOverviewGenerating: Boolean = false,
+    val memoryOverviewFromCache: Boolean = false,
+    val memoryMutationBusy: Boolean = false,
+    val memoryError: String = "",
     val profileRevision: Long = 0,
     val busy: Boolean = false,
+    val accountBusy: Boolean = false,
     val generating: Boolean = false,
+    val runningThreadIds: Set<String> = emptySet(),
     val conversation: Boolean = false,
     val conversationId: String? = null,
     val conversationTitle: String? = null,
@@ -187,6 +213,8 @@ internal data class MainCloudState(
     val cloudHome: Boolean get() = !homeDirect && (connected || restorePending || needsLogin || cacheHydrated)
     val isRevalidatingCache: Boolean get() = cacheHydrated && !connected && busy
     val isOfflineCached: Boolean get() = cacheHydrated && !connected && !busy && restorePending
+    val memoryOverviewStale: Boolean get() =
+        memorySummary != null && memoryOverview != null && memorySummary.fingerprint != memoryOverview.fingerprint
     val canStartCloud: Boolean get() = connected && cloudModelReady && !busy && !unresolved &&
         !createUnconfirmed && !deleteUnconfirmed
     val displayedCloudModelId: String? get() = cloudModelId ?: answerRole?.modelConfigId
@@ -269,6 +297,57 @@ internal fun submitScopedComposerDraft(
     return submit(text)
 }
 
+private val DEFAULT_CLOUD_PLACEHOLDER_TITLES = setOf(
+    "新会话",
+    "临时会话",
+    "新对话",
+    "未命名对话",
+    "新聊天",
+    "new chat",
+    "new conversation",
+    "temporary chat",
+    "untitled",
+    "untitled chat"
+)
+private val CLOUD_TITLE_WHITESPACE = Regex("\\s+")
+private val DEFAULT_AUTO_TITLE_REFRESH_DELAYS_MS = listOf(1_200L, 2_500L, 5_000L, 8_000L)
+
+private fun cloudTruncatedTitleVariants(text: String): Set<String> {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return emptySet()
+    val variants = mutableSetOf(trimmed)
+    for (limit in intArrayOf(32, 40, 50)) {
+        val sliced = trimmed.take(limit).trimEnd { it.isHighSurrogate() }.trim()
+        if (sliced.isNotEmpty()) {
+            variants.add(sliced)
+            variants.add("$sliced…")
+            variants.add("$sliced...")
+        }
+        if (trimmed.length > limit) {
+            val ellipsisFit = trimmed.take(limit - 1).trimEnd { it.isHighSurrogate() }.trim()
+            if (ellipsisFit.isNotEmpty()) variants.add("$ellipsisFit…")
+        }
+    }
+    return variants
+}
+
+internal fun isDefaultCloudThreadTitle(threadTitle: String, firstUserInput: String): Boolean {
+    val normalizedTitle = threadTitle.trim()
+    if (normalizedTitle.isEmpty()) return true
+    if (normalizedTitle.lowercase() in DEFAULT_CLOUD_PLACEHOLDER_TITLES) return true
+    if (firstUserInput.isBlank()) return false
+
+    val firstLine = firstUserInput.lineSequence().firstOrNull().orEmpty()
+    val androidDefault = firstLine.take(32).trimEnd { it.isHighSurrogate() }.replace('\t', ' ').trim()
+    if (androidDefault.isNotEmpty() && normalizedTitle == androidDefault) return true
+
+    val candidates = mutableSetOf<String>()
+    candidates.addAll(cloudTruncatedTitleVariants(firstLine.replace('\t', ' ')))
+    candidates.addAll(cloudTruncatedTitleVariants(firstUserInput.replace("\r\n", " ").replace('\n', ' ')))
+    candidates.addAll(cloudTruncatedTitleVariants(firstUserInput.replace(CLOUD_TITLE_WHITESPACE, " ")))
+    return normalizedTitle in candidates
+}
+
 internal class MainCloudConversation(
     private val scope: CoroutineScope,
     private val profileStore: MainCloudProfileStore? = null,
@@ -281,7 +360,10 @@ internal class MainCloudConversation(
     private val accountSyncLocalRecorder: AccountSyncLocalRecorder? = null,
     private val accountSyncMaterializer: AccountSyncMaterializer? = null,
     private val bootstrapCacheStore: MainCloudBootstrapCacheStore? = null,
+    private val memoryCacheStore: MainCloudMemoryCacheStore? = null,
+    private val usageCacheStore: MainCloudUsageCacheStore? = null,
     private val threadCacheStore: CloudThreadCacheStore? = null,
+    private val autoTitleRefreshDelaysMs: List<Long> = DEFAULT_AUTO_TITLE_REFRESH_DELAYS_MS,
     private val authenticate: suspend (String, String, CloudChatOrigin, CloudChatTlsTrust?, String?) -> CloudChatClient =
         { email, password, origin, trust, fingerprint ->
             CloudChatClient.signInAccount(email, password, origin, trust, fingerprint)
@@ -306,16 +388,56 @@ internal class MainCloudConversation(
     private var accountEpoch = 0L
     private val data=MutableStateFlow(disconnectedState(false))
     val state=data.asStateFlow()
+    private class ThreadTurnSession(
+        val threadId: String,
+        val accountEpoch: Long,
+        val client: CloudChatClient,
+        var thread: CloudChatThread,
+        var draft: CloudChatDraft,
+        var pendingInput: String? = null,
+        var latestRuns: List<CloudChatRun> = emptyList()
+    ) {
+        var accepted: String? = null
+        val acceptedRuns = mutableSetOf<String>()
+        val pendingRuns = mutableSetOf<String>()
+        var running: Boolean = false
+        var unresolved: Boolean = true
+        var note: String = ""
+        var job: Job? = null
+        var operationSerial: Long = 0L
+    }
+
     @Volatile
     private var api:CloudChatClient?=null
     private var remote:CloudChatThread?=null
-    private var draft:CloudChatDraft?=null
-    private var accepted:String?=null
-    private var acceptedRuns=mutableSetOf<String>()
+    private val threadTurns = mutableMapOf<String, ThreadTurnSession>()
+    private val autoTitleRefreshJobs = mutableMapOf<String, Job>()
+    private val deleteUnconfirmedThreadIds = mutableSetOf<String>()
     private var work:Job?=null
+    private var actionBusy: Boolean = false
+    private var actionCancellable: Boolean = false
+    private var creatingThread: Boolean = false
     private var migration: Job? = null
     private var peerSubscription: Job? = null
     @Volatile private var serial=0L
+
+    private fun currentTurn(threadId: String? = remote?.id): ThreadTurnSession? = threadId?.let(threadTurns::get)
+
+    private fun runningThreadIdsSnapshot(): Set<String> =
+        threadTurns.values.filter { it.running }.mapTo(mutableSetOf()) { it.threadId }
+
+    private fun isViewBusy(threadId: String? = remote?.id): Boolean =
+        state.value.accountBusy || actionBusy || currentTurn(threadId)?.running == true
+
+    private fun cancelCancellableAction() {
+        if (!actionBusy || !actionCancellable) return
+        serial++
+        work?.cancel()
+        work = null
+        actionBusy = false
+        actionCancellable = false
+        data.update { it.copy(busy = isViewBusy(), threadLoading = false) }
+    }
     private var panel=0L
     private var accountRecallFloor: CloudAccountRecall? = null
     private var modelLinks: List<CloudModelLink> = emptyList()
@@ -401,8 +523,11 @@ internal class MainCloudConversation(
         )
     }
 
-    suspend fun listScheduledTasks(): List<CloudScheduledTask> =
-        withScheduledTaskClient { it.listScheduledTasks() }
+    suspend fun listScheduledTasks(): List<CloudScheduledTask> {
+        val tasks = withScheduledTaskClient { it.listScheduledTasks() }
+        data.update { it.copy(cloudScheduledTasks = tasks) }
+        return tasks
+    }
 
     suspend fun scheduledTaskCapabilities(threadId: String): CloudScheduledTaskCapabilities = withScheduledTaskClient { client ->
         val skills = if (client.supportsAccountSkills) {
@@ -434,27 +559,215 @@ internal class MainCloudConversation(
         timezone: String,
         enabled: Boolean = true,
         nextRunAt: String? = null,
+        endAt: String? = null,
         modelConfigId: String? = null,
         mcpTools: List<String> = emptyList(),
         skillBindings: List<CloudScheduledSkillBinding> = emptyList()
-    ): CloudScheduledTask = withScheduledTaskClient {
-        it.createScheduledTask(threadId, prompt, schedule, timezone, enabled, nextRunAt, modelConfigId, mcpTools, skillBindings)
+    ): CloudScheduledTask {
+        val created = withScheduledTaskClient {
+            it.createScheduledTask(threadId, prompt, schedule, timezone, enabled, nextRunAt, endAt, modelConfigId, mcpTools, skillBindings)
+        }
+        data.update { current ->
+            current.copy(cloudScheduledTasks = current.cloudScheduledTasks.filterNot { it.id == created.id } + created)
+        }
+        return created
     }
 
-    suspend fun updateScheduledTask(task: CloudScheduledTask, patch: JsonObject): CloudScheduledTask =
-        withScheduledTaskClient { it.updateScheduledTask(task, patch) }
+    suspend fun createCloudThreadForTask(title: String): CloudChatThread {
+        val created = withScheduledTaskClient { it.createThread(title.trim().ifBlank { "定时任务会话" }, temporary = false) }
+        data.update { current ->
+            val updated = (current.threads.filterNot { it.id == created.id } + created).sortedByActivity()
+            current.copy(threads = updated, threadsLoaded = true)
+        }
+        return created
+    }
 
-    suspend fun toggleScheduledTask(task: CloudScheduledTask, enabled: Boolean): CloudScheduledTask =
-        withScheduledTaskClient { it.setScheduledTaskEnabled(task, enabled) }
+    suspend fun loadTaskRecommendations(trigger: Boolean = false): CloudTaskRecommendationsResponse? {
+        val client = api?.takeIf { state.value.connected && it.supportsTaskRecommendations } ?: return null
+        val epoch = accountEpoch
+        data.update { it.copy(taskRecommendationsLoading = true) }
+        return try {
+            val response = checkedCloudAccountCall(
+                expectedEpoch = epoch,
+                expectedClient = client,
+                currentEpoch = { accountEpoch },
+                currentClient = { api },
+                connected = { state.value.connected }
+            ) { it.listTaskRecommendations(trigger = trigger) }
+            data.update { current ->
+                current.copy(
+                    taskRecommendationSettings = response.settings,
+                    taskRecommendations = if (response.enabled) response.recommendations else emptyList(),
+                    taskRecommendationsLoaded = true,
+                    taskRecommendationsLoading = false
+                )
+            }
+            persistBootstrapCacheAsync(client)
+            response
+        } catch (cancel: CancellationException) {
+            data.update { it.copy(taskRecommendationsLoading = false) }
+            throw cancel
+        } catch (error: Exception) {
+            data.update { it.copy(taskRecommendationsLoading = false) }
+            throw error
+        }
+    }
 
-    suspend fun runScheduledTask(task: CloudScheduledTask): CloudScheduledTask =
-        withScheduledTaskClient { it.runScheduledTask(task) }
+    suspend fun updateTaskRecommendationSettings(
+        expectedRevision: Int,
+        enabled: Boolean? = null,
+        modelConfigId: String? = null,
+        includeModelConfigId: Boolean = false,
+        timezone: String? = null
+    ): CloudTaskRecommendationSettings {
+        val updated = withScheduledTaskClient { client ->
+            if (!client.supportsTaskRecommendations) throw CloudScheduledTaskAccountUnavailable()
+            client.updateTaskRecommendationSettings(
+                expectedRevision = expectedRevision,
+                enabled = enabled,
+                modelConfigId = modelConfigId,
+                includeModelConfigId = includeModelConfigId,
+                timezone = timezone
+            )
+        }
+        data.update { current ->
+            current.copy(
+                taskRecommendationSettings = updated,
+                taskRecommendations = if (updated.enabled) current.taskRecommendations else emptyList(),
+                taskRecommendationsLoaded = true
+            )
+        }
+        persistBootstrapCacheAsync()
+        return updated
+    }
+
+    suspend fun refreshTaskRecommendations(timezone: String? = null): CloudTaskRecommendationRefreshReply {
+        val reply = withScheduledTaskClient { client ->
+            if (!client.supportsTaskRecommendations) throw CloudScheduledTaskAccountUnavailable()
+            client.refreshTaskRecommendations(timezone)
+        }
+        data.update { current ->
+            current.copy(
+                taskRecommendationSettings = reply.settings,
+                taskRecommendations = if (reply.settings.enabled) reply.recommendations else emptyList(),
+                taskRecommendationsLoaded = true
+            )
+        }
+        persistBootstrapCacheAsync()
+        return reply
+    }
+
+    suspend fun dismissTaskRecommendation(recommendationId: String): Boolean {
+        val dismissed = withScheduledTaskClient { client ->
+            if (!client.supportsTaskRecommendations) throw CloudScheduledTaskAccountUnavailable()
+            client.dismissTaskRecommendation(recommendationId)
+        }
+        if (dismissed) {
+            data.update { current ->
+                current.copy(
+                    taskRecommendations = current.taskRecommendations.filterNot { it.id == recommendationId }
+                )
+            }
+            persistBootstrapCacheAsync()
+        }
+        return dismissed
+    }
+
+    suspend fun acceptTaskRecommendation(
+        recommendationId: String,
+        threadId: String,
+        prompt: String,
+        schedule: String,
+        timezone: String,
+        enabled: Boolean = true,
+        nextRunAt: String? = null,
+        endAt: String? = null,
+        modelConfigId: String? = null,
+        mcpTools: List<String> = emptyList(),
+        skillBindings: List<CloudScheduledSkillBinding> = emptyList(),
+        clientRequestId: String = UUID.randomUUID().toString()
+    ): CloudTaskRecommendationAcceptReply {
+        val reply = withScheduledTaskClient { client ->
+            if (!client.supportsTaskRecommendations) throw CloudScheduledTaskAccountUnavailable()
+            client.acceptTaskRecommendation(
+                recommendationId = recommendationId,
+                threadId = threadId,
+                prompt = prompt,
+                schedule = schedule,
+                timezone = timezone,
+                enabled = enabled,
+                nextRunAt = nextRunAt,
+                endAt = endAt,
+                modelConfigId = modelConfigId,
+                mcpTools = mcpTools,
+                skillBindings = skillBindings,
+                clientRequestId = clientRequestId
+            )
+        }
+        data.update { current ->
+            current.copy(
+                cloudScheduledTasks = current.cloudScheduledTasks.filterNot { it.id == reply.task.id } + reply.task,
+                taskRecommendations = current.taskRecommendations.filterNot { it.id == recommendationId }
+            )
+        }
+        persistBootstrapCacheAsync()
+        return reply
+    }
+
+    suspend fun updateScheduledTask(task: CloudScheduledTask, patch: JsonObject): CloudScheduledTask {
+        val updated = withScheduledTaskClient { it.updateScheduledTask(task, patch) }
+        data.update { current ->
+            val exists = current.cloudScheduledTasks.any { it.id == updated.id }
+            val next = if (exists) {
+                current.cloudScheduledTasks.map { if (it.id == updated.id) updated else it }
+            } else {
+                current.cloudScheduledTasks + updated
+            }
+            current.copy(cloudScheduledTasks = next)
+        }
+        return updated
+    }
+
+    suspend fun toggleScheduledTask(task: CloudScheduledTask, enabled: Boolean): CloudScheduledTask {
+        val updated = withScheduledTaskClient { it.setScheduledTaskEnabled(task, enabled) }
+        data.update { current ->
+            val exists = current.cloudScheduledTasks.any { it.id == updated.id }
+            val next = if (exists) {
+                current.cloudScheduledTasks.map { if (it.id == updated.id) updated else it }
+            } else {
+                current.cloudScheduledTasks + updated
+            }
+            current.copy(cloudScheduledTasks = next)
+        }
+        return updated
+    }
+
+    suspend fun runScheduledTask(task: CloudScheduledTask): CloudScheduledTask {
+        val updated = withScheduledTaskClient { it.runScheduledTask(task) }
+        data.update { current ->
+            val exists = current.cloudScheduledTasks.any { it.id == updated.id }
+            val next = if (exists) {
+                current.cloudScheduledTasks.map { if (it.id == updated.id) updated else it }
+            } else {
+                current.cloudScheduledTasks + updated
+            }
+            current.copy(cloudScheduledTasks = next)
+        }
+        return updated
+    }
 
     suspend fun listScheduledTaskRuns(task: CloudScheduledTask): List<cn.nabr.chatwithchat.data.cloud.CloudScheduledTaskExecution> =
         withScheduledTaskClient { it.listScheduledTaskRuns(task) }
 
-    suspend fun deleteScheduledTask(task: CloudScheduledTask): Boolean =
-        withScheduledTaskClient { it.deleteScheduledTask(task) }
+    suspend fun deleteScheduledTask(task: CloudScheduledTask): Boolean {
+        val deleted = withScheduledTaskClient { it.deleteScheduledTask(task) }
+        if (deleted) {
+            data.update { current ->
+                current.copy(cloudScheduledTasks = current.cloudScheduledTasks.filterNot { it.id == task.id })
+            }
+        }
+        return deleted
+    }
 
     fun sessionSkills() = remote?.id?.let(skillsByThread::get).orEmpty()
 
@@ -616,16 +929,16 @@ internal class MainCloudConversation(
 
     fun selectCloud(restore: Boolean = true) {
         data.update { it.copy(selected = true) }
-        if (state.value.busy) return
+        if (state.value.accountBusy || actionBusy) return
         if (restore && api == null && state.value.restorePending) restoreSavedSession()
     }
 
     /** Initial startup and deliberate retry use the same server-authoritative verification. */
     fun restoreSavedSession() {
         val storage = sessionStore ?: return
-        if (state.value.busy || api != null || profileInvalid) return
+        if (state.value.accountBusy || actionBusy || api != null || profileInvalid) return
         val selectedProfile = profile
-        action {
+        action(accountScope = true) {
             when (val saved = withContext(Dispatchers.IO) { storage.read(selectedProfile) }) {
                 MainCloudSessionRead.Missing -> data.update { it.copy(restorePending = false, cacheHydrated = false) }
                 MainCloudSessionRead.Invalid -> {
@@ -703,6 +1016,16 @@ internal class MainCloudConversation(
                 deviceCompaction = caps.deviceCompaction,
                 accountSkillsAvailable = caps.accountSkillsAvailable,
                 cloudScheduledTaskTools = caps.cloudScheduledTaskTools,
+                cloudMemoryTools = caps.cloudMemoryTools,
+                taskRecommendationsAvailable = caps.taskRecommendationsAvailable,
+                scheduledTaskEndAtAvailable = caps.scheduledTaskEndAtAvailable,
+                taskRecommendationSettings = cache?.taskRecommendationSettings ?: current.taskRecommendationSettings,
+                taskRecommendations = if (cache?.taskRecommendationSettings?.enabled == true) {
+                    cache.taskRecommendations
+                } else {
+                    emptyList()
+                },
+                taskRecommendationsLoaded = cache?.taskRecommendationSettings != null || current.taskRecommendationsLoaded,
                 skillLibrary = parsedSkillLibrary ?: current.skillLibrary,
                 byokProtocols = caps.byokProtocols,
                 supportsByokHeaders = caps.supportsByokHeaders,
@@ -722,6 +1045,8 @@ internal class MainCloudConversation(
                 continuationAvailable = caps.continuationAvailable,
                 accountRecallAvailable = caps.accountRecallAvailable,
                 accountMemoryControls = caps.accountMemoryControls,
+                accountMemoryOverviewAvailable = caps.accountMemoryOverviewAvailable,
+                accountUsageAvailable = caps.accountUsageAvailable,
                 accountRecall = cache?.accountRecall,
                 runInputMaxUtf8Bytes = caps.runInputMaxUtf8Bytes,
                 threads = if (cachedThreads.isNotEmpty()) cachedThreads.sortedByActivity() else current.threads,
@@ -736,6 +1061,8 @@ internal class MainCloudConversation(
         cachedAccountScope = null
         withContext(Dispatchers.IO) {
             bootstrapCacheStore?.clear()
+            memoryCacheStore?.clear()
+            usageCacheStore?.clear()
             threadCacheStore?.clearAll()
         }
     }
@@ -745,6 +1072,8 @@ internal class MainCloudConversation(
         lastPersistedBootstrap = null
         cachedAccountScope = null
         bootstrapCacheStore?.clear()
+        memoryCacheStore?.clear()
+        usageCacheStore?.clear()
         val threads = threadCacheStore ?: return
         scope.launch(Dispatchers.IO) { runCatching { threads.clearAll() } }
     }
@@ -783,7 +1112,13 @@ internal class MainCloudConversation(
                 continuationAvailable = client.continuationAvailable,
                 accountRecallAvailable = client.accountRecallAvailable,
                 accountMemoryControls = client.accountMemoryControls,
+                accountMemoryOverviewAvailable = client.supportsAccountMemoryOverview,
+                accountUsageAvailable = client.supportsAccountUsage,
+                autoTitleAvailable = client.autoTitleAvailable,
                 cloudScheduledTaskTools = client.supportsCloudScheduledTaskTools,
+                cloudMemoryTools = client.supportsCloudMemoryTools,
+                taskRecommendationsAvailable = client.supportsTaskRecommendations,
+                scheduledTaskEndAtAvailable = client.supportsScheduledTaskEndAt,
                 runInputMaxUtf8Bytes = client.runInputMaxUtf8Bytes
             ),
             accountEmail = snapshot.accountEmail,
@@ -798,7 +1133,9 @@ internal class MainCloudConversation(
             selectedCloudModelId = snapshot.cloudModelId,
             selectedCloudModelIds = snapshot.selectedCloudModelIds,
             cloudReasoning = snapshot.cloudReasoning.mapValues { it.value.name },
-            skillLibraryJson = skillJson
+            skillLibraryJson = skillJson,
+            taskRecommendationSettings = snapshot.taskRecommendationSettings,
+            taskRecommendations = if (snapshot.taskRecommendationSettings?.enabled == true) snapshot.taskRecommendations else emptyList()
         )
         val previous = lastPersistedBootstrap
         if (previous != null && previous.copy(cachedAtMs = 0L) == candidate.copy(cachedAtMs = 0L)) return
@@ -883,7 +1220,7 @@ internal class MainCloudConversation(
     }
 
     fun connect(email: String, password: String) {
-        if (state.value.busy || api != null || !state.value.selected) return
+        if (state.value.accountBusy || actionBusy || api != null || !state.value.selected) return
         if (profileInvalid || profile.trust?.isValidFor(profile.origin) == false) {
             profileInvalid = true
             data.update { it.copy(profileInvalid = true, note = "已保存的证书无效或过期，请重新设置连接。") }
@@ -895,7 +1232,7 @@ internal class MainCloudConversation(
         }
         data.update { it.copy(restorePending = false) }
         val selectedProfile = profile
-        action(authenticating = true) {
+        action(authenticating = true, accountScope = true) {
             val client = authenticate(email.trim(), password, selectedProfile.origin,
                 selectedProfile.trust, selectedProfile.trust?.fingerprint)
             installAccount(client, selectedProfile)
@@ -903,9 +1240,9 @@ internal class MainCloudConversation(
     }
 
     fun discoverAccountOptions() {
-        if (state.value.busy || api != null || profileInvalid) return
+        if (state.value.accountBusy || actionBusy || api != null || profileInvalid) return
         val selectedProfile = profile
-        action {
+        action(accountScope = true) {
             val choice = CloudChatClient.readRegistrationOffer(selectedProfile)
             if (current() && profile === selectedProfile) data.update { it.copy(registrationOffer = choice) }
         }
@@ -913,10 +1250,10 @@ internal class MainCloudConversation(
 
     fun register(name: String, email: String, password: String, invite: String?) {
         val offer = state.value.registrationOffer ?: return
-        if (!state.value.selected || state.value.busy || api != null || profileInvalid ||
+        if (!state.value.selected || state.value.accountBusy || actionBusy || api != null || profileInvalid ||
             sessionStore?.clear() == false) return
         val selectedProfile = profile
-        action(authenticating = true) {
+        action(authenticating = true, accountScope = true) {
             val client = CloudChatClient.registerAccount(selectedProfile, name, email, password, invite, offer)
             installAccount(client, selectedProfile)
         }
@@ -989,7 +1326,7 @@ internal class MainCloudConversation(
             profileEditable = client.profileEditable, passwordChangeAvailable = client.passwordChangeAvailable,
             homeDirect = false, needsLogin = false, restorePending = false, registrationOffer = null,
             contextCheckpoints = client.contextCheckpoints, deviceCompaction = client.deviceCompaction,
-            devicesAvailable = client.devicesAvailable, byok = client.supportsByok, richTurns = client.richTurns, turnVersions = client.turnVersions, deviceInference = client.deviceInference, byokProtocols = client.byokProtocols,
+            devicesAvailable = client.devicesAvailable, byok = client.supportsByok, richTurns = client.richTurns, temporalAwareness = client.supportsTemporalAwareness, turnVersions = client.turnVersions, deviceInference = client.deviceInference, byokProtocols = client.byokProtocols,
             supportsByokHeaders = client.supportsByokHeaders, supportsFullOpenAiUrl = client.supportsFullOpenAiUrl,
             answerRoleAvailable = client.answerRoleAvailable, nativeMemoryRoles = client.nativeMemoryRoles,
             autoSyncPlatformUids = modelLinks.mapTo(mutableSetOf()) { it.platformUid },
@@ -997,9 +1334,19 @@ internal class MainCloudConversation(
             renameAvailable = client.renameAvailable,
             continuationAvailable = client.continuationAvailable, accountRecallAvailable = client.accountRecallAvailable,
             accountMemoryControls = client.accountMemoryControls,
+            accountMemoryOverviewAvailable = client.supportsAccountMemoryOverview,
+            accountUsageAvailable = client.supportsAccountUsage,
             accountSkillsAvailable = accountSkills != null,
             cloudScheduledTaskTools = client.supportsCloudScheduledTaskTools,
+            cloudMemoryTools = client.supportsCloudMemoryTools,
+            taskRecommendationsAvailable = client.supportsTaskRecommendations,
+            scheduledTaskEndAtAvailable = client.supportsScheduledTaskEndAt,
             runInputMaxUtf8Bytes = client.runInputMaxUtf8Bytes, note = note) }
+        if (client.supportsTaskRecommendations) {
+            scope.launch {
+                runCatching { loadTaskRecommendations(trigger = false) }
+            }
+        }
         when (resolvedBootstrap) {
             is CloudBootstrapFetch.NotModified -> {
                 if (cachedBootstrap != null) {
@@ -1101,22 +1448,45 @@ internal class MainCloudConversation(
         }
     }
 
+    private var devicesRequest = 0L
+
     fun refreshDevices() {
         val client = api?.takeIf { it.devicesAvailable } ?: return
-        if (state.value.busy) return
-        action {
-            val devices = client.listDevices()
-            if (current() && api === client) data.update { it.copy(devices = devices) }
+        if (state.value.devicesLoading) return
+        val epoch = accountEpoch
+        val request = ++devicesRequest
+        data.update { it.copy(devicesLoading = true, devicesError = "") }
+        scope.launch {
+            try {
+                val devices = client.listDevices()
+                if (accountEpoch == epoch && api === client && request == devicesRequest) {
+                    data.update { it.copy(devices = devices, devicesLoading = false, devicesError = "") }
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (accountEpoch == epoch && api === client && request == devicesRequest) {
+                    if (error.rejectsSession()) {
+                        invalidateSession(false)
+                    } else {
+                        data.update { it.copy(devicesLoading = false, devicesError = formatActionError(error)) }
+                    }
+                }
+            }
         }
     }
 
     fun prefetchDevices() {
         val client = api?.takeIf { it.devicesAvailable } ?: return
+        if (state.value.devicesLoading) return
         val epoch = accountEpoch
+        val request = ++devicesRequest
         scope.launch {
             try {
                 val devices = client.listDevices()
-                if (accountEpoch == epoch && api === client) data.update { it.copy(devices = devices) }
+                if (accountEpoch == epoch && api === client && request == devicesRequest) {
+                    data.update { it.copy(devices = devices) }
+                }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
@@ -1199,7 +1569,7 @@ internal class MainCloudConversation(
         onSuccess: () -> Unit = {}
     ) {
         val client = api?.takeIf { it.passwordChangeAvailable } ?: return
-        if (state.value.busy || currentPassword.isEmpty() || newPassword.length !in 12..128) return
+        if (state.value.busy || currentPassword.isEmpty() || newPassword.length !in 8..128) return
         action {
             client.changePassword(currentPassword, newPassword, revokeOtherSessions)
             if (current() && api === client) {
@@ -1221,14 +1591,28 @@ internal class MainCloudConversation(
 
     fun revokeDevice(device: CloudDeviceInfo) {
         val client = api?.takeIf { it.devicesAvailable } ?: return
-        if (state.value.busy || device.current || state.value.devices?.contains(device) != true) return
-        action {
-            client.revokeDevice(device)
-            if (!current() || api !== client) return@action
-            data.update { it.copy(devices = null) }
-            val devices = client.listDevices()
-            if (current() && api === client) {
-                data.update { it.copy(devices = devices) }
+        if (state.value.devicesLoading || device.current || state.value.devices?.contains(device) != true) return
+        val epoch = accountEpoch
+        val request = ++devicesRequest
+        data.update { it.copy(devicesLoading = true, devicesError = "") }
+        scope.launch {
+            try {
+                client.revokeDevice(device)
+                if (accountEpoch != epoch || api !== client || request != devicesRequest) return@launch
+                val devices = client.listDevices()
+                if (accountEpoch == epoch && api === client && request == devicesRequest) {
+                    data.update { it.copy(devices = devices, devicesLoading = false, devicesError = "") }
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (accountEpoch == epoch && api === client && request == devicesRequest) {
+                    if (error.rejectsSession()) {
+                        invalidateSession(false)
+                    } else {
+                        data.update { it.copy(devicesLoading = false, devicesError = formatActionError(error)) }
+                    }
+                }
             }
         }
     }
@@ -1572,14 +1956,18 @@ internal class MainCloudConversation(
         state.value.takeIf { it.connected && !it.busy && it.accountRecallAvailable }
             ?.accountRecall?.let { AccountRecallConfirmation(it, serial) }
 
-    fun changeAccountRecall(confirmation: AccountRecallConfirmation, clear: Boolean = false) {
+    fun changeAccountRecall(
+        confirmation: AccountRecallConfirmation,
+        clear: Boolean = false,
+        includeNotes: Boolean = false
+    ) {
         val client = api?.takeIf { it.accountRecallAvailable } ?: return
         val now = accountRecallConfirmation() ?: return
         if (now.operationEpoch != confirmation.operationEpoch || now.previous != confirmation.previous) return
         action {
             data.update { it.copy(accountRecall = null) }
             val updated = try {
-                client.setAccountRecall(confirmation.previous, !clear && !confirmation.previous.enabled, clear)
+                client.setAccountRecall(confirmation.previous, !clear && !confirmation.previous.enabled, clear, includeNotes)
             } catch (conflict: CloudChatHttpException) {
                 if (conflict.status != 409 || conflict.code == "account_changed") throw conflict
                 if (!current() || api !== client) return@action
@@ -1598,9 +1986,367 @@ internal class MainCloudConversation(
                 if (client.nativeMemoryRoles.isNotEmpty()) refreshCloudModelState(client) { current() }
                 if (!current() || api !== client) return@action
                 if (clear) {
+                    withContext(Dispatchers.IO) { memoryCacheStore?.clear() }
                     dismissContinuation()
-                    data.update { it.copy(snapshotFresh = false, note = "账号记忆已清空，聊天记录仍保留。请刷新当前会话。") }
+                    data.update {
+                        it.copy(
+                            snapshotFresh = false,
+                            memoryOverview = null,
+                            memoryOverviewFromCache = false,
+                            note = "账号记忆已清空，聊天记录仍保留。请刷新当前会话。"
+                        )
+                    }
                 }
+                if (client.supportsAccountMemoryOverview) {
+                    loadAccountMemorySummary()
+                }
+            }
+        }
+    }
+
+    fun clearAccountMemoryError() {
+        data.update { it.copy(memoryError = "") }
+    }
+
+    suspend fun readCachedCloudUsage(range: UsageRange, tzOffsetMinutes: Int): Pair<UsageSummary?, UsagePricingBundle?> {
+        val selectedProfile = profile
+        val accountScope = api?.resumableSession()?.accountScope ?: cachedAccountScope ?: return null to null
+        val cached = withContext(Dispatchers.IO) {
+            usageCacheStore?.read(selectedProfile, accountScope)
+        } ?: return null to null
+        val key = CloudUsageCachePayload.summaryCacheKey(range, tzOffsetMinutes)
+        return cached.summaries[key]?.toDomain() to cached.pricing?.toDomain()
+    }
+
+    suspend fun fetchCloudUsage(
+        range: UsageRange,
+        tzOffsetMinutes: Int
+    ): Result<Pair<UsageSummary, UsagePricingBundle>> {
+        val client = api?.takeIf { it.supportsAccountUsage }
+            ?: return Result.failure(IllegalStateException("cloud_usage_unavailable"))
+        val epoch = accountEpoch
+        val selectedProfile = profile
+        val accountScope = client.resumableSession()?.accountScope ?: cachedAccountScope
+        return runCatching {
+            val summaryDto = client.getAccountUsageSummary(range, tzOffsetMinutes)
+            val pricingDto = client.getAccountUsagePricing()
+            if (accountScope != null && api === client && accountEpoch == epoch) {
+                withContext(Dispatchers.IO) {
+                    val existing = usageCacheStore?.read(selectedProfile, accountScope)
+                    val mergedSummaries = (existing?.summaries.orEmpty() +
+                        (CloudUsageCachePayload.summaryCacheKey(range, tzOffsetMinutes) to summaryDto))
+                        .entries
+                        .toList()
+                        .takeLast(12)
+                        .associate { entry -> entry.toPair() }
+                    usageCacheStore?.write(
+                        selectedProfile,
+                        accountScope,
+                        CloudUsageCachePayload(
+                            cachedAtMs = System.currentTimeMillis(),
+                            summaries = mergedSummaries,
+                            pricing = pricingDto
+                        )
+                    )
+                }
+            }
+            summaryDto.toDomain() to pricingDto.toDomain()
+        }
+    }
+
+    suspend fun saveCloudPricingOverride(
+        modelKey: String,
+        inputPer1M: Double,
+        outputPer1M: Double,
+        cacheReadPer1M: Double?,
+        cacheWritePer1M: Double?
+    ): Result<Unit> {
+        val client = api?.takeIf { it.supportsAccountUsage }
+            ?: return Result.failure(IllegalStateException("cloud_usage_unavailable"))
+        return runCatching {
+            client.upsertAccountUsagePricingOverride(
+                modelKey = modelKey,
+                inputPer1M = inputPer1M,
+                outputPer1M = outputPer1M,
+                cacheReadPer1M = cacheReadPer1M,
+                cacheWritePer1M = cacheWritePer1M
+            )
+            Unit
+        }
+    }
+
+    suspend fun deleteCloudPricingOverride(modelKey: String): Result<Unit> {
+        val client = api?.takeIf { it.supportsAccountUsage }
+            ?: return Result.failure(IllegalStateException("cloud_usage_unavailable"))
+        return runCatching {
+            client.deleteAccountUsagePricingOverride(modelKey)
+        }
+    }
+
+    suspend fun clearCloudUsage(expectedRevision: Int?): Result<CloudUsageClearReply> {
+        val client = api?.takeIf { it.supportsAccountUsage }
+            ?: return Result.failure(IllegalStateException("cloud_usage_unavailable"))
+        val selectedProfile = profile
+        val accountScope = client.resumableSession()?.accountScope ?: cachedAccountScope
+        return runCatching {
+            val reply = client.clearAccountUsage(expectedRevision)
+            if (accountScope != null) {
+                withContext(Dispatchers.IO) {
+                    val existing = usageCacheStore?.read(selectedProfile, accountScope)
+                    usageCacheStore?.write(
+                        selectedProfile,
+                        accountScope,
+                        CloudUsageCachePayload(
+                            cachedAtMs = System.currentTimeMillis(),
+                            summaries = emptyMap(),
+                            pricing = existing?.pricing
+                        )
+                    )
+                }
+            }
+            reply
+        }
+    }
+
+    fun loadAccountMemorySummary() {
+        val client = api?.takeIf { it.supportsAccountMemoryOverview } ?: return
+        val epoch = accountEpoch
+        val selectedProfile = profile
+        val accountScope = client.resumableSession()?.accountScope ?: cachedAccountScope
+        scope.launch {
+            data.update { it.copy(memorySummaryLoading = true, memoryError = "") }
+            if (accountScope != null && state.value.memoryOverview == null) {
+                val cached = withContext(Dispatchers.IO) {
+                    memoryCacheStore?.read(selectedProfile, accountScope)
+                }
+                if (cached != null && api === client && accountEpoch == epoch) {
+                    data.update {
+                        it.copy(
+                            memoryOverview = cached.toOverview(),
+                            memoryOverviewFromCache = true
+                        )
+                    }
+                }
+            }
+            try {
+                val summary = client.getAccountMemorySummary()
+                if (api !== client || accountEpoch != epoch) return@launch
+                val empty = !summary.canGenerateOverview
+                if (empty) {
+                    withContext(Dispatchers.IO) { memoryCacheStore?.clear() }
+                }
+                data.update {
+                    it.copy(
+                        memorySummary = summary,
+                        memorySummaryLoading = false,
+                        memoryOverview = if (empty) null else it.memoryOverview,
+                        memoryOverviewFromCache = if (empty) false else it.memoryOverviewFromCache
+                    )
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (api !== client || accountEpoch != epoch) return@launch
+                if (error.rejectsSession()) {
+                    invalidateSession(false)
+                    return@launch
+                }
+                data.update {
+                    it.copy(
+                        memorySummaryLoading = false,
+                        memoryError = "暂时无法获取记忆内容，请检查网络后重试。"
+                    )
+                }
+            }
+        }
+    }
+
+    fun generateAccountMemoryOverview(language: String = "zh") {
+        val client = api?.takeIf { it.supportsAccountMemoryOverview } ?: return
+        if (state.value.memoryOverviewGenerating) return
+        val epoch = accountEpoch
+        val selectedProfile = profile
+        val accountScope = client.resumableSession()?.accountScope ?: cachedAccountScope
+        scope.launch {
+            data.update { it.copy(memoryOverviewGenerating = true, memoryError = "") }
+            try {
+                val overview = client.generateAccountMemoryOverview(language)
+                if (api !== client || accountEpoch != epoch) return@launch
+                if (accountScope != null && (overview.overview.isNotBlank() || overview.sections.isNotEmpty())) {
+                    val cache = CloudMemoryOverviewCache.from(overview)
+                    withContext(Dispatchers.IO) {
+                        memoryCacheStore?.write(selectedProfile, accountScope, cache)
+                    }
+                }
+                val refreshedSummary = runCatching { client.getAccountMemorySummary() }.getOrNull()
+                if (api !== client || accountEpoch != epoch) return@launch
+                data.update {
+                    it.copy(
+                        memorySummary = refreshedSummary ?: it.memorySummary,
+                        memoryOverview = overview,
+                        memoryOverviewGenerating = false,
+                        memoryOverviewFromCache = false
+                    )
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (api !== client || accountEpoch != epoch) return@launch
+                if (error.rejectsSession()) {
+                    invalidateSession(false)
+                    return@launch
+                }
+                val message = if (error is CloudChatHttpException && error.code == "memory_model_unavailable") {
+                    "当前未配置可用的记忆模型，请先在下方设置记忆模型。"
+                } else {
+                    "生成记忆概要失败，请稍后重试。"
+                }
+                data.update { it.copy(memoryOverviewGenerating = false, memoryError = message) }
+            }
+        }
+    }
+
+    fun createAccountMemoryNote(kind: String, content: String) {
+        val client = api?.takeIf { it.supportsAccountMemoryOverview } ?: return
+        val trimmed = content.trim()
+        if (trimmed.isEmpty() || state.value.memoryMutationBusy) return
+        val epoch = accountEpoch
+        scope.launch {
+            data.update { it.copy(memoryMutationBusy = true, memoryError = "") }
+            try {
+                client.createAccountMemoryNote(kind, trimmed)
+                if (api !== client || accountEpoch != epoch) return@launch
+                val summary = client.getAccountMemorySummary()
+                if (api !== client || accountEpoch != epoch) return@launch
+                data.update { it.copy(memorySummary = summary, memoryMutationBusy = false) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (api !== client || accountEpoch != epoch) return@launch
+                if (error.rejectsSession()) {
+                    invalidateSession(false)
+                    return@launch
+                }
+                val msg = if (error is CloudChatHttpException && error.code == "memory_note_limit") {
+                    "已达到手动记忆数量上限，请删除旧条目后再添加。"
+                } else {
+                    "添加记忆失败，请重试。"
+                }
+                data.update { it.copy(memoryMutationBusy = false, memoryError = msg) }
+            }
+        }
+    }
+
+    fun updateAccountMemoryNote(note: CloudAccountMemoryNote, kind: String, content: String) {
+        val client = api?.takeIf { it.supportsAccountMemoryOverview } ?: return
+        val trimmed = content.trim()
+        if (trimmed.isEmpty() || state.value.memoryMutationBusy) return
+        val epoch = accountEpoch
+        scope.launch {
+            data.update { it.copy(memoryMutationBusy = true, memoryError = "") }
+            try {
+                client.updateAccountMemoryNote(note.id, note.revision, kind, trimmed)
+                if (api !== client || accountEpoch != epoch) return@launch
+                val summary = client.getAccountMemorySummary()
+                if (api !== client || accountEpoch != epoch) return@launch
+                data.update { it.copy(memorySummary = summary, memoryMutationBusy = false) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (api !== client || accountEpoch != epoch) return@launch
+                if (error.rejectsSession()) {
+                    invalidateSession(false)
+                    return@launch
+                }
+                if (error is CloudChatHttpException && error.status == 409) {
+                    val refreshed = runCatching { client.getAccountMemorySummary() }.getOrNull()
+                    if (api === client && accountEpoch == epoch) {
+                        data.update {
+                            it.copy(
+                                memorySummary = refreshed ?: it.memorySummary,
+                                memoryMutationBusy = false,
+                                memoryError = "该条记忆已在其他设备更新，已刷新最新内容。"
+                            )
+                        }
+                    }
+                    return@launch
+                }
+                data.update { it.copy(memoryMutationBusy = false, memoryError = "更新记忆失败，请重试。") }
+            }
+        }
+    }
+
+    fun deleteAccountMemoryNote(note: CloudAccountMemoryNote) {
+        val client = api?.takeIf { it.supportsAccountMemoryOverview } ?: return
+        if (state.value.memoryMutationBusy) return
+        val epoch = accountEpoch
+        scope.launch {
+            data.update { it.copy(memoryMutationBusy = true, memoryError = "") }
+            try {
+                client.deleteAccountMemoryNote(note.id, note.revision)
+                if (api !== client || accountEpoch != epoch) return@launch
+                val summary = client.getAccountMemorySummary()
+                if (api !== client || accountEpoch != epoch) return@launch
+                if (!summary.canGenerateOverview) {
+                    withContext(Dispatchers.IO) { memoryCacheStore?.clear() }
+                }
+                data.update {
+                    it.copy(
+                        memorySummary = summary,
+                        memoryMutationBusy = false,
+                        memoryOverview = if (!summary.canGenerateOverview) null else it.memoryOverview,
+                        memoryOverviewFromCache = if (!summary.canGenerateOverview) false else it.memoryOverviewFromCache
+                    )
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (api !== client || accountEpoch != epoch) return@launch
+                if (error.rejectsSession()) {
+                    invalidateSession(false)
+                    return@launch
+                }
+                data.update { it.copy(memoryMutationBusy = false, memoryError = "删除记忆失败，请重试。") }
+            }
+        }
+    }
+
+    fun removeAccountMemorySource(threadId: String) {
+        val client = api?.takeIf { it.supportsAccountMemoryOverview } ?: return
+        if (state.value.memoryMutationBusy) return
+        val epoch = accountEpoch
+        scope.launch {
+            data.update { it.copy(memoryMutationBusy = true, memoryError = "") }
+            try {
+                client.removeAccountMemorySource(threadId)
+                if (api !== client || accountEpoch != epoch) return@launch
+                val summary = client.getAccountMemorySummary()
+                if (api !== client || accountEpoch != epoch) return@launch
+                if (!summary.canGenerateOverview) {
+                    withContext(Dispatchers.IO) { memoryCacheStore?.clear() }
+                }
+                data.update {
+                    it.copy(
+                        memorySummary = summary,
+                        memoryMutationBusy = false,
+                        memoryOverview = if (!summary.canGenerateOverview) null else it.memoryOverview,
+                        memoryOverviewFromCache = if (!summary.canGenerateOverview) false else it.memoryOverviewFromCache
+                    )
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (api !== client || accountEpoch != epoch) return@launch
+                if (error.rejectsSession()) {
+                    invalidateSession(false)
+                    return@launch
+                }
+                val msg = if (error is CloudChatHttpException && error.status == 409) {
+                    "当前有正在进行的回答，请稍后再移除该对话记忆。"
+                } else {
+                    "移除对话记忆失败，请重试。"
+                }
+                data.update { it.copy(memoryMutationBusy = false, memoryError = msg) }
             }
         }
     }
@@ -1614,7 +2360,15 @@ internal class MainCloudConversation(
         connections?.clear()
         migration?.cancel()
         migration = null
-        serial++;panel++;accountEpoch++;work?.cancel();work=null;api=null;remote=null;draft=null;accepted=null;acceptedRuns=mutableSetOf()
+        threadTurns.values.forEach { it.job?.cancel() }
+        threadTurns.clear()
+        autoTitleRefreshJobs.values.forEach { it.cancel() }
+        autoTitleRefreshJobs.clear()
+        deleteUnconfirmedThreadIds.clear()
+        actionBusy = false
+        actionCancellable = false
+        creatingThread = false
+        serial++;panel++;accountEpoch++;devicesRequest++;work?.cancel();work=null;api=null;remote=null
         accountRecallFloor = null
         modelLinks = emptyList()
         fallbackOptOutPlatforms.clear()
@@ -1629,7 +2383,7 @@ internal class MainCloudConversation(
     }
     fun close(){api?.clearSession();clear()}
     fun disconnect() {
-        if (state.value.busy) return
+        if (state.value.accountBusy) return
         val previous = api
         val cached = if (previous == null && state.value.restorePending) sessionStore?.read(profile) else null
         val oldProfile = profile
@@ -1642,7 +2396,7 @@ internal class MainCloudConversation(
         val removed = sessionStore?.clear() != false
         if (!removed) explain("无法清理设备登录，请重试退出。")
         if (previous == null && cached !is MainCloudSessionRead.Valid) return
-        action {
+        action(accountScope = true) {
             var client = previous
             try {
                 if (client == null && cached is MainCloudSessionRead.Valid)
@@ -1662,13 +2416,22 @@ internal class MainCloudConversation(
         peerSubscription?.cancel()
         dismissContinuation();remote=null
         data.update{it.copy(conversation=false,threadLoading=false,conversationId=null,conversationTitle=null,initialSkills=emptyList(),skillSyncFailed=false,memoryEnabled=null,temporary=false,pendingInput=null,rejectedInput=null,
-            archived=false,peerRunActive=false,snapshotFresh=false,deleteUnconfirmed=false,runs=emptyList())}
+            archived=false,peerRunActive=false,snapshotFresh=false,unresolved=false,deleteUnconfirmed=false,generating=false,busy=it.accountBusy || actionBusy,runningThreadIds=runningThreadIdsSnapshot(),runs=emptyList())}
+    }
+    fun leaveConversation() {
+        if (creatingThread || state.value.accountBusy) return
+        cancelCancellableAction()
+        if (remote == null && state.value.conversationId == null && !state.value.conversation) return
+        deactivate()
+        data.update { it.copy(note = "") }
     }
     private fun List<CloudChatThread>.sortedByActivity(): List<CloudChatThread> =
         sortedWith(compareByDescending<CloudChatThread> { it.updatedAt ?: Long.MIN_VALUE })
 
     private fun activate(t:CloudChatThread,runs:List<CloudChatRun>,keepPanel:Boolean=false){
         if(!keepPanel)dismissContinuation()
+        deleteUnconfirmedThreadIds.remove(t.id)
+        val turn = threadTurns[t.id]
         remote=t
         data.update{row->
             val merged = if (row.threads.any { it.id == t.id }) {
@@ -1677,8 +2440,8 @@ internal class MainCloudConversation(
                 listOf(t) + row.threads
             }.sortedByActivity()
             row.copy(conversation=true,threadLoading=false,initialSkills=if(row.conversationId==t.id)row.initialSkills else skillsByThread[t.id].orEmpty(),conversationId=t.id,conversationTitle=t.title,temporary=t.temporary,
-                memoryEnabled=t.memoryEnabled.takeUnless { row.memoryAvailable == false },archived=t.archived,peerRunActive=runs.any{it.status in active && it.id!=accepted},
-                snapshotFresh=true,deleteUnconfirmed=false,runs=runs,
+                memoryEnabled=t.memoryEnabled.takeUnless { row.memoryAvailable == false },archived=t.archived,peerRunActive=runs.any{it.status in active && it.id!=turn?.accepted && it.id !in turn?.acceptedRuns.orEmpty()},
+                snapshotFresh=true,deleteUnconfirmed=false,unresolved=turn?.unresolved == true,generating=turn?.running == true,busy=row.accountBusy || actionBusy || turn?.running == true,runningThreadIds=runningThreadIdsSnapshot(),runs=runs,
                 threads=merged)
         }
         persistSnapshotCacheAsync(CloudChatSnapshot(t, runs))
@@ -1690,7 +2453,8 @@ internal class MainCloudConversation(
         val client = api ?: return
         if (!state.value.peerRunActive) return
         val epoch = state.value.accountEpoch
-        val runId = state.value.runs.singleOrNull { it.isStreaming && it.id != accepted }?.id ?: return
+        val turn = threadTurns[thread.id]
+        val runId = state.value.runs.singleOrNull { it.isStreaming && it.id != turn?.accepted && it.id !in turn?.acceptedRuns.orEmpty() }?.id ?: return
         fun eligible(value: MainCloudState) = value.accountEpoch == epoch &&
             value.conversationId == thread.id && value.selected && value.connected && value.snapshotFresh &&
             value.peerRunActive && !value.busy && !value.unresolved && !value.deleteUnconfirmed
@@ -1744,7 +2508,8 @@ internal class MainCloudConversation(
         sessionSkills: List<PendingTextSkillSelection> = emptyList()): Boolean {
         val current = state.value
         if (!current.canStartCloud || !current.cloudHome || current.accountEpoch != displayed.accountEpoch ||
-            current.displayedCloudModelId != displayed.displayedCloudModelId || api == null || draft != null
+            current.displayedCloudModelId != displayed.displayedCloudModelId || api == null ||
+            creatingThread || currentTurn(current.conversationId) != null
         ) return false
         if (current.richTurns != (context != null)) return false
         val input = text.trim()
@@ -1763,63 +2528,79 @@ internal class MainCloudConversation(
     private fun createThread(temporary: Boolean, input: String? = null, context: JsonObject? = null,
         sessionSkills: List<PendingTextSkillSelection> = emptyList()) {
         val client = api ?: return
+        cancelCancellableAction()
         val initial = state.value
-        if (!initial.selected || initial.busy || draft != null || initial.createUnconfirmed || initial.deleteUnconfirmed) return
+        if (!initial.selected || initial.accountBusy || actionBusy || creatingThread ||
+            initial.unresolved || initial.createUnconfirmed || initial.deleteUnconfirmed
+        ) return
         if (temporary && !client.accountMemoryControls) return
         deactivate()
+        creatingThread = true
         data.update { it.copy(createUnconfirmed = true, pendingInput = input) }
         action {
-            val title = when {
-                temporary -> "临时会话"
-                input == null -> "新会话"
-                else -> input.lineSequence().first().take(32).trimEnd { it.isHighSurrogate() }.replace('\t', ' ')
-            }
-            val created = client.createThread(title, temporary)
-            if (!current() || api !== client) return@action
-            val empty = checkedMainCloudSnapshot(created.id, null, CloudChatSnapshot(created, emptyList()))
-            if (!created.id.matches(remoteUuid)) throw IOException("Invalid conversation")
-            val saved = if (client.supportsDeviceSessions) {
-                checkedMainCloudSnapshot(created.id, created, client.getThread(created.id))
-            } else empty
-            if (temporary && client.atomicTemporaryThreads && !saved.thread.temporary) throw IOException("Temporary exclusion changed")
-            if (!current() || api !== client) return@action
-            if (accountSkills != null && sessionSkills.isNotEmpty()) {
-                try {
-                    val sync = checkNotNull(accountSkills)
-                    sync.checkStagedSkills(context)
-                    sync.save(created.id, sessionSkills)
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    if (current() && api === client) {
-                        activate(saved.thread, saved.runs)
-                        data.update { it.copy(createUnconfirmed = false, skillSyncFailed = true, pendingInput = null, rejectedInput = input) }
+            try {
+                val title = when {
+                    temporary -> "临时会话"
+                    input == null -> "新会话"
+                    else -> input.lineSequence().first().take(32).trimEnd { it.isHighSurrogate() }.replace('\t', ' ')
+                }
+                val created = client.createThread(title, temporary)
+                if (!current() || api !== client) return@action
+                val empty = checkedMainCloudSnapshot(created.id, null, CloudChatSnapshot(created, emptyList()))
+                if (!created.id.matches(remoteUuid)) throw IOException("Invalid conversation")
+                val saved = if (client.supportsDeviceSessions) {
+                    checkedMainCloudSnapshot(created.id, created, client.getThread(created.id))
+                } else empty
+                if (temporary && client.atomicTemporaryThreads && !saved.thread.temporary) throw IOException("Temporary exclusion changed")
+                if (!current() || api !== client) return@action
+                if (accountSkills != null && sessionSkills.isNotEmpty()) {
+                    try {
+                        val sync = checkNotNull(accountSkills)
+                        sync.checkStagedSkills(context)
+                        sync.save(created.id, sessionSkills)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        if (current() && api === client) {
+                            activate(saved.thread, saved.runs)
+                            data.update { it.copy(createUnconfirmed = false, skillSyncFailed = true, pendingInput = null, rejectedInput = input) }
+                        }
+                        return@action
                     }
+                    if (!current() || api !== client) return@action
+                }
+                skillsByThread[created.id] = sessionSkills.toList()
+                activate(saved.thread, saved.runs)
+                data.update { it.copy(createUnconfirmed = false, initialSkills = sessionSkills) }
+                if (client.answerRoleAvailable || client.nativeMemoryRoles.isNotEmpty()) {
+                    refreshCloudModelState(client) { current() }
+                }
+                if (input == null || !current() || api !== client) return@action
+                val value = state.value
+                if (!value.cloudModelReady || initial.displayedCloudModelId != value.displayedCloudModelId ||
+                    saved.thread.archived || saved.runs.isNotEmpty() || saved.thread.revision != created.revision
+                ) {
+                    explain("会话或模型已变化，消息未发出。请检查后重新发送。")
                     return@action
                 }
-                if (!current() || api !== client) return@action
+                val selectedModels = initial.selectedCloudModelIds
+                val selectedModel = selectedModels.singleOrNull() ?: if (selectedModels.size > 1) null else if (context != null) initial.displayedCloudModelId else initial.cloudModelId
+                val body = CloudChatDraft(UUID.randomUUID().toString(), saved.thread.revision, input, selectedModel, context = context,
+                    modelConfigIds = selectedModels.takeIf { it.size > 1 })
+                val turn = ThreadTurnSession(
+                    threadId = saved.thread.id,
+                    accountEpoch = accountEpoch,
+                    client = client,
+                    thread = saved.thread,
+                    draft = body,
+                    pendingInput = input,
+                    latestRuns = saved.runs
+                )
+                threadTurns[saved.thread.id] = turn
+                launchThreadTurn(turn)
+            } finally {
+                creatingThread = false
             }
-            skillsByThread[created.id] = sessionSkills.toList()
-            activate(saved.thread, saved.runs)
-            data.update { it.copy(createUnconfirmed = false, initialSkills = sessionSkills) }
-            if (client.answerRoleAvailable || client.nativeMemoryRoles.isNotEmpty()) {
-                refreshCloudModelState(client) { current() }
-            }
-            if (input == null || !current() || api !== client) return@action
-            val value = state.value
-            if (!value.cloudModelReady || initial.displayedCloudModelId != value.displayedCloudModelId ||
-                saved.thread.archived || saved.runs.isNotEmpty() || saved.thread.revision != created.revision
-            ) {
-                explain("会话或模型已变化，消息未发出。请检查后重新发送。")
-                return@action
-            }
-            val selectedModels = initial.selectedCloudModelIds
-            val selectedModel = selectedModels.singleOrNull() ?: if (selectedModels.size > 1) null else if (context != null) initial.displayedCloudModelId else initial.cloudModelId
-            val body = CloudChatDraft(UUID.randomUUID().toString(), saved.thread.revision, input, selectedModel, context = context,
-                modelConfigIds = selectedModels.takeIf { it.size > 1 })
-            draft = body
-            data.update { it.copy(unresolved = true, generating = true) }
-            submit(client, saved.thread, body)
         }
     }
 
@@ -1882,19 +2663,19 @@ internal class MainCloudConversation(
     // Refresh without taking over the composer or dismissing a continuation grant.
     fun refreshDrawer() {
         val client = api ?: return
-        if (state.value.busy || !client.supportsDeviceSessions) return
+        if (state.value.accountBusy || !client.supportsDeviceSessions) return
         val before = state.value.threads
-        val version = serial
+        val epoch = accountEpoch
         scope.launch {
             val threads = try {
                 client.listThreads()
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                if (api === client && version == serial && error.rejectsSession()) invalidateSession(false)
+                if (api === client && epoch == accountEpoch && error.rejectsSession()) invalidateSession(false)
                 return@launch
             }
-            if (api === client && version == serial && before === state.value.threads) publishThreads(threads)
+            if (api === client && epoch == accountEpoch && before === state.value.threads) publishThreads(threads)
         }
     }
 
@@ -1916,7 +2697,7 @@ internal class MainCloudConversation(
 
     fun refreshThreadList() {
         val client = api ?: return
-        if (!state.value.selected || state.value.busy) return
+        if (!state.value.selected || state.value.accountBusy || actionBusy) return
         dismissContinuation()
         action {
             val threads = client.listThreads()
@@ -1950,6 +2731,7 @@ internal class MainCloudConversation(
                     val updated = mutate(client, thread)
                     completed++
                     if (operation == "删除") {
+                        autoTitleRefreshJobs.remove(updated.id)?.cancel()
                         skillsByThread.remove(updated.id)
                         accountSkills?.forgetThread(updated.id)
                         if (remote?.id == updated.id) {
@@ -2083,7 +2865,9 @@ internal class MainCloudConversation(
         val listed = v.threads.firstOrNull { it.id == threadId } ?: return
         val client=api
         if (client == null) {
-            if (!v.selected || !v.cacheHydrated || v.busy) return
+            if (!v.selected || !v.cacheHydrated || v.accountBusy) return
+            cancelCancellableAction()
+            if (actionBusy) return
             val scopeKey = cachedAccountScope ?: return
             val selectedProfile = profile
             dismissContinuation()
@@ -2098,12 +2882,15 @@ internal class MainCloudConversation(
                     memoryEnabled = listed.memoryEnabled.takeUnless { _ -> it.memoryAvailable == false },
                     temporary = false,
                     snapshotFresh = false,
+                    unresolved = false,
                     deleteUnconfirmed = false,
+                    generating = false,
+                    pendingInput = null,
                     runs = emptyList(),
                     note = ""
                 )
             }
-            action {
+            action(cancellable = true) {
                 val cached = withContext(Dispatchers.IO) {
                     threadCacheStore?.readSnapshot(selectedProfile, scopeKey, threadId)
                 }
@@ -2136,7 +2923,44 @@ internal class MainCloudConversation(
             }
             return
         }
-        if(!v.selected||v.busy||draft!=null||v.deleteUnconfirmed)return
+        if (!v.selected || v.accountBusy) return
+        cancelCancellableAction()
+        if (actionBusy) return
+        val existingTurn = threadTurns[threadId]
+        if (existingTurn != null) {
+            if (remote?.id == threadId) return
+            peerSubscription?.cancel()
+            dismissContinuation()
+            remote = existingTurn.thread
+            val snapshotRuns = synchronized(existingTurn) { existingTurn.latestRuns }
+            val isRunning = existingTurn.running
+            val isUnresolved = existingTurn.unresolved
+            data.update { row ->
+                row.copy(
+                    conversation = true,
+                    threadLoading = false,
+                    conversationId = threadId,
+                    conversationTitle = existingTurn.thread.title,
+                    archived = existingTurn.thread.archived,
+                    memoryEnabled = existingTurn.thread.memoryEnabled.takeUnless { _ -> row.memoryAvailable == false },
+                    temporary = existingTurn.thread.temporary,
+                    initialSkills = skillsByThread[threadId].orEmpty(),
+                    skillSyncFailed = false,
+                    snapshotFresh = false,
+                    peerRunActive = false,
+                    busy = row.accountBusy || actionBusy || isRunning,
+                    generating = isRunning,
+                    unresolved = isUnresolved,
+                    deleteUnconfirmed = threadId in deleteUnconfirmedThreadIds,
+                    pendingInput = existingTurn.pendingInput,
+                    rejectedInput = null,
+                    note = existingTurn.note,
+                    runs = snapshotRuns,
+                    runningThreadIds = runningThreadIdsSnapshot()
+                )
+            }
+            return
+        }
         val before=remote
         val switching = before?.id != threadId
         if (switching) {
@@ -2149,15 +2973,23 @@ internal class MainCloudConversation(
                     archived = listed.archived,
                     memoryEnabled = listed.memoryEnabled.takeUnless { _ -> it.memoryAvailable == false },
                     temporary = listed.temporary,
-                    snapshotFresh = false
+                    snapshotFresh = false,
+                    deleteUnconfirmed = threadId in deleteUnconfirmedThreadIds,
+                    note = ""
                 )
             }
         } else {
             dismissContinuation()
-            data.update { it.copy(snapshotFresh = false, threadLoading = it.runs.isEmpty()) }
+            data.update {
+                it.copy(
+                    snapshotFresh = false,
+                    threadLoading = it.runs.isEmpty(),
+                    deleteUnconfirmed = threadId in deleteUnconfirmedThreadIds
+                )
+            }
         }
         val selectedProfile = profile
-        action(missing=threadId){
+        action(missing=threadId, cancellable=true){
             if (switching && !listed.temporary && threadCacheStore != null) {
                 val scopeKey = client.resumableSession()?.accountScope ?: cachedAccountScope
                 val cached = if (scopeKey != null) {
@@ -2178,7 +3010,7 @@ internal class MainCloudConversation(
                     }
                 }
             }
-            val snap=checkedMainCloudSnapshot(threadId,before,client.getThread(threadId))
+            val snap=checkedMainCloudSnapshot(threadId,before.takeIf { !switching },client.getThread(threadId))
             if (current() && api === client) restoreSessionSkills(threadId) { current() && api === client }
             if (current() && api === client) {
                 activate(snap.thread, snap.runs)
@@ -2202,9 +3034,9 @@ internal class MainCloudConversation(
             state.value.conversationId?.let(::openThread)
             return
         }
-        if(!state.value.selected||state.value.busy||draft!=null)return
+        if(!state.value.selected||state.value.accountBusy||actionBusy||currentTurn(t.id)!=null)return
         dismissContinuation();data.update{it.copy(snapshotFresh=false,threadLoading=it.runs.isEmpty())}
-        action(missing=t.id){
+        action(missing=t.id, cancellable=true){
             val snap=checkedMainCloudSnapshot(t.id,t,client.getThread(t.id))
             if (current() && api === client) restoreSessionSkills(t.id) { current() && api === client && remote?.id == t.id }
             if (current() && api === client && remote?.id == t.id) {
@@ -2216,7 +3048,7 @@ internal class MainCloudConversation(
     }
     private fun mutableTarget(allowArchived: Boolean = false):Boolean {
         val v=state.value
-        return v.selected&&!v.busy&&v.snapshotFresh&&(allowArchived||!v.archived)&&!v.peerRunActive&&!v.deleteUnconfirmed&&draft==null
+        return v.selected&&!v.busy&&!v.accountBusy&&!actionBusy&&v.snapshotFresh&&(allowArchived||!v.archived)&&!v.peerRunActive&&!v.deleteUnconfirmed&&currentTurn(v.conversationId)==null
     }
     fun prepareMemoryEnable(): CloudMemoryEnableConfirmation? {
         val t = remote ?: return null
@@ -2242,6 +3074,7 @@ internal class MainCloudConversation(
         val t = remote ?: return
         val normalized = title.trim()
         if (!mutableTarget() || !state.value.renameAvailable || normalized.isBlank() || normalized == t.title) return
+        autoTitleRefreshJobs.remove(t.id)?.cancel()
         dismissContinuation()
         data.update { it.copy(snapshotFresh = false) }
         action {
@@ -2266,25 +3099,57 @@ internal class MainCloudConversation(
     fun deleteOpenedThread(threadId:String?=state.value.conversationId){
         val client=api?:return;val t=remote?:return
         if(threadId!=t.id||!mutableTarget(allowArchived = true)||!(state.value.deleteAvailable ?: (t.memoryEnabled!=null)))return
-        dismissContinuation();data.update{it.copy(deleteUnconfirmed=true,snapshotFresh=false)}
-        action{
-            client.deleteThread(t)
-            if(!current()||api!==client)return@action
-            try{
-                val snap=checkedMainCloudSnapshot(t.id,t,client.getThread(t.id))
-                if(current()){activate(snap.thread,snap.runs);explain("服务器仍显示该会话，未确认删除。")}
-            }catch(error:CloudChatHttpException){
-                if(error.status!=404||error.code!="not_found")throw error
-                if (current() && api === client) {
-                    skillsByThread.remove(t.id)
-                    accountSkills?.forgetThread(t.id)
-                    val accountScope = client.resumableSession()?.accountScope ?: cachedAccountScope
-                    if (accountScope != null) {
-                        withContext(Dispatchers.IO) { threadCacheStore?.deleteThread(profile, accountScope, t.id) }
+        autoTitleRefreshJobs.remove(t.id)?.cancel()
+        dismissContinuation()
+        deleteUnconfirmedThreadIds.add(t.id)
+        data.update{it.copy(deleteUnconfirmed=true,snapshotFresh=false,note="")}
+        val expectedEpoch = accountEpoch
+        val selectedProfile = profile
+        scope.launch {
+            fun sameAccount() = accountEpoch == expectedEpoch && api === client
+            try {
+                client.deleteThread(t)
+                if (!sameAccount()) return@launch
+                try {
+                    val snap = checkedMainCloudSnapshot(t.id, t, client.getThread(t.id))
+                    if (sameAccount()) {
+                        deleteUnconfirmedThreadIds.remove(t.id)
+                        if (remote?.id == t.id) {
+                            activate(snap.thread, snap.runs)
+                            explain("服务器仍显示该会话，未确认删除。")
+                        }
                     }
-                    deactivate()
-                    data.update { it.copy(threads = it.threads.filterNot { r -> r.id == t.id }) }
-                    if (client.nativeMemoryRoles.isNotEmpty()) refreshCloudModelState(client) { current() }
+                } catch (error: CloudChatHttpException) {
+                    if (error.status != 404 || error.code != "not_found") throw error
+                    if (sameAccount()) {
+                        deleteUnconfirmedThreadIds.remove(t.id)
+                        threadTurns.remove(t.id)?.job?.cancel()
+                        skillsByThread.remove(t.id)
+                        accountSkills?.forgetThread(t.id)
+                        val accountScope = client.resumableSession()?.accountScope ?: cachedAccountScope
+                        if (accountScope != null) {
+                            withContext(Dispatchers.IO) { threadCacheStore?.deleteThread(selectedProfile, accountScope, t.id) }
+                        }
+                        if (remote?.id == t.id) deactivate()
+                        data.update {
+                            it.copy(
+                                threads = it.threads.filterNot { r -> r.id == t.id },
+                                runningThreadIds = runningThreadIdsSnapshot()
+                            )
+                        }
+                        if (client.nativeMemoryRoles.isNotEmpty()) {
+                            refreshCloudModelState(client) { sameAccount() }
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                if (!sameAccount()) return@launch
+                if (err.rejectsSession()) {
+                    invalidateSession(false)
+                } else if (remote?.id == t.id) {
+                    explain(formatActionError(err))
                 }
             }
         }
@@ -2301,7 +3166,7 @@ internal class MainCloudConversation(
         val client = api ?: return
         val thread = remote ?: return
         val ticket = serial
-        fun valid() = ticket == serial && api === client && remote == thread && draft == null && state.value.let {
+        fun valid() = ticket == serial && api === client && remote == thread && currentTurn(thread.id) == null && state.value.let {
             it.turnVersions && it.selected && it.connected && !it.archived && !it.busy && !it.peerRunActive && !it.deleteUnconfirmed
         }
         if (!valid()) return
@@ -2397,9 +3262,16 @@ internal class MainCloudConversation(
         if (replacement != null && client.turnVersions) {
             val body = CloudChatDraft(UUID.randomUUID().toString(), thread.revision, replacement,
                 displayed.displayedCloudModelId, context = context, replaceRunId = run.id)
-            draft = body
-            data.update { it.copy(unresolved = true) }
-            action(generating = true) { submit(client, thread, body) }
+            val turn = ThreadTurnSession(
+                threadId = thread.id,
+                accountEpoch = accountEpoch,
+                client = client,
+                thread = thread,
+                draft = body,
+                latestRuns = displayed.runs
+            )
+            threadTurns[thread.id] = turn
+            launchThreadTurn(turn)
             return true
         }
         action {
@@ -2413,9 +3285,17 @@ internal class MainCloudConversation(
             activate(snapshot.thread, snapshot.runs)
             if (replacement == null || snapshot.thread.revision != fork.revision || snapshot.thread.archived) return@action
             val body = CloudChatDraft(UUID.randomUUID().toString(), fork.revision, replacement, displayed.displayedCloudModelId, context = context)
-            draft = body
-            data.update { it.copy(unresolved = true, generating = true, pendingInput = replacement) }
-            submit(client, fork, body)
+            val turn = ThreadTurnSession(
+                threadId = fork.id,
+                accountEpoch = accountEpoch,
+                client = client,
+                thread = fork,
+                draft = body,
+                pendingInput = replacement,
+                latestRuns = snapshot.runs
+            )
+            threadTurns[fork.id] = turn
+            launchThreadTurn(turn)
         }
         return true
     }
@@ -2431,82 +3311,73 @@ internal class MainCloudConversation(
             modelConfigIds = selectedModels.takeIf { it.size > 1 })
         if (context == null && encodeCloudRunDraft(body,client.runInputMaxUtf8Bytes)==null) return false
         dismissContinuation()
-        draft=body
-        data.update { it.copy(unresolved = true, pendingInput = text.trim()) }
-        action(generating=true){submit(client,t,body)};return true
+        val turn = ThreadTurnSession(
+            threadId = t.id,
+            accountEpoch = accountEpoch,
+            client = client,
+            thread = t,
+            draft = body,
+            pendingInput = text.trim(),
+            latestRuns = state.value.runs
+        )
+        threadTurns[t.id] = turn
+        launchThreadTurn(turn)
+        return true
     }
     fun recover(retry:Boolean){
-        val client=api?:return;val t=remote?:return;val body=draft?:return
-        if(!state.value.selected||state.value.busy)return
-        action(generating=true,missing=t.id){
-            val snap=checkedMainCloudSnapshot(t.id,t,client.getThread(t.id))
-            if(!current()||api!==client)return@action
-            if(snap.thread.archived)throw IOException("Archived cloud conversation")
-            val existing=snap.runs.filter{it.clientTurnId==body.clientTurnId}
-            if(existing.isNotEmpty()){
-                val expectedModels = body.modelConfigIds?.toSet() ?: body.modelConfigId?.let(::setOf)
-                if(existing.any { it.input!=body.input || expectedModels != null && it.modelConfigId !in expectedModels } ||
-                    expectedModels != null && existing.mapNotNull { it.modelConfigId }.toSet() != expectedModels ||
-                    accepted!=null && existing.none { it.id==accepted }) throw IOException("Mismatched receipt")
-                accepted=existing.first().id
-                activate(snap.thread,snap.runs)
-                pendingRuns.clear(); pendingRuns.addAll(existing.map { it.id })
-                kotlinx.coroutines.coroutineScope {
-                    existing.map { recovered -> launch {
-                        try { follow(client,recovered,body) }
-                        catch (cancel: CancellationException) { throw cancel }
-                        catch (failure: Exception) {
-                            if (current()) { publish(recovered.copy(status="interrupted")); explain("模型 ${recovered.modelConfigId ?: recovered.id} 的运行未完成：${failure.message ?: "连接错误"}") }
-                        } finally { complete(recovered.id) }
-                    } }.joinAll()
-                }
-            }else if (snap.thread.revision > body.expectedRevision) {
-                activate(snap.thread, snap.runs)
-                complete()
-                explain("会话已更新，请检查当前版本。")
-            }else if(retry&&accepted==null&&snap.thread.revision==body.expectedRevision)submit(client,t,body)
-            else explain("未确认发送，不会自动重发。")
-        }
+        val t=remote?:return
+        val turn=threadTurns[t.id]?:return
+        if(!state.value.selected||state.value.accountBusy||turn.running)return
+        launchThreadRecover(turn, retry)
     }
     fun stop() = stop(state.value.peerStopTarget)
 
     fun stop(peer: PeerRunTarget?) {
         val client = api ?: return
         val value = state.value
-        val first = if (peer != null) {
+        if (peer != null) {
             // A delayed click must never cancel a different account, thread or subsequent turn.
-            if (peer != value.peerStopTarget || draft != null || accepted != null || remote?.id != peer.threadId) return
+            if (peer != value.peerStopTarget || currentTurn(peer.threadId) != null || remote?.id != peer.threadId) return
             peerSubscription?.cancel()
             connections?.endApproval(client, peer.runId)
-            value.runs.single { it.id == peer.runId }
-        } else {
-            if (value.peerRunActive) return
-            val local = value.runs.lastOrNull { it.id == accepted }
-            if (!value.generating && local?.status !in active) return
-            serial++
-            work?.cancel()
-            data.update { it.copy(busy = false, generating = false) }
-            if (local == null) {
-                explain("已停止等待，服务器是否收到仍未确认。")
-                return
+            val first = value.runs.single { it.id == peer.runId }
+            action {
+                try {
+                    val reply = client.cancelRun(first.id)
+                    if (!current() || api !== client) return@action
+                    if (reply.id != first.id || reply.clientTurnId != first.clientTurnId || reply.input != first.input ||
+                        reply.lastSeq < first.lastSeq || reply.status !in statuses || reply.status in active
+                    ) throw IOException("Invalid cancel result")
+                    val stopped = first.applyCancellation(reply)
+                    publish(stopped)
+                    confirmTerminal(client, stopped)
+                } catch (error: Exception) {
+                    if (current()) data.update { it.copy(snapshotFresh = false) }
+                    throw error
+                }
             }
-            local
+            return
         }
-        action {
-            try {
-                val reply = client.cancelRun(first.id)
-                if (!current() || api !== client) return@action
-                if (reply.id != first.id || reply.clientTurnId != first.clientTurnId || reply.input != first.input ||
-                    reply.lastSeq < first.lastSeq || reply.status !in statuses || reply.status in active
-                ) throw IOException("Invalid cancel result")
-                val stopped = first.applyCancellation(reply)
-                publish(stopped)
-                confirmTerminal(client, stopped)
-            } catch (error: Exception) {
-                if (peer != null && current()) data.update { it.copy(snapshotFresh = false) }
-                throw error
-            }
+        if (value.peerRunActive) return
+        val t = remote ?: return
+        val turn = threadTurns[t.id] ?: return
+        val currentRuns = if (remote?.id == t.id) value.runs else synchronized(turn) { turn.latestRuns }
+        val local = currentRuns.lastOrNull { it.id == turn.accepted }
+        if (!turn.running && local?.status !in active) return
+        turn.operationSerial++
+        turn.job?.cancel()
+        turn.job = null
+        turn.running = false
+        data.update { row ->
+            val updated = row.copy(runningThreadIds = runningThreadIdsSnapshot())
+            if (remote?.id == t.id) updated.copy(busy = isViewBusy(t.id), generating = false) else updated
         }
+        if (local == null) {
+            turn.note = "已停止等待，服务器是否收到仍未确认。"
+            if (remote?.id == t.id) explain(turn.note)
+            return
+        }
+        launchThreadCancel(turn, local)
     }
     fun dismissContinuation(){
         panel++;data.update{it.copy(continuationOpen=false,sourceRefs=null,sourceQuote=null,selectionKnown=false,memorySelection=null,continuationAnswer=null,continuationQuote=null)}
@@ -2604,149 +3475,6 @@ internal class MainCloudConversation(
             if(!current())v else if(v.runs.none{it.id==run.id})v.copy(pendingInput=null,runs=v.runs+run)
             else v.copy(runs=v.runs.map{if(it.id==run.id)run else it})
         }}
-        val pendingRuns = mutableSetOf<String>()
-        fun complete(runId: String? = null) {
-            if (runId != null) pendingRuns.remove(runId) else pendingRuns.clear()
-            if (pendingRuns.isNotEmpty()) return
-            accountSkills?.forgetTurn()
-            draft = null
-            accepted = null
-            acceptedRuns = mutableSetOf()
-            data.update { it.copy(unresolved = false, pendingInput = null, generating = false, busy = false) }
-        }
-        suspend fun submit(client:CloudChatClient,t:CloudChatThread,body:CloudChatDraft){
-            // Freeze even an empty tool selection. A retry cannot silently gain new permissions.
-            val request = if (body.mcpTools == null && client.supportsHostedMcp) {
-                try {
-                    body.copy(mcpTools = connections?.selectedTools(client).orEmpty())
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    // No request was sent. Never silently turn a failed tool lookup into a text-only run.
-                    if (current() && api === client) {
-                        complete()
-                        data.update { it.copy(rejectedInput = body.input, note = "未能加载工具，请检查工具设置后重试。") }
-                    }
-                    return
-                }
-            } else body
-            if (!current()) return
-            val selected = state.value.cloudModels.firstOrNull { it.id == request.modelConfigId }
-            if (request.modelConfigIds?.size?.let { it > 1 } == true && (request.deviceInference == true || request.mcpTools?.any { it.startsWith("device:") } == true)) {
-                complete(); explain("多模型运行暂不支持设备推理。"); return
-            }
-            val device = authorizedOllama?.takeIf { it.model == selected && linkedPlatform(it.model) != null }
-            if (selected?.onDevice == true && device == null) {
-                complete()
-                explain("请在本机授权 Ollama 后重试。")
-                return
-            }
-            val frozen = if (device != null) request.copy(deviceInference = true) else request
-            // This includes an explicit retry after a lost acknowledgement. Never
-            // replay a frozen skill prompt if its package or session was revoked.
-            try {
-                accountSkills?.verifySubmission(t.id, frozen.context)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                if (current()) {
-                    complete()
-                    data.update { it.copy(skillSyncFailed = true, rejectedInput = frozen.input) }
-                }
-                return
-            }
-            if (!current()) return
-            draft = frozen
-            val result = try {
-                client.createRun(t.id, frozen)
-            } catch (error: CloudChatHttpException) {
-                if (current() && error.status in setOf(400, 404, 409, 413, 422)) {
-                    complete()
-                    data.update { it.copy(rejectedInput = request.input) }
-                }
-                throw error
-            }
-            if(!current())return
-            if(result.revision<=body.expectedRevision)throw IOException("Invalid receipt revision")
-            val bumpedThread = t.copy(revision = result.revision, updatedAt = Instant.now().epochSecond)
-            remote = bumpedThread
-            data.update { row ->
-                row.copy(
-                    threads = row.threads.map { existing -> if (existing.id == bumpedThread.id) bumpedThread else existing }
-                        .sortedByActivity()
-                )
-            }
-            request.replaceRunId?.let { anchor ->
-                data.update { row -> row.copy(runs = row.runs.takeWhile { it.id != anchor }) }
-            }
-            val runs = result.acceptedRuns
-            if (device != null && runs.size != 1) throw IOException("Device inference cannot fan out to multiple models")
-            pendingRuns.clear()
-            pendingRuns.addAll(runs.map { it.id })
-            kotlinx.coroutines.coroutineScope {
-                runs.map { acceptedRun -> launch {
-                    try {
-                        if (device == null || !acceptedRun.isStreaming) {
-                            follow(client, acceptedRun, frozen)
-                        } else {
-                            val relay = launch(Dispatchers.IO) {
-                                try { device.serve { client.deviceFrame(acceptedRun.id, it) } }
-                                catch (cancel: CancellationException) { throw cancel }
-                                catch (_: Exception) { /* The terminal snapshot determines success. */ }
-                            }
-                            try { follow(client, acceptedRun, frozen) } finally { relay.cancel() }
-                        }
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (failure: Exception) {
-                        if (current()) {
-                            publish(acceptedRun.copy(status = "interrupted"))
-                            explain("模型 ${acceptedRun.modelConfigId ?: acceptedRun.id} 的运行未完成：${failure.message ?: "连接错误"}")
-                        }
-                    } finally { complete(acceptedRun.id) }
-                } }.joinAll()
-            }
-        }
-        suspend fun follow(client:CloudChatClient,base:CloudChatRun,body:CloudChatDraft){
-            if(base.clientTurnId!=body.clientTurnId||base.input!=body.input||
-                state.value.runs.any{it.id==base.id&&it.lastSeq>base.lastSeq})throw IOException("Bad receipt")
-            acceptedRuns.add(base.id)
-            if (accepted == null) accepted = base.id
-            publish(base)
-            if (base.status !in active) { confirmTerminal(client, base); return }
-            if (client.richTurns) {
-                val opened = remote ?: return
-                val snapshot = recoverCloudPeerRun(opened, base, client::followRun, client::getThread,
-                    resumeApproval = { connections?.resumeApproval(client, it) },
-                    onEvent = { if (current()) connections?.event(client, it) },
-                    endApproval = { connections?.endApproval(client, it) },
-                    publish = { if (current()) publish(it) })
-                if (current() && api === client) {
-                    activate(snapshot.thread, snapshot.runs)
-                }
-                return
-            }
-            var cursor=base
-            val throttler = CloudRunPublishThrottler({ if (current()) publish(it) })
-            try {
-                if (base.status == "running" && base.lastSeq > 1) connections?.resumeApproval(client, base.id)
-                client.followRun(base.id,base.lastSeq) { event ->
-                    if (current()) {
-                        cursor = cursor.applyEvent(event)
-                        connections?.event(client, event)
-                        throttler.onEvent(event, cursor)
-                    }
-                }
-            } finally {
-                throttler.flush()
-                connections?.endApproval(client, base.id)
-            }
-            if (current()) {
-                if (cursor.status in active) explain("连接中断；可核对同一回合。")
-                else confirmTerminal(client, cursor)
-            }
-        }
-
         suspend fun confirmTerminal(client: CloudChatClient, terminal: CloudChatRun) {
             val opened = remote
             if ((client.supportsDeviceSessions || state.value.peerRunActive) && opened != null) {
@@ -2760,9 +3488,568 @@ internal class MainCloudConversation(
                 activate(snapshot.thread, snapshot.runs.map {
                     if (it.id == terminal.id) it.withLiveDetails(terminal) else it
                 })
+                maybeScheduleAutoTitleRefresh(client, snapshot.thread, snapshot.runs)
             }
         }
     }
+
+    private fun isTurnCurrent(turn: ThreadTurnSession, opSerial: Long): Boolean =
+        accountEpoch == turn.accountEpoch &&
+            api === turn.client &&
+            threadTurns[turn.threadId] === turn &&
+            turn.operationSerial == opSerial
+
+    private fun publishTurnRun(turn: ThreadTurnSession, opSerial: Long, run: CloudChatRun) {
+        if (!isTurnCurrent(turn, opSerial)) return
+        val updatedRuns = synchronized(turn) {
+            turn.pendingInput = null
+            val next = if (turn.latestRuns.none { it.id == run.id }) {
+                turn.latestRuns + run
+            } else {
+                turn.latestRuns.map { if (it.id == run.id) run else it }
+            }
+            turn.latestRuns = next
+            next
+        }
+        if (remote?.id == turn.threadId) {
+            data.update { row ->
+                if (!isTurnCurrent(turn, opSerial) || remote?.id != turn.threadId) row
+                else row.copy(pendingInput = null, runs = updatedRuns)
+            }
+        }
+    }
+
+    private fun explainTurn(turn: ThreadTurnSession, opSerial: Long, message: String) {
+        if (!isTurnCurrent(turn, opSerial)) return
+        turn.note = message
+        if (remote?.id == turn.threadId) explain(message)
+    }
+
+    private fun applyTurnSnapshot(turn: ThreadTurnSession, opSerial: Long, thread: CloudChatThread, runs: List<CloudChatRun>) {
+        if (!isTurnCurrent(turn, opSerial)) return
+        synchronized(turn) {
+            turn.thread = thread
+            turn.latestRuns = runs
+        }
+        if (remote?.id == turn.threadId) {
+            activate(thread, runs)
+        } else {
+            data.update { row ->
+                val merged = if (row.threads.any { it.id == thread.id }) {
+                    row.threads.map { if (it.id == thread.id) thread else it }
+                } else {
+                    listOf(thread) + row.threads
+                }.sortedByActivity()
+                row.copy(threads = merged)
+            }
+            persistSnapshotCacheAsync(CloudChatSnapshot(thread, runs))
+        }
+        if (runs.none { it.isStreaming }) {
+            maybeScheduleAutoTitleRefresh(turn.client, thread, runs)
+        }
+    }
+
+    private fun currentKnownTitle(threadId: String): String? =
+        remote?.takeIf { it.id == threadId }?.title
+            ?: state.value.threads.firstOrNull { it.id == threadId }?.title
+
+    private fun applyAutoGeneratedTitle(
+        client: CloudChatClient,
+        threadId: String,
+        expectedTitle: String,
+        newTitle: String
+    ) {
+        if (api !== client || newTitle.isBlank() || newTitle == expectedTitle) return
+        var updatedThread: CloudChatThread? = null
+        remote?.takeIf { it.id == threadId && it.title == expectedTitle }?.let { current ->
+            val updated = current.copy(title = newTitle)
+            remote = updated
+            updatedThread = updated
+        }
+        threadTurns[threadId]?.let { activeTurn ->
+            synchronized(activeTurn) {
+                if (activeTurn.thread.title == expectedTitle) {
+                    activeTurn.thread = activeTurn.thread.copy(title = newTitle)
+                }
+            }
+        }
+        data.update { row ->
+            if (api !== client) return@update row
+            val updatedThreads = row.threads.map { existing ->
+                if (existing.id == threadId && existing.title == expectedTitle) {
+                    existing.copy(title = newTitle).also { if (updatedThread == null) updatedThread = it }
+                } else {
+                    existing
+                }
+            }
+            val nextConversationTitle = if (row.conversationId == threadId && row.conversationTitle == expectedTitle) {
+                newTitle
+            } else {
+                row.conversationTitle
+            }
+            row.copy(conversationTitle = nextConversationTitle, threads = updatedThreads)
+        }
+        val toCache = updatedThread ?: return
+        val store = threadCacheStore ?: return
+        if (toCache.temporary) return
+        val accountScope = client.resumableSession()?.accountScope ?: cachedAccountScope ?: return
+        val selectedProfile = profile
+        scope.launch(Dispatchers.IO) {
+            if (api === client && profile === selectedProfile) {
+                store.upsertThread(selectedProfile, accountScope, toCache)
+                val cached = store.readSnapshot(selectedProfile, accountScope, threadId)
+                if (cached != null && cached.thread.title == expectedTitle) {
+                    store.writeSnapshot(
+                        selectedProfile,
+                        accountScope,
+                        cached.copy(thread = cached.thread.copy(title = newTitle))
+                    )
+                }
+            }
+        }
+    }
+
+    private fun maybeScheduleAutoTitleRefresh(
+        client: CloudChatClient,
+        thread: CloudChatThread,
+        runs: List<CloudChatRun>
+    ) {
+        if (!client.autoTitleAvailable || thread.archived || autoTitleRefreshDelaysMs.isEmpty()) return
+        val interactive = runs.filterNot {
+            it.clientTurnId.startsWith("legacy_note_") ||
+                it.clientTurnId.startsWith("legacy_chat_") ||
+                it.clientTurnId.startsWith("restore_")
+        }
+        if (interactive.isEmpty()) return
+        if (interactive.none { it.status == "succeeded" && it.text.isNotBlank() }) return
+        if (interactive.map { it.clientTurnId }.distinct().size != 1) return
+        val firstInput = interactive.first().input
+        val initialTitle = thread.title
+        if (!isDefaultCloudThreadTitle(initialTitle, firstInput)) return
+        if (autoTitleRefreshJobs[thread.id]?.isActive == true) return
+
+        val expectedEpoch = accountEpoch
+        val threadId = thread.id
+        lateinit var job: Job
+        job = scope.launch {
+            try {
+                for (delayMs in autoTitleRefreshDelaysMs) {
+                    delay(delayMs)
+                    if (accountEpoch != expectedEpoch || api !== client || threadId in deleteUnconfirmedThreadIds) return@launch
+                    val knownTitle = currentKnownTitle(threadId)
+                    if (knownTitle != null && knownTitle != initialTitle) return@launch
+                    val snapshot = try {
+                        withContext(Dispatchers.IO) { client.getThread(threadId) }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        if (error.rejectsSession()) return@launch
+                        continue
+                    }
+                    if (accountEpoch != expectedEpoch || api !== client || threadId in deleteUnconfirmedThreadIds) return@launch
+                    if (snapshot.thread.archived) return@launch
+                    val fetchedTitle = snapshot.thread.title.trim()
+                    if (fetchedTitle.isNotEmpty() && fetchedTitle != initialTitle) {
+                        applyAutoGeneratedTitle(client, threadId, initialTitle, fetchedTitle)
+                        return@launch
+                    }
+                }
+            } finally {
+                if (autoTitleRefreshJobs[threadId] === job) autoTitleRefreshJobs.remove(threadId)
+            }
+        }
+        autoTitleRefreshJobs[threadId] = job
+    }
+
+    private fun completeTurn(turn: ThreadTurnSession, opSerial: Long, runId: String? = null) {
+        val finished = synchronized(turn) {
+            if (!isTurnCurrent(turn, opSerial)) return
+            if (runId != null) turn.pendingRuns.remove(runId) else turn.pendingRuns.clear()
+            if (turn.pendingRuns.isNotEmpty()) return
+            turn.unresolved = false
+            turn.running = false
+            turn.pendingInput = null
+            turn.job = null
+            true
+        }
+        if (!finished) return
+        accountSkills?.forgetTurn(turn.draft.context)
+        if (threadTurns[turn.threadId] === turn) threadTurns.remove(turn.threadId)
+        val runningIds = runningThreadIdsSnapshot()
+        data.update { row ->
+            val updated = row.copy(runningThreadIds = runningIds)
+            if (remote?.id == turn.threadId) {
+                updated.copy(
+                    unresolved = false,
+                    pendingInput = null,
+                    generating = false,
+                    busy = isViewBusy(turn.threadId)
+                )
+            } else {
+                updated
+            }
+        }
+    }
+
+    private fun launchThreadTurn(turn: ThreadTurnSession) {
+        runTurnOperation(turn) { opSerial ->
+            submitTurn(turn, opSerial)
+        }
+    }
+
+    private fun launchThreadRecover(turn: ThreadTurnSession, retry: Boolean) {
+        runTurnOperation(turn) { opSerial ->
+            val client = turn.client
+            val t = turn.thread
+            val body = turn.draft
+            val snap = checkedMainCloudSnapshot(t.id, t, client.getThread(t.id))
+            if (!isTurnCurrent(turn, opSerial)) return@runTurnOperation
+            if (snap.thread.archived) throw IOException("Archived cloud conversation")
+            val existing = snap.runs.filter { it.clientTurnId == body.clientTurnId }
+            if (existing.isNotEmpty()) {
+                val expectedModels = body.modelConfigIds?.toSet() ?: body.modelConfigId?.let(::setOf)
+                if (existing.any { it.input != body.input || expectedModels != null && it.modelConfigId !in expectedModels } ||
+                    expectedModels != null && existing.mapNotNull { it.modelConfigId }.toSet() != expectedModels ||
+                    turn.accepted != null && existing.none { it.id == turn.accepted }
+                ) throw IOException("Mismatched receipt")
+                synchronized(turn) {
+                    turn.accepted = existing.first().id
+                    turn.pendingRuns.clear()
+                    turn.pendingRuns.addAll(existing.map { it.id })
+                }
+                applyTurnSnapshot(turn, opSerial, snap.thread, snap.runs)
+                kotlinx.coroutines.coroutineScope {
+                    existing.map { recovered ->
+                        launch {
+                            try {
+                                followTurn(turn, opSerial, recovered, body)
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (failure: Exception) {
+                                if (isTurnCurrent(turn, opSerial)) {
+                                    publishTurnRun(turn, opSerial, recovered.copy(status = "interrupted"))
+                                    explainTurn(turn, opSerial, "模型 ${recovered.modelConfigId ?: recovered.id} 的运行未完成：${failure.message ?: "连接错误"}")
+                                }
+                            } finally {
+                                completeTurn(turn, opSerial, recovered.id)
+                            }
+                        }
+                    }.joinAll()
+                }
+            } else if (snap.thread.revision > body.expectedRevision) {
+                applyTurnSnapshot(turn, opSerial, snap.thread, snap.runs)
+                completeTurn(turn, opSerial)
+                if (remote?.id == turn.threadId) explain("会话已更新，请检查当前版本。")
+            } else if (retry && turn.accepted == null && snap.thread.revision == body.expectedRevision) {
+                submitTurn(turn, opSerial)
+            } else {
+                explainTurn(turn, opSerial, "未确认发送，不会自动重发。")
+            }
+        }
+    }
+
+    private fun launchThreadCancel(turn: ThreadTurnSession, local: CloudChatRun) {
+        runTurnOperation(turn, generating = false) { opSerial ->
+            val client = turn.client
+            val reply = client.cancelRun(local.id)
+            if (!isTurnCurrent(turn, opSerial)) return@runTurnOperation
+            if (reply.id != local.id || reply.clientTurnId != local.clientTurnId || reply.input != local.input ||
+                reply.lastSeq < local.lastSeq || reply.status !in statuses || reply.status in active
+            ) throw IOException("Invalid cancel result")
+            val stopped = local.applyCancellation(reply)
+            publishTurnRun(turn, opSerial, stopped)
+            confirmTurnTerminal(turn, opSerial, stopped)
+            completeTurn(turn, opSerial)
+        }
+    }
+
+    private fun runTurnOperation(
+        turn: ThreadTurnSession,
+        generating: Boolean = true,
+        block: suspend (Long) -> Unit
+    ) {
+        val opSerial = ++turn.operationSerial
+        turn.running = true
+        turn.note = ""
+        val runningIds = runningThreadIdsSnapshot()
+        data.update { row ->
+            val updated = row.copy(runningThreadIds = runningIds)
+            if (remote?.id == turn.threadId) {
+                updated.copy(
+                    busy = true,
+                    generating = generating,
+                    unresolved = turn.unresolved,
+                    pendingInput = turn.pendingInput,
+                    note = ""
+                )
+            } else {
+                updated
+            }
+        }
+        turn.job = scope.launch {
+            try {
+                block(opSerial)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                if (isTurnCurrent(turn, opSerial)) {
+                    val failure = err as? CloudChatHttpException
+                    val status = failure?.status
+                    if (err.rejectsSession()) {
+                        invalidateSession(false)
+                    } else if (status == 404 && failure.code == "not_found") {
+                        deleteUnconfirmedThreadIds.remove(turn.threadId)
+                        threadTurns.remove(turn.threadId)
+                        accountSkills?.forgetTurn(turn.draft.context)
+                        if (remote?.id == turn.threadId) deactivate()
+                        data.update {
+                            it.copy(
+                                threads = it.threads.filterNot { row -> row.id == turn.threadId },
+                                runningThreadIds = runningThreadIdsSnapshot()
+                            )
+                        }
+                        if (remote?.id == turn.threadId) explain("找不到会话或模型，请刷新。")
+                    } else {
+                        if (status == 409 && remote?.id == turn.threadId) {
+                            data.update { it.copy(snapshotFresh = false) }
+                        }
+                        explainTurn(turn, opSerial, formatActionError(err))
+                    }
+                }
+            } finally {
+                if (isTurnCurrent(turn, opSerial)) {
+                    turn.running = false
+                    turn.job = null
+                    val nextRunningIds = runningThreadIdsSnapshot()
+                    data.update { row ->
+                        val updated = row.copy(runningThreadIds = nextRunningIds)
+                        if (remote?.id == turn.threadId) {
+                            updated.copy(
+                                busy = isViewBusy(turn.threadId),
+                                generating = false,
+                                unresolved = turn.unresolved
+                            )
+                        } else {
+                            updated
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun submitTurn(turn: ThreadTurnSession, opSerial: Long) {
+        val client = turn.client
+        val t = turn.thread
+        val body = turn.draft
+        // Freeze even an empty tool selection. A retry cannot silently gain new permissions.
+        val request = if (body.mcpTools == null && client.supportsHostedMcp) {
+            try {
+                body.copy(mcpTools = connections?.selectedTools(client).orEmpty())
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // No request was sent. Never silently turn a failed tool lookup into a text-only run.
+                if (isTurnCurrent(turn, opSerial)) {
+                    completeTurn(turn, opSerial)
+                    if (remote?.id == turn.threadId) {
+                        data.update { it.copy(rejectedInput = body.input, note = "未能加载工具，请检查工具设置后重试。") }
+                    }
+                }
+                return
+            }
+        } else body
+        if (!isTurnCurrent(turn, opSerial)) return
+        val selected = state.value.cloudModels.firstOrNull { it.id == request.modelConfigId }
+        if (request.modelConfigIds?.size?.let { it > 1 } == true && (request.deviceInference == true || request.mcpTools?.any { it.startsWith("device:") } == true)) {
+            completeTurn(turn, opSerial)
+            if (remote?.id == turn.threadId) explain("多模型运行暂不支持设备推理。")
+            return
+        }
+        val device = authorizedOllama?.takeIf { it.model == selected && linkedPlatform(it.model) != null }
+        if (selected?.onDevice == true && device == null) {
+            completeTurn(turn, opSerial)
+            if (remote?.id == turn.threadId) explain("请在本机授权 Ollama 后重试。")
+            return
+        }
+        val frozen = if (device != null) request.copy(deviceInference = true) else request
+        // This includes an explicit retry after a lost acknowledgement. Never
+        // replay a frozen skill prompt if its package or session was revoked.
+        try {
+            accountSkills?.verifySubmission(t.id, frozen.context)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            if (isTurnCurrent(turn, opSerial)) {
+                completeTurn(turn, opSerial)
+                if (remote?.id == turn.threadId) {
+                    data.update { it.copy(skillSyncFailed = true, rejectedInput = frozen.input) }
+                }
+            }
+            return
+        }
+        if (!isTurnCurrent(turn, opSerial)) return
+        turn.draft = frozen
+        val result = try {
+            client.createRun(t.id, frozen)
+        } catch (error: CloudChatHttpException) {
+            if (isTurnCurrent(turn, opSerial) && error.status in setOf(400, 404, 409, 413, 422)) {
+                completeTurn(turn, opSerial)
+                if (remote?.id == turn.threadId) {
+                    data.update { it.copy(rejectedInput = request.input, note = formatActionError(error)) }
+                }
+                return
+            }
+            throw error
+        }
+        if (!isTurnCurrent(turn, opSerial)) return
+        if (result.revision <= body.expectedRevision) throw IOException("Invalid receipt revision")
+        val bumpedThread = t.copy(revision = result.revision, updatedAt = Instant.now().epochSecond)
+        synchronized(turn) {
+            turn.thread = bumpedThread
+            request.replaceRunId?.let { anchor ->
+                turn.latestRuns = turn.latestRuns.takeWhile { it.id != anchor }
+            }
+        }
+        if (remote?.id == turn.threadId) remote = bumpedThread
+        data.update { row ->
+            val updatedThreads = row.threads.map { existing -> if (existing.id == bumpedThread.id) bumpedThread else existing }
+                .sortedByActivity()
+            if (remote?.id == turn.threadId) {
+                val updatedRuns = request.replaceRunId?.let { anchor -> row.runs.takeWhile { it.id != anchor } } ?: row.runs
+                row.copy(threads = updatedThreads, runs = updatedRuns)
+            } else {
+                row.copy(threads = updatedThreads)
+            }
+        }
+        val runs = result.acceptedRuns
+        if (device != null && runs.size != 1) throw IOException("Device inference cannot fan out to multiple models")
+        synchronized(turn) {
+            turn.pendingRuns.clear()
+            turn.pendingRuns.addAll(runs.map { it.id })
+        }
+        kotlinx.coroutines.coroutineScope {
+            runs.map { acceptedRun ->
+                launch {
+                    try {
+                        if (device == null || !acceptedRun.isStreaming) {
+                            followTurn(turn, opSerial, acceptedRun, frozen)
+                        } else {
+                            val relay = launch(Dispatchers.IO) {
+                                try {
+                                    device.serve { client.deviceFrame(acceptedRun.id, it) }
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    /* The terminal snapshot determines success. */
+                                }
+                            }
+                            try {
+                                followTurn(turn, opSerial, acceptedRun, frozen)
+                            } finally {
+                                relay.cancel()
+                            }
+                        }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (failure: Exception) {
+                        if (isTurnCurrent(turn, opSerial)) {
+                            publishTurnRun(turn, opSerial, acceptedRun.copy(status = "interrupted"))
+                            explainTurn(turn, opSerial, "模型 ${acceptedRun.modelConfigId ?: acceptedRun.id} 的运行未完成：${failure.message ?: "连接错误"}")
+                        }
+                    } finally {
+                        completeTurn(turn, opSerial, acceptedRun.id)
+                    }
+                }
+            }.joinAll()
+        }
+    }
+
+    private suspend fun followTurn(turn: ThreadTurnSession, opSerial: Long, base: CloudChatRun, body: CloudChatDraft) {
+        val client = turn.client
+        val existingRuns = synchronized(turn) { turn.latestRuns }
+        if (base.clientTurnId != body.clientTurnId || base.input != body.input ||
+            existingRuns.any { it.id == base.id && it.lastSeq > base.lastSeq }
+        ) throw IOException("Bad receipt")
+        synchronized(turn) {
+            turn.acceptedRuns.add(base.id)
+            if (turn.accepted == null) turn.accepted = base.id
+        }
+        publishTurnRun(turn, opSerial, base)
+        if (base.status !in active) {
+            confirmTurnTerminal(turn, opSerial, base)
+            return
+        }
+        if (client.richTurns) {
+            val opened = turn.thread
+            val snapshot = recoverCloudPeerRun(
+                opened,
+                base,
+                client::followRun,
+                client::getThread,
+                resumeApproval = { connections?.resumeApproval(client, it) },
+                onEvent = { if (isTurnCurrent(turn, opSerial)) connections?.event(client, it) },
+                endApproval = { connections?.endApproval(client, it) },
+                publish = { if (isTurnCurrent(turn, opSerial)) publishTurnRun(turn, opSerial, it) }
+            )
+            if (isTurnCurrent(turn, opSerial)) {
+                applyTurnSnapshot(turn, opSerial, snapshot.thread, snapshot.runs)
+            }
+            return
+        }
+        var cursor = base
+        val throttler = CloudRunPublishThrottler({ if (isTurnCurrent(turn, opSerial)) publishTurnRun(turn, opSerial, it) })
+        try {
+            if (base.status == "running" && base.lastSeq > 1) connections?.resumeApproval(client, base.id)
+            client.followRun(base.id, base.lastSeq) { event ->
+                if (isTurnCurrent(turn, opSerial)) {
+                    cursor = cursor.applyEvent(event)
+                    connections?.event(client, event)
+                    throttler.onEvent(event, cursor)
+                }
+            }
+        } finally {
+            throttler.flush()
+            connections?.endApproval(client, base.id)
+        }
+        if (isTurnCurrent(turn, opSerial)) {
+            if (cursor.status in active) explainTurn(turn, opSerial, "连接中断；可核对同一回合。")
+            else confirmTurnTerminal(turn, opSerial, cursor)
+        }
+    }
+
+    private suspend fun confirmTurnTerminal(turn: ThreadTurnSession, opSerial: Long, terminal: CloudChatRun) {
+        val client = turn.client
+        val opened = turn.thread
+        if (client.supportsDeviceSessions || state.value.peerRunActive) {
+            val snapshot = checkedMainCloudSnapshot(opened.id, opened, client.getThread(opened.id))
+            if (!isTurnCurrent(turn, opSerial)) return
+            val authoritative = snapshot.runs.singleOrNull { it.id == terminal.id }
+            if (authoritative == null || authoritative.clientTurnId != terminal.clientTurnId ||
+                authoritative.input != terminal.input || authoritative.status != terminal.status ||
+                authoritative.lastSeq < terminal.lastSeq || authoritative.modelConfigId != terminal.modelConfigId
+            ) throw IOException("Cloud terminal turn not confirmed")
+            applyTurnSnapshot(turn, opSerial, snapshot.thread, snapshot.runs.map {
+                if (it.id == terminal.id) it.withLiveDetails(terminal) else it
+            })
+        }
+    }
+
+    private fun formatActionError(err: Exception): String {
+        val failure = err as? CloudChatHttpException
+        val status = failure?.status
+        return when {
+            status == 400 && failure.code == "invalid_password" -> "当前密码不正确，请检查后重试。"
+            status == 400 -> "请检查输入内容或参数格式后重试。"
+            status == 404 -> "找不到会话或模型，请刷新。"
+            status == 409 -> "内容已变化，请刷新后重试。"
+            status == 429 -> "操作过于频繁，请稍后重试。"
+            status == 503 -> "服务暂不可用，请稍后重试。"
+            status == 413 || status == 422 -> "消息超出模型可用长度，请缩短内容或减少附件。"
+            else -> "暂时无法确认结果，请检查网络。"
+        }
+    }
+
     private fun Exception.rejectsSession(): Boolean = this is CloudSessionRejected ||
         this is CloudChatHttpException && (status == 401 || code == "account_changed")
 
@@ -2780,15 +4067,35 @@ internal class MainCloudConversation(
         })
     }
 
-    private fun action(generating:Boolean=false,missing:String?=null,authenticating:Boolean=false,run:suspend Operation.()->Unit){
-        if(state.value.busy)return
-        val job=Operation(++serial);data.update{it.copy(busy=true,generating=generating,note="")}
-        work=scope.launch{
-            try{job.run()}catch(cancelled:CancellationException){throw cancelled}
-            catch(err:Exception){
-                if(job.current()){
-                    val failure=err as? CloudChatHttpException
-                    val status=failure?.status
+    private fun action(
+        generating: Boolean = false,
+        missing: String? = null,
+        authenticating: Boolean = false,
+        accountScope: Boolean = false,
+        cancellable: Boolean = false,
+        run: suspend Operation.() -> Unit
+    ) {
+        if (state.value.accountBusy || actionBusy) return
+        val job = Operation(++serial)
+        actionBusy = true
+        actionCancellable = cancellable
+        data.update {
+            it.copy(
+                busy = true,
+                accountBusy = accountScope,
+                generating = generating || currentTurn()?.running == true,
+                note = ""
+            )
+        }
+        work = scope.launch {
+            try {
+                job.run()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                if (job.current()) {
+                    val failure = err as? CloudChatHttpException
+                    val status = failure?.status
                     if (err.rejectsSession()) {
                         invalidateSession(authenticating)
                     } else if (authenticating && !state.value.connected) {
@@ -2801,25 +4108,39 @@ internal class MainCloudConversation(
                     } else if (state.value.restorePending) {
                         explain("暂时无法连接云端；已保留此设备的登录，可重试。")
                     } else {
-                        data.update{it.copy(accountRecall=null)}
-                        if(status==404&&failure.code=="not_found"&&missing!=null){
-                            if(remote?.id==missing){draft=null;accepted=null;acceptedRuns=mutableSetOf();deactivate()}
-                            data.update{it.copy(unresolved=draft!=null,threads=it.threads.filterNot{t->t.id==missing})}
+                        data.update { it.copy(accountRecall = null) }
+                        if (status == 404 && failure.code == "not_found" && missing != null) {
+                            deleteUnconfirmedThreadIds.remove(missing)
+                            threadTurns.remove(missing)?.job?.cancel()
+                            if (remote?.id == missing) deactivate()
+                            data.update {
+                                it.copy(
+                                    unresolved = currentTurn()?.unresolved == true,
+                                    threads = it.threads.filterNot { t -> t.id == missing },
+                                    runningThreadIds = runningThreadIdsSnapshot()
+                                )
+                            }
                         }
-                        if(status==409)data.update{it.copy(snapshotFresh=false)}
-                        explain(when {
-                            status == 400 && failure?.code == "invalid_password" -> "当前密码不正确，请检查后重试。"
-                            status == 400 -> "请检查输入内容或参数格式后重试。"
-                            status == 404 -> "找不到会话或模型，请刷新。"
-                            status == 409 -> "内容已变化，请刷新后重试。"
-                            status == 429 -> "操作过于频繁，请稍后重试。"
-                            status == 503 -> "服务暂不可用，请稍后重试。"
-                            status == 413 || status == 422 -> "消息超出模型可用长度，请缩短内容或减少附件。"
-                            else -> "暂时无法确认结果，请检查网络。"
-                        })
+                        if (status == 409) data.update { it.copy(snapshotFresh = false) }
+                        explain(formatActionError(err))
                     }
                 }
-            }finally{if(job.current())data.update{it.copy(busy=false,generating=false,threadLoading=false)}}
+            } finally {
+                if (job.current()) {
+                    actionBusy = false
+                    actionCancellable = false
+                    val activeTurn = currentTurn()
+                    data.update {
+                        it.copy(
+                            accountBusy = false,
+                            busy = activeTurn?.running == true,
+                            generating = activeTurn?.running == true,
+                            threadLoading = false,
+                            runningThreadIds = runningThreadIdsSnapshot()
+                        )
+                    }
+                }
+            }
         }
     }
 }

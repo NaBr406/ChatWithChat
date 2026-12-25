@@ -10,11 +10,15 @@ import cn.nabr.chatwithchat.data.cloud.CloudChatTlsTrust
 import cn.nabr.chatwithchat.data.cloud.CloudThreadCacheStore
 import cn.nabr.chatwithchat.data.cloud.MAIN_CLOUD_AVATAR_CACHE_FILE
 import cn.nabr.chatwithchat.data.cloud.MAIN_CLOUD_BOOTSTRAP_CACHE_FILE
+import cn.nabr.chatwithchat.data.cloud.MAIN_CLOUD_MEMORY_OVERVIEW_CACHE_FILE
+import cn.nabr.chatwithchat.data.cloud.MAIN_CLOUD_USAGE_CACHE_FILE
 import cn.nabr.chatwithchat.data.cloud.MainCloudBootstrapCacheStore
+import cn.nabr.chatwithchat.data.cloud.MainCloudMemoryCacheStore
 import cn.nabr.chatwithchat.data.cloud.MainCloudProfile
 import cn.nabr.chatwithchat.data.cloud.MAIN_CLOUD_PROFILE_FILE
 import cn.nabr.chatwithchat.data.cloud.MainCloudProfileStore
 import cn.nabr.chatwithchat.data.cloud.MainCloudSessionStore
+import cn.nabr.chatwithchat.data.cloud.MainCloudUsageCacheStore
 import cn.nabr.chatwithchat.data.cloud.RoomCloudThreadCacheBackend
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +42,12 @@ internal object MainCloudConversationHost {
             bootstrapCacheStore = MainCloudBootstrapCacheStore(
                 File(folder, MAIN_CLOUD_BOOTSTRAP_CACHE_FILE),
                 File(folder, MAIN_CLOUD_AVATAR_CACHE_FILE)
+            ),
+            memoryCacheStore = MainCloudMemoryCacheStore(
+                File(folder, MAIN_CLOUD_MEMORY_OVERVIEW_CACHE_FILE)
+            ),
+            usageCacheStore = MainCloudUsageCacheStore(
+                File(folder, MAIN_CLOUD_USAGE_CACHE_FILE)
             ),
             threadCacheStore = CloudThreadCacheStore(RoomCloudThreadCacheBackend(entry.cloudThreadCacheDao())),
             migrate = { owner, client, onProgress ->

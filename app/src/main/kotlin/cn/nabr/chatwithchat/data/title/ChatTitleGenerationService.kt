@@ -2,6 +2,8 @@ package cn.nabr.chatwithchat.data.title
 
 import cn.nabr.chatwithchat.data.context.ContextCompactionModelClient
 import cn.nabr.chatwithchat.data.database.entity.PlatformV2
+import cn.nabr.chatwithchat.data.usage.UsageCategory
+import cn.nabr.chatwithchat.data.usage.UsageLedgerRecorder
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 
@@ -27,7 +29,8 @@ import kotlinx.coroutines.withTimeout
  * platform's host.
  */
 class ChatTitleGenerationService(
-    private val modelClient: ContextCompactionModelClient
+    private val modelClient: ContextCompactionModelClient,
+    private val usageLedgerRecorder: UsageLedgerRecorder = UsageLedgerRecorder.NoOp
 ) {
 
     suspend fun generateTitle(platform: PlatformV2, turns: List<ChatTitleTurn>): String? {
@@ -51,7 +54,13 @@ class ChatTitleGenerationService(
             return null
         }
 
-        return response.getOrNull()?.content?.let { ChatTitlePrompt.parse(it) }
+        val outcome = response.getOrNull()
+        usageLedgerRecorder.recordActualProviderUsage(
+            providerUsage = outcome?.usage,
+            platform = platform,
+            category = UsageCategory.TITLE
+        )
+        return outcome?.content?.let { ChatTitlePrompt.parse(it) }
     }
 
     /**

@@ -106,7 +106,8 @@ internal suspend fun MainCloudConversation.prepareCloudTurn(
             displayed.cloudReasoning[model.id],
             skills,
             usePlatformCounter = displayed.contextCheckpoints,
-            includeTimezone = displayed.cloudScheduledTaskTools
+            includeTimezone = displayed.cloudScheduledTaskTools || displayed.temporalAwareness,
+            serverTemporalAwareness = displayed.temporalAwareness
         )
         val context = if (client == null) prompt else {
             if (!sameTarget()) return false
@@ -136,7 +137,7 @@ internal suspend fun MainCloudConversation.prepareCloudTurn(
         }
         sync?.stage(context, skills, versions)
         sent = submit(question, context)
-        if (!sent) sync?.forgetTurn()
+        if (!sent) sync?.forgetTurn(context)
         return sent
     } catch (cancel: CancellationException) {
         throw cancel

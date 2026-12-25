@@ -282,7 +282,9 @@ class ProviderSearchDecisionModelClient(
                 usage = ProviderUsage(
                     promptTokens = metadata.promptTokenCount,
                     completionTokens = (metadata.candidatesTokenCount ?: 0) + (metadata.thoughtsTokenCount ?: 0),
-                    totalTokens = metadata.totalTokenCount
+                    totalTokens = metadata.totalTokenCount,
+                    cachedContentTokenCount = metadata.cachedContentTokenCount,
+                    thoughtsTokenCount = metadata.thoughtsTokenCount
                 )
             }
             response.candidates?.firstOrNull()?.content?.parts?.forEach { part ->

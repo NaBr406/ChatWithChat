@@ -48,6 +48,10 @@ import cn.nabr.chatwithchat.presentation.ui.setting.McpServersScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.McpServersViewModel
 import cn.nabr.chatwithchat.presentation.ui.setting.ModelManagementScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.PlatformSettingScreen
+import cn.nabr.chatwithchat.presentation.ui.setting.SCHEDULED_TASK_SCOPE_CLOUD
+import cn.nabr.chatwithchat.presentation.ui.setting.SCHEDULED_TASK_SCOPE_LOCAL
+import cn.nabr.chatwithchat.presentation.ui.setting.ScheduledTaskDetailScreen
+import cn.nabr.chatwithchat.presentation.ui.setting.ScheduledTaskEditorScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.ScheduledTasksScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.SettingScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.SettingViewModelV2
@@ -55,6 +59,7 @@ import cn.nabr.chatwithchat.presentation.ui.setting.SkillsScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.StickerLibraryScreen
 import cn.nabr.chatwithchat.presentation.ui.setting.StickerLibraryViewModel
 import cn.nabr.chatwithchat.presentation.ui.setting.ToolSettingsScreen
+import cn.nabr.chatwithchat.presentation.ui.setting.UsageStatisticsScreen
 import cn.nabr.chatwithchat.presentation.ui.setup.SetupCompleteScreen
 import cn.nabr.chatwithchat.presentation.ui.setup.SetupPlatformListScreen
 import cn.nabr.chatwithchat.presentation.ui.setup.SetupPlatformTypeScreen
@@ -205,7 +210,14 @@ fun NavGraphBuilder.homeScreenNavigation(navController: NavHostController) {
                 onAddProvider = { navController.navigate(Route.ADD_PLATFORM) },
                 onCloudChat = { navController.navigateToChatRoom(0, emptyList(), cloudRoom = true) },
                 onAccount = { navController.navigate(Route.ACCOUNT) },
-                onManageModels = { navController.navigate(Route.MODEL_MANAGEMENT) }
+                onManageModels = { navController.navigate(Route.MODEL_MANAGEMENT) },
+                onOpenRecommendationCreate = { recId ->
+                    navController.navigateToScheduledTaskEditor(
+                        SCHEDULED_TASK_SCOPE_CLOUD,
+                        taskId = null,
+                        recommendationId = recId
+                    )
+                }
             )
         }
     }
@@ -254,6 +266,31 @@ internal fun NavHostController.navigateToChatRoom(
 private fun NavHostController.navigateToAttachmentPreview(filePath: String) {
     // 路径带 `/`，只能进 query 参数；读取端跟本文件其他参数一样再 Uri.decode 一次。
     navigate(Route.ATTACHMENT_PREVIEW.replace(oldValue = "{path}", newValue = Uri.encode(filePath))) {
+        launchSingleTop = true
+    }
+}
+
+private fun NavHostController.navigateToScheduledTaskDetail(scopeType: String, taskId: String) {
+    navigate(
+        Route.SCHEDULED_TASK_DETAIL
+            .replace("{scope}", scopeType)
+            .replace("{taskId}", Uri.encode(taskId))
+    ) {
+        launchSingleTop = true
+    }
+}
+
+private fun NavHostController.navigateToScheduledTaskEditor(
+    scopeType: String,
+    taskId: String?,
+    recommendationId: String? = null
+) {
+    navigate(
+        Route.SCHEDULED_TASK_EDITOR
+            .replace("{scope}", scopeType)
+            .replace("{taskId}", Uri.encode(taskId.orEmpty()))
+            .replace("{recommendationId}", Uri.encode(recommendationId.orEmpty()))
+    ) {
         launchSingleTop = true
     }
 }
@@ -324,8 +361,12 @@ fun NavGraphBuilder.chatScreenNavigation(navController: NavHostController) {
                 chatViewModel = chatViewModel,
                 onAccount = { navController.navigate(Route.ACCOUNT) },
                 onNewConversation = { option ->
+                    chatViewModel.cloudConversation.leaveConversation()
                     if (!option.isCloud) home.updateLastSelectedModel(option.platformUid, option.model)
                     navController.popBackStack(Route.CHAT_LIST, false)
+                },
+                onEditScheduledTask = { taskId ->
+                    navController.navigateToScheduledTaskEditor(SCHEDULED_TASK_SCOPE_LOCAL, taskId)
                 },
                 onBackAction = openDrawer,
                 navigationIcon = Icons.Rounded.Menu,
@@ -387,6 +428,7 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
                 },
                 onNavigateToModelManagement = { navController.navigate(Route.MODEL_MANAGEMENT) },
                 onNavigateToToolSettings = { navController.navigate(Route.TOOL_SETTINGS) },
+                onNavigateToUsageStatistics = { navController.navigate(Route.USAGE_STATISTICS) },
                 onNavigateToMemory = { navController.navigate(Route.MEMORY) },
                 onNavigateToStickerLibrary = { navController.navigate(Route.STICKER_LIBRARY) },
                 onNavigateToSkills = { navController.navigate(Route.SKILLS) },
@@ -402,6 +444,11 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
             val settingViewModel: SettingViewModelV2 = hiltViewModel(parentEntry)
             ToolSettingsScreen(
                 settingViewModel = settingViewModel,
+                onNavigationClick = { navController.navigateUp() }
+            )
+        }
+        composable(Route.USAGE_STATISTICS) {
+            UsageStatisticsScreen(
                 onNavigationClick = { navController.navigateUp() }
             )
         }
@@ -510,7 +557,75 @@ fun NavGraphBuilder.settingNavigation(navController: NavHostController) {
             ScheduledTasksScreen(
                 onBack = { navController.navigateUp() },
                 openNewChat = { navController.navigateToChatRoom(chatRoomId = 0, enabledPlatforms = emptyList()) },
+                openChat = { navController.navigateToChatRoom(it, emptyList()) },
+                openCloudChat = { navController.navigateToChatRoom(0, emptyList(), cloudRoom = true) },
+                onOpenCloudTaskCreate = {
+                    navController.navigateToScheduledTaskEditor(SCHEDULED_TASK_SCOPE_CLOUD, null)
+                },
+                onOpenCloudRecommendationCreate = { recId ->
+                    navController.navigateToScheduledTaskEditor(SCHEDULED_TASK_SCOPE_CLOUD, null, recId)
+                },
+                onOpenCloudTaskDetail = { taskId ->
+                    navController.navigateToScheduledTaskDetail(SCHEDULED_TASK_SCOPE_CLOUD, taskId)
+                },
+                onOpenCloudTaskEditor = { taskId ->
+                    navController.navigateToScheduledTaskEditor(SCHEDULED_TASK_SCOPE_CLOUD, taskId)
+                },
+                onOpenLocalTaskDetail = { taskId ->
+                    navController.navigateToScheduledTaskDetail(SCHEDULED_TASK_SCOPE_LOCAL, taskId)
+                },
+                onOpenLocalTaskEditor = { taskId ->
+                    navController.navigateToScheduledTaskEditor(SCHEDULED_TASK_SCOPE_LOCAL, taskId)
+                },
+                onOpenModelManagement = { navController.navigate(Route.MODEL_MANAGEMENT) }
+            )
+        }
+        composable(
+            Route.SCHEDULED_TASK_DETAIL,
+            arguments = listOf(
+                navArgument("scope") { type = NavType.StringType },
+                navArgument("taskId") { type = NavType.StringType }
+            )
+        ) { backStackEntry ->
+            val scopeType = backStackEntry.arguments?.getString("scope").orEmpty()
+            val taskId = Uri.decode(backStackEntry.arguments?.getString("taskId").orEmpty())
+            ScheduledTaskDetailScreen(
+                scopeType = scopeType,
+                taskId = taskId,
+                onBack = { navController.navigateUp() },
+                onEditCloudTask = { id ->
+                    navController.navigateToScheduledTaskEditor(SCHEDULED_TASK_SCOPE_CLOUD, id)
+                },
+                onEditLocalTask = { id ->
+                    navController.navigateToScheduledTaskEditor(SCHEDULED_TASK_SCOPE_LOCAL, id)
+                },
                 openChat = { navController.navigateToChatRoom(it, emptyList()) }
+            )
+        }
+        composable(
+            Route.SCHEDULED_TASK_EDITOR,
+            arguments = listOf(
+                navArgument("scope") { type = NavType.StringType },
+                navArgument("taskId") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                },
+                navArgument("recommendationId") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                }
+            )
+        ) { backStackEntry ->
+            val scopeType = backStackEntry.arguments?.getString("scope").orEmpty()
+            val taskId = Uri.decode(backStackEntry.arguments?.getString("taskId").orEmpty())
+                .takeIf { it.isNotBlank() }
+            val recommendationId = Uri.decode(backStackEntry.arguments?.getString("recommendationId").orEmpty())
+                .takeIf { it.isNotBlank() }
+            ScheduledTaskEditorScreen(
+                scopeType = scopeType,
+                taskId = taskId,
+                recommendationId = recommendationId,
+                onBack = { navController.navigateUp() }
             )
         }
         composable(Route.SKILLS) {

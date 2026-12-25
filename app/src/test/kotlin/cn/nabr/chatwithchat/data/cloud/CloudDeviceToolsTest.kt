@@ -351,5 +351,35 @@ class CloudDeviceToolsTest {
 
         val autoOff = cloudTools.declarations(ToolEnablementOverrides(), extended = true, auto = false, stickers = false, cloudScheduledTasks = true)
         assertFalse(autoOff.any { it.startsWith("cloud:") })
+
+        val withMemory = cloudTools.declarations(
+            ToolEnablementOverrides(),
+            extended = true,
+            auto = true,
+            stickers = false,
+            cloudScheduledTasks = false,
+            cloudMemoryTools = true
+        )
+        assertTrue("cloud:search_memory" in withMemory)
+
+        val memoryDisabled = cloudTools.declarations(
+            ToolEnablementOverrides().withOverride("search_memory", false),
+            extended = true,
+            auto = true,
+            stickers = false,
+            cloudScheduledTasks = false,
+            cloudMemoryTools = true
+        )
+        assertFalse("cloud:search_memory" in memoryDisabled)
+
+        val memoryAutoOff = cloudTools.declarations(
+            ToolEnablementOverrides(),
+            extended = true,
+            auto = false,
+            stickers = false,
+            cloudScheduledTasks = false,
+            cloudMemoryTools = true
+        )
+        assertFalse("cloud:search_memory" in memoryAutoOff)
     }
 }

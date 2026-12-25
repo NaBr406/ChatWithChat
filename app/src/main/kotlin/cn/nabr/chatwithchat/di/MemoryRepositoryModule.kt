@@ -43,6 +43,7 @@ import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceWorkEnqueuer
 import cn.nabr.chatwithchat.data.memory.MemoryMaintenanceWorkScheduler
 import cn.nabr.chatwithchat.data.memory.MemoryModelDependencyNotifier
 import cn.nabr.chatwithchat.data.memory.MemoryModelResolver
+import cn.nabr.chatwithchat.data.usage.UsageLedgerRecorder
 import cn.nabr.chatwithchat.data.memory.SchedulerMemoryModelDependencyNotifier
 import cn.nabr.chatwithchat.data.memory.MemoryMutationCoordinator
 import cn.nabr.chatwithchat.data.memory.MemoryMutationRecoveryService
@@ -546,8 +547,15 @@ object MemoryRepositoryModule {
         openAIAPI: OpenAIAPI,
         anthropicAPI: AnthropicAPI,
         googleAPI: GoogleAPI,
-        memoryActivityLogger: MemoryActivityLogger
-    ): MemoryIntelligence = LlmMemoryIntelligence(openAIAPI, anthropicAPI, googleAPI, memoryActivityLogger)
+        memoryActivityLogger: MemoryActivityLogger,
+        usageLedgerRecorder: UsageLedgerRecorder
+    ): MemoryIntelligence = LlmMemoryIntelligence(
+        openAIAPI = openAIAPI,
+        anthropicAPI = anthropicAPI,
+        googleAPI = googleAPI,
+        activityLogger = memoryActivityLogger,
+        usageLedgerRecorder = usageLedgerRecorder
+    )
 
     @Provides
     @Singleton

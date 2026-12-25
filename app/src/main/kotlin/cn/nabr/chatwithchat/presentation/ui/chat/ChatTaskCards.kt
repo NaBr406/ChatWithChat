@@ -15,14 +15,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Schedule
@@ -30,7 +27,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,7 +54,6 @@ import cn.nabr.chatwithchat.presentation.common.AppleRed
 import cn.nabr.chatwithchat.presentation.common.HigActionDialog
 import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextButtonColors
-import cn.nabr.chatwithchat.presentation.common.settingsTextFieldColors
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -69,6 +64,7 @@ import java.util.Date
 internal fun WithConversationTaskHeader(
     chatId: Int,
     viewModel: ChatTasksViewModel? = null,
+    onEditTask: (String) -> Unit = {},
     content: @Composable ((@Composable () -> Unit)?) -> Unit
 ) {
     val taskViewModel = if (chatId > 0) viewModel ?: hiltViewModel<ChatTasksViewModel>() else null
@@ -81,7 +77,7 @@ internal fun WithConversationTaskHeader(
         emptyList()
     }
     val header: (@Composable () -> Unit)? = if (taskViewModel != null && tasks.isNotEmpty()) {
-        { key(chatId) { ConversationTaskHeader(tasks, taskViewModel) } }
+        { key(chatId) { ConversationTaskHeader(tasks, taskViewModel, onEditTask) } }
     } else {
         null
     }
@@ -89,7 +85,11 @@ internal fun WithConversationTaskHeader(
 }
 
 @Composable
-private fun ConversationTaskHeader(tasks: List<ChatScheduledTask>, viewModel: ChatTasksViewModel) {
+private fun ConversationTaskHeader(
+    tasks: List<ChatScheduledTask>,
+    viewModel: ChatTasksViewModel,
+    onEditTask: (String) -> Unit
+) {
     var isExpanded by rememberSaveable { mutableStateOf(false) }
     val orderedTasks = remember(tasks) { tasks.sortedBy { it.nextRunAt ?: Long.MAX_VALUE } }
     val task = orderedTasks.first()
@@ -161,7 +161,7 @@ private fun ConversationTaskHeader(tasks: List<ChatScheduledTask>, viewModel: Ch
                         }
                         Text(taskNextRun(entry), style = MaterialTheme.typography.bodySmall, color = colors.secondaryLabel)
                         entry.lastStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.secondaryLabel) }
-                        TaskDetails(entry, viewModel)
+                        TaskDetails(entry, viewModel, onEdit = { onEditTask(entry.taskId) })
                     }
                 }
             }
@@ -228,15 +228,15 @@ internal fun taskNextRun(task: ChatScheduledTask): String {
 @Composable
 private fun TaskDetails(
     task: ChatScheduledTask,
-    viewModel: ChatTasksViewModel
+    viewModel: ChatTasksViewModel,
+    onEdit: () -> Unit
 ) {
-    var editing by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     Column {
         Text(task.schedule + " · " + task.zoneId, style = MaterialTheme.typography.labelMedium)
         Text(task.prompt, Modifier.padding(vertical = 8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            TextButton(enabled = task.chatId != null, onClick = { editing = true }, colors = settingsTextButtonColors()) {
+            TextButton(enabled = task.chatId != null, onClick = onEdit, colors = settingsTextButtonColors()) {
                 Text(stringResource(R.string.edit))
             }
             TextButton(enabled = task.chatId != null, onClick = { viewModel.toggle(task) }, colors = settingsTextButtonColors()) {
@@ -244,48 +244,6 @@ private fun TaskDetails(
             }
             TextButton(onClick = { deleting = true }, colors = settingsTextButtonColors()) {
                 Text(stringResource(R.string.delete), color = AppleRed)
-            }
-        }
-    }
-    if (editing) {
-        var prompt by rememberSaveable { mutableStateOf(task.prompt) }
-        var schedule by rememberSaveable { mutableStateOf(task.schedule) }
-        val textFieldColors = settingsTextFieldColors()
-        HigActionDialog(
-            title = task.title,
-            message = null,
-            primaryActionLabel = stringResource(R.string.save),
-            onPrimaryAction = { viewModel.edit(task, prompt, schedule) { editing = false } },
-            onDismissRequest = { editing = false },
-            secondaryActionLabel = stringResource(R.string.cancel),
-            onSecondaryAction = { editing = false },
-            isPrimaryActionEnabled = prompt.isNotBlank() && schedule.isNotBlank(),
-            maxWidth = 400.dp
-        ) {
-            Spacer(modifier = Modifier.height(14.dp))
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = prompt,
-                    onValueChange = { prompt = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 8,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = textFieldColors,
-                    label = { Text(stringResource(R.string.task_prompt)) }
-                )
-                OutlinedTextField(
-                    value = schedule,
-                    onValueChange = { schedule = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = textFieldColors,
-                    label = { Text(stringResource(R.string.task_schedule)) },
-                    supportingText = { Text(stringResource(R.string.task_schedule_examples)) }
-                )
             }
         }
     }

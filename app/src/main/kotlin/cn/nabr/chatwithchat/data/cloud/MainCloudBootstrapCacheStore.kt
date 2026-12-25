@@ -36,7 +36,13 @@ internal data class CloudCapabilitiesCache(
     val continuationAvailable: Boolean? = null,
     val accountRecallAvailable: Boolean = false,
     val accountMemoryControls: Boolean = false,
+    val accountMemoryOverviewAvailable: Boolean = false,
+    val accountUsageAvailable: Boolean = false,
+    val autoTitleAvailable: Boolean = false,
     val cloudScheduledTaskTools: Boolean = false,
+    val cloudMemoryTools: Boolean = false,
+    val taskRecommendationsAvailable: Boolean = false,
+    val scheduledTaskEndAtAvailable: Boolean = false,
     val runInputMaxUtf8Bytes: Int? = null
 )
 
@@ -62,7 +68,9 @@ internal data class CloudBootstrapCache(
     val selectedCloudModelId: String? = null,
     val selectedCloudModelIds: List<String> = emptyList(),
     val cloudReasoning: Map<String, String> = emptyMap(),
-    val skillLibraryJson: String? = null
+    val skillLibraryJson: String? = null,
+    val taskRecommendationSettings: CloudTaskRecommendationSettings? = null,
+    val taskRecommendations: List<CloudTaskRecommendation> = emptyList()
 ) {
     fun valid(): Boolean =
         schemaVersion == CURRENT_SCHEMA_VERSION &&

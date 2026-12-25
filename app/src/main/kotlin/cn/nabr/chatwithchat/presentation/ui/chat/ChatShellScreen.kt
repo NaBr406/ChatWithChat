@@ -305,6 +305,7 @@ fun ChatShellScreen(
                     },
                     onClearSearch = homeViewModel::disableSearchMode,
                     onNewChatClick = {
+                        session.leaveConversation()
                         closeDrawer()
                         onNewConversation()
                     },
@@ -325,7 +326,7 @@ fun ChatShellScreen(
                             id = thread.id,
                             title = thread.title,
                             archived = thread.archived,
-                            running = cloud.generating && cloud.conversationId == thread.id,
+                            running = thread.id in cloud.runningThreadIds || (cloud.generating && cloud.conversationId == thread.id),
                             updatedAt = thread.updatedAt
                         )
                     },
@@ -354,13 +355,15 @@ fun ChatShellScreen(
                     onCloudClick = open@{ id ->
                         val current = session.state.value
                         if ((!current.connected && !current.cacheHydrated) || current.accountEpoch != cloud.accountEpoch || current.threads.none { it.id == id }) return@open
-                        if (current.conversationId != id && (current.busy || current.unresolved || current.deleteUnconfirmed)) {
-                            Toast.makeText(context, "请等待当前操作结束或核对发送结果", Toast.LENGTH_SHORT).show()
+                        if (current.accountBusy) {
+                            Toast.makeText(context, "请等待当前账号操作结束", Toast.LENGTH_SHORT).show()
                             return@open
                         }
                         closeDrawer()
                         session.selectCloud()
-                        if (current.conversationId != id || (!current.snapshotFresh && current.connected)) session.openThread(id)
+                        if (current.conversationId != id || (!current.snapshotFresh && current.connected && !current.generating && !current.unresolved)) {
+                            session.openThread(id)
+                        }
                         onCloudChat()
                     },
                     onChatClick = { chatRoom ->

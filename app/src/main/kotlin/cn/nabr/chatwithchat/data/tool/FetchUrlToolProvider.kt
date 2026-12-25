@@ -25,8 +25,8 @@ class FetchUrlToolProvider(
 
     override val securityPolicy: ToolSecurityPolicy = ToolSecurityPolicy.ReadOnlyPublic
     override val policy: ToolPolicy = ToolPolicy(
-        maxCallsPerRequest = 2,
-        maxCallsPerChat = 4,
+        maxCallsPerRequest = 8,
+        maxCallsPerChat = 24,
         maxCallsPerRequestErrorKey = "max_fetched_urls_per_request",
         maxCallsPerChatErrorKey = "max_fetched_urls_per_chat"
     )

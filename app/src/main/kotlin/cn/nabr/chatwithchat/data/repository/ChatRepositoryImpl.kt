@@ -129,6 +129,8 @@ import cn.nabr.chatwithchat.data.prompt.CoreSystemPrompt
 import cn.nabr.chatwithchat.data.richcontent.RichContentPromptBuilder
 import cn.nabr.chatwithchat.data.sticker.StickerPresentationArtifact
 import cn.nabr.chatwithchat.data.sticker.toMessageStickerRef
+import cn.nabr.chatwithchat.data.temporal.TemporalAwareness
+import cn.nabr.chatwithchat.data.temporal.TemporalConversationPlan
 import cn.nabr.chatwithchat.data.textskill.ChatRequestContext
 import cn.nabr.chatwithchat.data.textskill.TextSkillInvocationSnapshot
 import cn.nabr.chatwithchat.data.token.TokenCacheStatus
@@ -172,6 +174,9 @@ import cn.nabr.chatwithchat.data.tool.supersedesWebSearchShortcut
 import cn.nabr.chatwithchat.data.tool.toolLimitErrorCodeOrNull
 import cn.nabr.chatwithchat.data.tool.toolProtocolJson
 import cn.nabr.chatwithchat.data.tool.toolSelectionPriorityRules
+import cn.nabr.chatwithchat.data.usage.UsageCategory
+import cn.nabr.chatwithchat.data.usage.UsageLedgerRecorder
+import cn.nabr.chatwithchat.data.usage.UsageStatus
 import cn.nabr.chatwithchat.data.visual.VisualAssetGarbageCollector
 import cn.nabr.chatwithchat.data.visual.VisualAssetRepository
 import cn.nabr.chatwithchat.data.websearch.SearchDecision
@@ -186,6 +191,8 @@ import cn.nabr.chatwithchat.util.stripAssistantErrorNote
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException
+import java.time.Clock
+import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -245,7 +252,9 @@ class ChatRepositoryImpl @Inject constructor(
     private val openAINativeCompactionService: OpenAINativeCompactionService? = null,
     private val textSkillDao: TextSkillDao? = null,
     private val visualAssetRepository: VisualAssetRepository? = null,
-    private val visualAssetGarbageCollector: VisualAssetGarbageCollector? = null
+    private val visualAssetGarbageCollector: VisualAssetGarbageCollector? = null,
+    private val clock: Clock = Clock.systemDefaultZone(),
+    private val usageLedgerRecorder: UsageLedgerRecorder = UsageLedgerRecorder.NoOp
 ) : ChatRepository {
 
     private fun isImageFile(extension: String): Boolean = extension in setOf("jpg", "jpeg", "png", "gif", "bmp", "webp", "tiff", "svg")
@@ -354,7 +363,14 @@ class ChatRepositoryImpl @Inject constructor(
             }
             .orEmpty()
         return if (activeToolDefinitions.isEmpty()) {
-            completeChatByProvider(userMessages, assistantMessages, platform, providerContextPrompt, reasoningMode)
+            completeChatByProvider(
+                userMessages,
+                assistantMessages,
+                platform,
+                providerContextPrompt,
+                reasoningMode,
+                scheduledExecution = requestContext.scheduledExecution
+            )
         } else if (platform.toolCallStrategy == ToolCallStrategy.JSON) {
             completeChatWithToolLoopFallback(
                 userMessages,
@@ -362,7 +378,8 @@ class ChatRepositoryImpl @Inject constructor(
                 platform,
                 providerContextPrompt,
                 reasoningMode,
-                activeToolDefinitions
+                activeToolDefinitions,
+                scheduledExecution = requestContext.scheduledExecution
             )
         } else {
             when (platform.requestClientType) {
@@ -372,7 +389,8 @@ class ChatRepositoryImpl @Inject constructor(
                     platform,
                     providerContextPrompt,
                     reasoningMode,
-                    activeToolDefinitions
+                    activeToolDefinitions,
+                    scheduledExecution = requestContext.scheduledExecution
                 )
                 ClientType.ANTHROPIC -> completeChatWithAnthropicNativeToolLoop(
                     userMessages,
@@ -380,7 +398,8 @@ class ChatRepositoryImpl @Inject constructor(
                     platform,
                     providerContextPrompt,
                     reasoningMode,
-                    activeToolDefinitions
+                    activeToolDefinitions,
+                    scheduledExecution = requestContext.scheduledExecution
                 )
                 ClientType.GOOGLE -> completeChatWithGoogleNativeToolLoop(
                     userMessages,
@@ -388,7 +407,8 @@ class ChatRepositoryImpl @Inject constructor(
                     platform,
                     providerContextPrompt,
                     reasoningMode,
-                    activeToolDefinitions
+                    activeToolDefinitions,
+                    scheduledExecution = requestContext.scheduledExecution
                 )
                 else -> completeChatWithOpenAIChatCompletionsNativeToolLoop(
                     userMessages,
@@ -396,7 +416,8 @@ class ChatRepositoryImpl @Inject constructor(
                     platform,
                     providerContextPrompt,
                     reasoningMode,
-                    activeToolDefinitions
+                    activeToolDefinitions,
+                    scheduledExecution = requestContext.scheduledExecution
                 )
             }
         }
@@ -448,7 +469,8 @@ class ChatRepositoryImpl @Inject constructor(
         extraPrompt: String? = null,
         emitEstimatedUsageWithoutOutput: Boolean = false,
         conversationSnapshot: ProviderConversationSnapshot? = null,
-        includeRichContentPrompt: Boolean = true
+        includeRichContentPrompt: Boolean = true,
+        scheduledExecution: Boolean = false
     ): Flow<ApiState> = when (platform.requestClientType) {
         ClientType.OPENAI -> {
             // Use Responses API for OpenAI (supports reasoning/thinking)
@@ -461,7 +483,8 @@ class ChatRepositoryImpl @Inject constructor(
                 extraPrompt,
                 emitEstimatedUsageWithoutOutput,
                 conversationSnapshot,
-                includeRichContentPrompt
+                includeRichContentPrompt,
+                scheduledExecution
             )
         }
 
@@ -475,7 +498,8 @@ class ChatRepositoryImpl @Inject constructor(
                 extraPrompt,
                 emitEstimatedUsageWithoutOutput,
                 conversationSnapshot,
-                includeRichContentPrompt
+                includeRichContentPrompt,
+                scheduledExecution
             )
         }
 
@@ -490,7 +514,8 @@ class ChatRepositoryImpl @Inject constructor(
                 extraPrompt,
                 emitEstimatedUsageWithoutOutput,
                 conversationSnapshot,
-                includeRichContentPrompt
+                includeRichContentPrompt,
+                scheduledExecution
             )
         }
 
@@ -504,7 +529,8 @@ class ChatRepositoryImpl @Inject constructor(
                 extraPrompt,
                 emitEstimatedUsageWithoutOutput,
                 conversationSnapshot,
-                includeRichContentPrompt
+                includeRichContentPrompt,
+                scheduledExecution
             )
         }
 
@@ -518,7 +544,8 @@ class ChatRepositoryImpl @Inject constructor(
                 extraPrompt,
                 emitEstimatedUsageWithoutOutput,
                 conversationSnapshot,
-                includeRichContentPrompt
+                includeRichContentPrompt,
+                scheduledExecution
             )
         }
     }
@@ -531,11 +558,12 @@ class ChatRepositoryImpl @Inject constructor(
         reasoningMode: ReasoningMode,
         activeToolDefinitions: List<ToolDefinition>,
         conversationSnapshot: ProviderConversationSnapshot? = null,
-        priorSearchDecisionExecution: SearchDecisionExecution? = null
+        priorSearchDecisionExecution: SearchDecisionExecution? = null,
+        scheduledExecution: Boolean = false
     ): Flow<ApiState> = flow {
         emit(ApiState.Loading)
         val frozenConversationSnapshot = conversationSnapshot ?: withContext(Dispatchers.Default) {
-            buildProviderConversationSnapshot(userMessages, assistantMessages, platform)
+            buildProviderConversationSnapshot(userMessages, assistantMessages, platform, scheduledExecution)
         }
         val searchDecisionExecution = priorSearchDecisionExecution ?: executeSearchDecisionIfNeeded(
             userMessages = userMessages,
@@ -814,6 +842,12 @@ class ChatRepositoryImpl @Inject constructor(
             )
         }.getOrNull() ?: return null
         if (outcome.wasRequested) {
+            usageLedgerRecorder.recordActual(
+                usage = outcome.usage,
+                platform = platform,
+                category = UsageCategory.TOOL,
+                chatId = userMessages.approvalChatId()
+            )
             recordSystemPrompt(
                 context = promptTraceContext(userMessages, platform),
                 stage = PromptTraceStage.SEARCH_DECISION,
@@ -1089,7 +1123,8 @@ class ChatRepositoryImpl @Inject constructor(
         platform: PlatformV2,
         memoryPrompt: String?,
         reasoningMode: ReasoningMode,
-        activeToolDefinitions: List<ToolDefinition>
+        activeToolDefinitions: List<ToolDefinition>,
+        scheduledExecution: Boolean = false
     ): Flow<ApiState> = flow {
         emit(ApiState.Loading)
         val traceContext = promptTraceContext(userMessages, platform)
@@ -1102,14 +1137,18 @@ class ChatRepositoryImpl @Inject constructor(
         )
 
         val conversationSnapshot = withContext(Dispatchers.Default) {
-            buildProviderConversationSnapshot(userMessages, assistantMessages, platform)
+            buildProviderConversationSnapshot(userMessages, assistantMessages, platform, scheduledExecution)
         }
         val nativeExchange = nativeCompactionExchangeFor(userMessages, platform, conversationSnapshot)
         val prepared = withContext(Dispatchers.Default) {
-            val inputMessages = buildResponsesInputMessages(conversationSnapshot.context.turns, platform.uid)
+            val inputMessages = buildResponsesInputMessages(
+                conversationSnapshot.context.turns,
+                platform.uid,
+                conversationSnapshot.temporalPlan
+            )
             val instructions = chatSystemPrompt(
                 platform.systemPrompt,
-                conversationSnapshot.runtimeContextPrompt,
+                null,
                 memoryPrompt,
                 conversationSnapshot.context.summary,
                 openAINativeToolInstruction(toolScope.definitions, toolLoopOrchestrator.configuration)
@@ -1523,7 +1562,14 @@ class ChatRepositoryImpl @Inject constructor(
                 outputText = outputText.toString().ifBlank { events.joinToString(separator = "\n") },
                 platform = platform,
                 label = label
-            )
+            ).also { roundUsage ->
+                usageLedgerRecorder.recordActual(
+                    usage = roundUsage,
+                    platform = platform,
+                    category = if (events.hasFunctionCallOutputItem()) UsageCategory.TOOL else UsageCategory.CHAT,
+                    status = if (errorMessage != null) UsageStatus.FAILED else UsageStatus.SUCCEEDED
+                )
+            }
         )
     }
 
@@ -1533,7 +1579,8 @@ class ChatRepositoryImpl @Inject constructor(
         platform: PlatformV2,
         memoryPrompt: String?,
         reasoningMode: ReasoningMode,
-        activeToolDefinitions: List<ToolDefinition>
+        activeToolDefinitions: List<ToolDefinition>,
+        scheduledExecution: Boolean = false
     ): Flow<ApiState> = flow {
         emit(ApiState.Loading)
         val traceContext = promptTraceContext(userMessages, platform)
@@ -1545,7 +1592,7 @@ class ChatRepositoryImpl @Inject constructor(
             }
         )
         val conversationSnapshot = withContext(Dispatchers.Default) {
-            buildProviderConversationSnapshot(userMessages, assistantMessages, platform)
+            buildProviderConversationSnapshot(userMessages, assistantMessages, platform, scheduledExecution)
         }
 
         val searchDecisionExecution = executeSearchDecisionIfNeeded(
@@ -1591,11 +1638,12 @@ class ChatRepositoryImpl @Inject constructor(
                 conversationSnapshot.context.turns,
                 chatSystemPrompt(
                     platform.systemPrompt,
-                    conversationSnapshot.runtimeContextPrompt,
+                    null,
                     memoryPrompt,
                     conversationSnapshot.context.summary,
                     openAINativeToolInstruction(toolScope.definitions, toolLoopOrchestrator.configuration)
-                )
+                ),
+                conversationSnapshot.temporalPlan
             )
             fun requestFor(mode: ReasoningMode): OpenAIChatCompletionsNativeToolRequest {
                 val reasoningParameters = mapReasoningMode(platform, mode)
@@ -1934,7 +1982,14 @@ class ChatRepositoryImpl @Inject constructor(
                 outputText = outputText.toString().ifBlank { chunks.joinToString(separator = "\n") },
                 platform = platform,
                 label = label
-            )
+            ).also { roundUsage ->
+                usageLedgerRecorder.recordActual(
+                    usage = roundUsage,
+                    platform = platform,
+                    category = if (chunks.hasFinishReason(OPENAI_FINISH_REASON_TOOL_CALLS)) UsageCategory.TOOL else UsageCategory.CHAT,
+                    status = if (errorMessage != null) UsageStatus.FAILED else UsageStatus.SUCCEEDED
+                )
+            }
         )
     }
 
@@ -1999,7 +2054,8 @@ class ChatRepositoryImpl @Inject constructor(
         platform: PlatformV2,
         memoryPrompt: String?,
         reasoningMode: ReasoningMode,
-        activeToolDefinitions: List<ToolDefinition>
+        activeToolDefinitions: List<ToolDefinition>,
+        scheduledExecution: Boolean = false
     ): Flow<ApiState> = flow {
         emit(ApiState.Loading)
         val traceContext = promptTraceContext(userMessages, platform)
@@ -2011,7 +2067,7 @@ class ChatRepositoryImpl @Inject constructor(
             }
         )
         val conversationSnapshot = withContext(Dispatchers.Default) {
-            buildProviderConversationSnapshot(userMessages, assistantMessages, platform)
+            buildProviderConversationSnapshot(userMessages, assistantMessages, platform, scheduledExecution)
         }
 
         val searchDecisionExecution = executeSearchDecisionIfNeeded(
@@ -2052,10 +2108,14 @@ class ChatRepositoryImpl @Inject constructor(
         }
 
         val prepared = withContext(Dispatchers.Default) {
-            val messages = buildAnthropicInputMessages(conversationSnapshot.context.turns, platform.uid)
+            val messages = buildAnthropicInputMessages(
+                conversationSnapshot.context.turns,
+                platform.uid,
+                conversationSnapshot.temporalPlan
+            )
             val systemPrompt = chatSystemPrompt(
                 platform.systemPrompt,
-                conversationSnapshot.runtimeContextPrompt,
+                null,
                 memoryPrompt,
                 conversationSnapshot.context.summary,
                 openAINativeToolInstruction(toolScope.definitions, toolLoopOrchestrator.configuration)
@@ -2387,7 +2447,14 @@ class ChatRepositoryImpl @Inject constructor(
                 outputText = outputText.toString().ifBlank { chunks.joinToString(separator = "\n") },
                 platform = platform,
                 label = label
-            )
+            ).also { roundUsage ->
+                usageLedgerRecorder.recordActual(
+                    usage = roundUsage,
+                    platform = platform,
+                    category = if (chunks.hasStopReason(StopReason.TOOL_USE)) UsageCategory.TOOL else UsageCategory.CHAT,
+                    status = if (errorMessage != null) UsageStatus.FAILED else UsageStatus.SUCCEEDED
+                )
+            }
         )
     }
 
@@ -2397,7 +2464,8 @@ class ChatRepositoryImpl @Inject constructor(
         platform: PlatformV2,
         memoryPrompt: String?,
         reasoningMode: ReasoningMode,
-        activeToolDefinitions: List<ToolDefinition>
+        activeToolDefinitions: List<ToolDefinition>,
+        scheduledExecution: Boolean = false
     ): Flow<ApiState> = flow {
         emit(ApiState.Loading)
         val traceContext = promptTraceContext(userMessages, platform)
@@ -2409,7 +2477,7 @@ class ChatRepositoryImpl @Inject constructor(
             }
         )
         val conversationSnapshot = withContext(Dispatchers.Default) {
-            buildProviderConversationSnapshot(userMessages, assistantMessages, platform)
+            buildProviderConversationSnapshot(userMessages, assistantMessages, platform, scheduledExecution)
         }
 
         val searchDecisionExecution = executeSearchDecisionIfNeeded(
@@ -2450,10 +2518,14 @@ class ChatRepositoryImpl @Inject constructor(
         }
 
         val prepared = withContext(Dispatchers.Default) {
-            val contents = buildGoogleContents(conversationSnapshot.context.turns, platform.uid)
+            val contents = buildGoogleContents(
+                conversationSnapshot.context.turns,
+                platform.uid,
+                conversationSnapshot.temporalPlan
+            )
             val systemInstruction = chatSystemPrompt(
                 platform.systemPrompt,
-                conversationSnapshot.runtimeContextPrompt,
+                null,
                 memoryPrompt,
                 conversationSnapshot.context.summary,
                 openAINativeToolInstruction(toolScope.definitions, toolLoopOrchestrator.configuration)
@@ -2792,7 +2864,17 @@ class ChatRepositoryImpl @Inject constructor(
                 outputText = outputText.toString().ifBlank { responses.joinToString(separator = "\n") },
                 platform = platform,
                 label = label
-            )
+            ).also { roundUsage ->
+                val hasFunctionCall = responses.any { r ->
+                    r.candidates.orEmpty().any { c -> c.content.parts.any { it.functionCall != null } }
+                }
+                usageLedgerRecorder.recordActual(
+                    usage = roundUsage,
+                    platform = platform,
+                    category = if (hasFunctionCall) UsageCategory.TOOL else UsageCategory.CHAT,
+                    status = if (errorMessage != null) UsageStatus.FAILED else UsageStatus.SUCCEEDED
+                )
+            }
         )
     }
 
@@ -2805,7 +2887,8 @@ class ChatRepositoryImpl @Inject constructor(
         extraPrompt: String? = null,
         emitEstimatedUsageWithoutOutput: Boolean = false,
         conversationSnapshot: ProviderConversationSnapshot? = null,
-        includeRichContentPrompt: Boolean = true
+        includeRichContentPrompt: Boolean = true,
+        scheduledExecution: Boolean = false
     ): Flow<ApiState> = try {
         val traceContext = promptTraceContext(userMessages, platform)
         // Captured by `prepare` and read back by `stream`. `streamPreparedApiState` runs the two in
@@ -2818,9 +2901,13 @@ class ChatRepositoryImpl @Inject constructor(
             prepare = {
                 val reasoningParameters = mapReasoningMode(platform, reasoningMode)
                 val frozenConversation = conversationSnapshot
-                    ?: buildProviderConversationSnapshot(userMessages, assistantMessages, platform)
+                    ?: buildProviderConversationSnapshot(userMessages, assistantMessages, platform, scheduledExecution)
                 val conversationContext = frozenConversation.context
-                val inputMessages = buildResponsesInputMessages(conversationContext.turns, platform.uid)
+                val inputMessages = buildResponsesInputMessages(
+                    conversationContext.turns,
+                    platform.uid,
+                    frozenConversation.temporalPlan
+                )
                 val exchange = nativeCompactionExchangeFor(userMessages, platform, frozenConversation)
                 nativeExchange = exchange
 
@@ -2833,7 +2920,7 @@ class ChatRepositoryImpl @Inject constructor(
                         stream = true,
                         instructions = chatSystemPrompt(
                             platform.systemPrompt,
-                            frozenConversation.runtimeContextPrompt,
+                            null,
                             memoryPrompt,
                             conversationContext.summary,
                             extraPrompt,
@@ -2913,6 +3000,13 @@ class ChatRepositoryImpl @Inject constructor(
                         platform = platform,
                         label = "OpenAI Responses"
                     )
+                    usageLedgerRecorder.recordActual(
+                        usage = usage,
+                        platform = platform,
+                        category = if (scheduledExecution) UsageCategory.SCHEDULED else UsageCategory.CHAT,
+                        chatId = userMessages.approvalChatId(),
+                        status = if (streamFailed) UsageStatus.FAILED else UsageStatus.SUCCEEDED
+                    )
                     // After the stream, never during it: a window is only valid once the response it
                     // came from finished, and a compaction item captured from a stream that then
                     // failed would describe a context the model never actually answered from.
@@ -2948,25 +3042,27 @@ class ChatRepositoryImpl @Inject constructor(
         extraPrompt: String? = null,
         emitEstimatedUsageWithoutOutput: Boolean = false,
         conversationSnapshot: ProviderConversationSnapshot? = null,
-        includeRichContentPrompt: Boolean = true
+        includeRichContentPrompt: Boolean = true,
+        scheduledExecution: Boolean = false
     ): Flow<ApiState> = try {
         val traceContext = promptTraceContext(userMessages, platform)
         streamPreparedApiState(
             prepare = {
                 val frozenConversation = conversationSnapshot
-                    ?: buildProviderConversationSnapshot(userMessages, assistantMessages, platform)
+                    ?: buildProviderConversationSnapshot(userMessages, assistantMessages, platform, scheduledExecution)
                 val conversationContext = frozenConversation.context
                 validateInlineBudgetIfNeeded(conversationContext.turns, platform)
                 val messages = buildOpenAIChatMessages(
                     conversationContext.turns,
                     chatSystemPrompt(
                         platform.systemPrompt,
-                        frozenConversation.runtimeContextPrompt,
+                        null,
                         memoryPrompt,
                         conversationContext.summary,
                         extraPrompt,
                         includeRichContentPrompt = includeRichContentPrompt
-                    )
+                    ),
+                    frozenConversation.temporalPlan
                 )
 
                 ProviderRequestWithSources(
@@ -3028,6 +3124,12 @@ class ChatRepositoryImpl @Inject constructor(
                         platform = platform,
                         label = "Groq"
                     )
+                    usageLedgerRecorder.recordActual(
+                        usage = usage,
+                        platform = platform,
+                        category = if (scheduledExecution) UsageCategory.SCHEDULED else UsageCategory.CHAT,
+                        chatId = userMessages.approvalChatId()
+                    )
                     if (outputText.isNotBlank() || !usage.isEstimated || emitEstimatedUsageWithoutOutput) {
                         emit(ApiState.UsageUpdated(usage))
                     }
@@ -3056,7 +3158,8 @@ class ChatRepositoryImpl @Inject constructor(
         extraPrompt: String? = null,
         emitEstimatedUsageWithoutOutput: Boolean = false,
         conversationSnapshot: ProviderConversationSnapshot? = null,
-        includeRichContentPrompt: Boolean = true
+        includeRichContentPrompt: Boolean = true,
+        scheduledExecution: Boolean = false
     ): Flow<ApiState> = try {
         val traceContext = promptTraceContext(userMessages, platform)
 
@@ -3064,19 +3167,20 @@ class ChatRepositoryImpl @Inject constructor(
             prepare = {
                 val reasoningParameters = mapReasoningMode(platform, reasoningMode)
                 val frozenConversation = conversationSnapshot
-                    ?: buildProviderConversationSnapshot(userMessages, assistantMessages, platform)
+                    ?: buildProviderConversationSnapshot(userMessages, assistantMessages, platform, scheduledExecution)
                 val conversationContext = frozenConversation.context
                 validateInlineBudgetIfNeeded(conversationContext.turns, platform)
                 val messages = buildOpenAIChatMessages(
                     conversationContext.turns,
                     chatSystemPrompt(
                         platform.systemPrompt,
-                        frozenConversation.runtimeContextPrompt,
+                        null,
                         memoryPrompt,
                         conversationContext.summary,
                         extraPrompt,
                         includeRichContentPrompt = includeRichContentPrompt
-                    )
+                    ),
+                    frozenConversation.temporalPlan
                 )
 
                 ProviderRequestWithSources(
@@ -3152,6 +3256,12 @@ class ChatRepositoryImpl @Inject constructor(
                         platform = platform,
                         label = "Chat Completions"
                     )
+                    usageLedgerRecorder.recordActual(
+                        usage = usage,
+                        platform = platform,
+                        category = if (scheduledExecution) UsageCategory.SCHEDULED else UsageCategory.CHAT,
+                        chatId = userMessages.approvalChatId()
+                    )
                     if (outputText.isNotBlank() || !usage.isEstimated || emitEstimatedUsageWithoutOutput) {
                         emit(ApiState.UsageUpdated(usage))
                     }
@@ -3174,18 +3284,19 @@ class ChatRepositoryImpl @Inject constructor(
     private suspend fun buildConversationContext(
         userMessages: List<MessageV2>,
         assistantMessages: List<List<MessageV2>>,
-        platform: PlatformV2,
-        runtime: String
+        platform: PlatformV2
     ): ConversationContext {
         val base = ProviderContextPolicy.forClientType(platform.requestClientType)
         // The raw history path used to cap all compatible servers at 6K even when a larger
         // model window was known. Preserve the recent-turn and image rules, not that token cap.
+        // Reserve a modest token margin for ephemeral temporal context and sparse date anchors.
+        val temporalReserveTokens = 128
         val policy = if (userMessages.size <= 1) base else {
             val window = contextWindowResolver?.resolve(platform)
                 ?: resolveContextWindowWithoutPersistence(platform.requestClientType, platform.model).tokens
             val budget = ContextBudget.of(window, base)
-            val prompt = chatSystemPrompt(platform.systemPrompt, runtime, null, null).orEmpty()
-            val promptCost = ContextTokenCounter.forPlatform(platform).estimateText(prompt) + 4
+            val prompt = chatSystemPrompt(platform.systemPrompt, null, null, null).orEmpty()
+            val promptCost = ContextTokenCounter.forPlatform(platform).estimateText(prompt) + 4 + temporalReserveTokens
             base.copy(maxContextTokens = (budget.effectiveInputBudget - promptCost).coerceAtLeast(0), summaryTokenBudget = 0)
         }
         val conversationContext = contextBuilder.buildContext(
@@ -3201,16 +3312,53 @@ class ChatRepositoryImpl @Inject constructor(
     }
 
     /**
+     * Resolves message ids produced by local scheduled tasks in [chatId] so background runs do not
+     * falsely reset the interactive user's last-exchange timestamp.
+     */
+    private suspend fun resolveScheduledMessageIds(
+        chatId: Int,
+        userMessages: List<MessageV2>
+    ): Set<Int> {
+        val db = chatDatabaseV2 ?: return emptySet()
+        if (chatId <= 0 || userMessages.size <= 1) return emptySet()
+        return runCatching {
+            val tasks = db.scheduledTaskDao().list(chatId)
+            if (tasks.isEmpty()) return emptySet()
+            val runs = db.scheduledTaskRunDao().recentRunsForChat(chatId)
+            if (runs.isEmpty()) return emptySet()
+            val promptsByTaskId = tasks.associate { it.taskId to it.prompt.trim() }
+            val matched = mutableSetOf<Int>()
+            for (index in 0 until userMessages.lastIndex) {
+                val message = userMessages[index]
+                if (message.id <= 0 || message.createdAt <= 0L) continue
+                val msgContent = message.content.trim()
+                val isScheduled = runs.any { run ->
+                    val taskPrompt = promptsByTaskId[run.taskId] ?: return@any false
+                    if (taskPrompt != msgContent) return@any false
+                    val startBound = minOf(run.scheduledAt, run.startedAt) - 5L
+                    val endBound = (run.finishedAt ?: run.startedAt) + 5L
+                    message.createdAt in startBound..endBound
+                }
+                if (isScheduled) matched += message.id
+            }
+            matched
+        }.getOrDefault(emptySet())
+    }
+
+    /**
      * All ordinary/direct providers use this raw-recent snapshot. No checkpoint, summary,
      * compaction request or local AI memory can enter it.
      */
     private suspend fun buildProviderConversationSnapshot(
         userMessages: List<MessageV2>,
         assistantMessages: List<List<MessageV2>>,
-        platform: PlatformV2
+        platform: PlatformV2,
+        scheduledExecution: Boolean = false
     ): ProviderConversationSnapshot {
         indexVisualAssetsForMessages(userMessages + assistantMessages.flatten())
-        val runtime = currentRuntimeContextPrompt()
+        val now = clock.instant()
+        val zoneId = clock.zone
+        val runtime = currentRuntimeContextPrompt(now, zoneId)
         val chatId = userMessages.lastOrNull()?.chatId ?: 0
         val repository = contextCheckpointRepository
         val resolver = contextWindowResolver
@@ -3226,10 +3374,23 @@ class ChatRepositoryImpl @Inject constructor(
         } else {
             null
         }
+        val conversationContext = managed?.toConversationContext()
+            ?: buildConversationContext(userMessages, assistantMessages, platform)
+        val allHistoryTurns = contextBuilder.buildFoldableTurns(userMessages, assistantMessages, platform.uid)
+        val scheduledMessageIds = resolveScheduledMessageIds(chatId, userMessages)
+        val temporalPlan = TemporalAwareness.buildTemporalPlan(
+            selectedTurns = conversationContext.turns,
+            allHistoryTurns = allHistoryTurns.ifEmpty { conversationContext.turns },
+            now = now,
+            zoneId = zoneId,
+            scheduledMessageIds = scheduledMessageIds,
+            isScheduledExecution = scheduledExecution
+        )
         return ProviderConversationSnapshot(
-            context = managed?.toConversationContext() ?: buildConversationContext(userMessages, assistantMessages, platform, runtime),
+            context = conversationContext,
             runtimeContextPrompt = runtime,
-            managedContext = managed
+            managedContext = managed,
+            temporalPlan = temporalPlan
         )
     }
 
@@ -3399,7 +3560,8 @@ class ChatRepositoryImpl @Inject constructor(
 
     private suspend fun buildOpenAIChatMessages(
         contextTurns: List<ConversationTurn>,
-        systemPrompt: String?
+        systemPrompt: String?,
+        temporalPlan: TemporalConversationPlan = TemporalConversationPlan()
     ): List<ChatMessage> {
         val messages = mutableListOf<ChatMessage>()
 
@@ -3412,9 +3574,16 @@ class ChatRepositoryImpl @Inject constructor(
             )
         }
 
-        contextTurns.forEach { turn ->
+        contextTurns.forEachIndexed { index, turn ->
             if (hasRenderableMessageContent(turn.userMessage, isUser = true)) {
-                messages.add(transformMessageV2ToChatMessage(turn.userMessage, isUser = true))
+                messages.add(
+                    transformMessageV2ToChatMessage(
+                        message = turn.userMessage,
+                        isUser = true,
+                        temporalPrefix = temporalPlan.prefixForUserTurn(index, turn.isCurrentTurn),
+                        isCurrentTurn = turn.isCurrentTurn
+                    )
+                )
             }
             turn.assistantMessage?.takeIf { hasRenderableMessageContent(it, isUser = false) }?.let { assistantMessage ->
                 messages.add(transformMessageV2ToChatMessage(assistantMessage, isUser = false))
@@ -3426,17 +3595,20 @@ class ChatRepositoryImpl @Inject constructor(
 
     private suspend fun buildResponsesInputMessages(
         contextTurns: List<ConversationTurn>,
-        platformUid: String
+        platformUid: String,
+        temporalPlan: TemporalConversationPlan = TemporalConversationPlan()
     ): List<ResponseInputItem> {
         val inputMessages = mutableListOf<ResponseInputItem>()
 
-        contextTurns.forEach { turn ->
+        contextTurns.forEachIndexed { index, turn ->
             if (hasRenderableMessageContent(turn.userMessage, isUser = true)) {
                 inputMessages.add(
                     transformMessageV2ToResponsesInput(
                         turn.userMessage,
                         isUser = true,
-                        platformUid = platformUid
+                        platformUid = platformUid,
+                        temporalPrefix = temporalPlan.prefixForUserTurn(index, turn.isCurrentTurn),
+                        isCurrentTurn = turn.isCurrentTurn
                     )
                 )
             }
@@ -3456,13 +3628,22 @@ class ChatRepositoryImpl @Inject constructor(
 
     private suspend fun buildAnthropicInputMessages(
         contextTurns: List<ConversationTurn>,
-        platformUid: String
+        platformUid: String,
+        temporalPlan: TemporalConversationPlan = TemporalConversationPlan()
     ): List<InputMessage> {
         val messages = mutableListOf<InputMessage>()
 
-        contextTurns.forEach { turn ->
+        contextTurns.forEachIndexed { index, turn ->
             if (hasRenderableMessageContent(turn.userMessage, isUser = true)) {
-                messages.add(transformMessageV2ToAnthropic(turn.userMessage, MessageRole.USER, platformUid))
+                messages.add(
+                    transformMessageV2ToAnthropic(
+                        message = turn.userMessage,
+                        role = MessageRole.USER,
+                        platformUid = platformUid,
+                        temporalPrefix = temporalPlan.prefixForUserTurn(index, turn.isCurrentTurn),
+                        isCurrentTurn = turn.isCurrentTurn
+                    )
+                )
             }
             turn.assistantMessage?.takeIf { hasRenderableMessageContent(it, isUser = false) }?.let { assistantMessage ->
                 messages.add(transformMessageV2ToAnthropic(assistantMessage, MessageRole.ASSISTANT, platformUid))
@@ -3474,13 +3655,22 @@ class ChatRepositoryImpl @Inject constructor(
 
     private suspend fun buildGoogleContents(
         contextTurns: List<ConversationTurn>,
-        platformUid: String
+        platformUid: String,
+        temporalPlan: TemporalConversationPlan = TemporalConversationPlan()
     ): List<Content> {
         val contents = mutableListOf<Content>()
 
-        contextTurns.forEach { turn ->
+        contextTurns.forEachIndexed { index, turn ->
             if (hasRenderableMessageContent(turn.userMessage, isUser = true)) {
-                contents.add(transformMessageV2ToGoogle(turn.userMessage, GoogleRole.USER, platformUid))
+                contents.add(
+                    transformMessageV2ToGoogle(
+                        message = turn.userMessage,
+                        role = GoogleRole.USER,
+                        platformUid = platformUid,
+                        temporalPrefix = temporalPlan.prefixForUserTurn(index, turn.isCurrentTurn),
+                        isCurrentTurn = turn.isCurrentTurn
+                    )
+                )
             }
             turn.assistantMessage?.takeIf { hasRenderableMessageContent(it, isUser = false) }?.let { assistantMessage ->
                 contents.add(transformMessageV2ToGoogle(assistantMessage, GoogleRole.MODEL, platformUid))
@@ -3495,11 +3685,22 @@ class ChatRepositoryImpl @Inject constructor(
         return messageContent.isNotBlank() || message.attachments.isNotEmpty()
     }
 
-    private suspend fun transformMessageV2ToChatMessage(message: MessageV2, isUser: Boolean): ChatMessage {
+    private suspend fun transformMessageV2ToChatMessage(
+        message: MessageV2,
+        isUser: Boolean,
+        temporalPrefix: String? = null,
+        isCurrentTurn: Boolean = false
+    ): ChatMessage {
         val content = mutableListOf<OpenAIMessageContent>()
+        val rawBase = if (isUser) message.content else message.sendableAssistantContent()
+        val temporalBase = if (isUser) {
+            TemporalAwareness.prependTemporalPrefix(rawBase, temporalPrefix, isCurrentTurn)
+        } else {
+            rawBase
+        }
         val messageContent = composeMessageTextWithDocuments(
             message = message,
-            baseText = if (isUser) message.content else message.sendableAssistantContent()
+            baseText = temporalBase
         )
 
         // Add text content
@@ -3527,11 +3728,23 @@ class ChatRepositoryImpl @Inject constructor(
         )
     }
 
-    private suspend fun transformMessageV2ToResponsesInput(message: MessageV2, isUser: Boolean, platformUid: String): ResponseInputMessage {
+    private suspend fun transformMessageV2ToResponsesInput(
+        message: MessageV2,
+        isUser: Boolean,
+        platformUid: String,
+        temporalPrefix: String? = null,
+        isCurrentTurn: Boolean = false
+    ): ResponseInputMessage {
         val role = if (isUser) "user" else "assistant"
+        val rawBase = if (isUser) message.content else message.sendableAssistantContent()
+        val temporalBase = if (isUser) {
+            TemporalAwareness.prependTemporalPrefix(rawBase, temporalPrefix, isCurrentTurn)
+        } else {
+            rawBase
+        }
         val messageContent = composeMessageTextWithDocuments(
             message = message,
-            baseText = if (isUser) message.content else message.sendableAssistantContent()
+            baseText = temporalBase
         )
 
         // Check if there are any image files
@@ -3593,7 +3806,8 @@ class ChatRepositoryImpl @Inject constructor(
         extraPrompt: String? = null,
         emitEstimatedUsageWithoutOutput: Boolean = false,
         conversationSnapshot: ProviderConversationSnapshot? = null,
-        includeRichContentPrompt: Boolean = true
+        includeRichContentPrompt: Boolean = true,
+        scheduledExecution: Boolean = false
     ): Flow<ApiState> = try {
         val traceContext = promptTraceContext(userMessages, platform)
 
@@ -3601,9 +3815,13 @@ class ChatRepositoryImpl @Inject constructor(
             prepare = {
                 val reasoningParameters = mapReasoningMode(platform, reasoningMode)
                 val frozenConversation = conversationSnapshot
-                    ?: buildProviderConversationSnapshot(userMessages, assistantMessages, platform)
+                    ?: buildProviderConversationSnapshot(userMessages, assistantMessages, platform, scheduledExecution)
                 val conversationContext = frozenConversation.context
-                val messages = buildAnthropicInputMessages(conversationContext.turns, platform.uid)
+                val messages = buildAnthropicInputMessages(
+                    conversationContext.turns,
+                    platform.uid,
+                    frozenConversation.temporalPlan
+                )
 
                 ProviderRequestWithSources(
                     request = MessageRequest(
@@ -3613,7 +3831,7 @@ class ChatRepositoryImpl @Inject constructor(
                         stream = platform.stream,
                         systemPrompt = chatSystemPrompt(
                             platform.systemPrompt,
-                            frozenConversation.runtimeContextPrompt,
+                            null,
                             memoryPrompt,
                             conversationContext.summary,
                             extraPrompt,
@@ -3667,6 +3885,12 @@ class ChatRepositoryImpl @Inject constructor(
                         platform = platform,
                         label = "Anthropic"
                     )
+                    usageLedgerRecorder.recordActual(
+                        usage = usage,
+                        platform = platform,
+                        category = if (scheduledExecution) UsageCategory.SCHEDULED else UsageCategory.CHAT,
+                        chatId = userMessages.approvalChatId()
+                    )
                     if (outputText.isNotBlank() || !usage.isEstimated || emitEstimatedUsageWithoutOutput) {
                         emit(ApiState.UsageUpdated(usage))
                     }
@@ -3686,11 +3910,23 @@ class ChatRepositoryImpl @Inject constructor(
         flowOf(ApiState.Error(e.message ?: "完成会话失败"))
     }
 
-    private suspend fun transformMessageV2ToAnthropic(message: MessageV2, role: MessageRole, platformUid: String): InputMessage {
+    private suspend fun transformMessageV2ToAnthropic(
+        message: MessageV2,
+        role: MessageRole,
+        platformUid: String,
+        temporalPrefix: String? = null,
+        isCurrentTurn: Boolean = false
+    ): InputMessage {
         val content = mutableListOf<AnthropicMessageContent>()
+        val rawBase = if (role == MessageRole.USER) message.content else message.sendableAssistantContent()
+        val temporalBase = if (role == MessageRole.USER) {
+            TemporalAwareness.prependTemporalPrefix(rawBase, temporalPrefix, isCurrentTurn)
+        } else {
+            rawBase
+        }
         val messageContent = composeMessageTextWithDocuments(
             message = message,
-            baseText = if (role == MessageRole.USER) message.content else message.sendableAssistantContent()
+            baseText = temporalBase
         )
 
         // Add text content
@@ -3737,7 +3973,8 @@ class ChatRepositoryImpl @Inject constructor(
         extraPrompt: String? = null,
         emitEstimatedUsageWithoutOutput: Boolean = false,
         conversationSnapshot: ProviderConversationSnapshot? = null,
-        includeRichContentPrompt: Boolean = true
+        includeRichContentPrompt: Boolean = true,
+        scheduledExecution: Boolean = false
     ): Flow<ApiState> = try {
         val traceContext = promptTraceContext(userMessages, platform)
 
@@ -3745,9 +3982,13 @@ class ChatRepositoryImpl @Inject constructor(
             prepare = {
                 val reasoningParameters = mapReasoningMode(platform, reasoningMode)
                 val frozenConversation = conversationSnapshot
-                    ?: buildProviderConversationSnapshot(userMessages, assistantMessages, platform)
+                    ?: buildProviderConversationSnapshot(userMessages, assistantMessages, platform, scheduledExecution)
                 val conversationContext = frozenConversation.context
-                val contents = buildGoogleContents(conversationContext.turns, platform.uid)
+                val contents = buildGoogleContents(
+                    conversationContext.turns,
+                    platform.uid,
+                    frozenConversation.temporalPlan
+                )
 
                 ProviderRequestWithSources(
                     request = GenerateContentRequest(
@@ -3764,7 +4005,7 @@ class ChatRepositoryImpl @Inject constructor(
                         ),
                         systemInstruction = chatSystemPrompt(
                             platform.systemPrompt,
-                            frozenConversation.runtimeContextPrompt,
+                            null,
                             memoryPrompt,
                             conversationContext.summary,
                             extraPrompt,
@@ -3817,6 +4058,12 @@ class ChatRepositoryImpl @Inject constructor(
                         platform = platform,
                         label = "Google"
                     )
+                    usageLedgerRecorder.recordActual(
+                        usage = usage,
+                        platform = platform,
+                        category = if (scheduledExecution) UsageCategory.SCHEDULED else UsageCategory.CHAT,
+                        chatId = userMessages.approvalChatId()
+                    )
                     if (outputText.isNotBlank() || !usage.isEstimated || emitEstimatedUsageWithoutOutput) {
                         emit(ApiState.UsageUpdated(usage))
                     }
@@ -3836,11 +4083,23 @@ class ChatRepositoryImpl @Inject constructor(
         flowOf(ApiState.Error(e.message ?: "完成会话失败"))
     }
 
-    private suspend fun transformMessageV2ToGoogle(message: MessageV2, role: GoogleRole, platformUid: String): Content {
+    private suspend fun transformMessageV2ToGoogle(
+        message: MessageV2,
+        role: GoogleRole,
+        platformUid: String,
+        temporalPrefix: String? = null,
+        isCurrentTurn: Boolean = false
+    ): Content {
         val parts = mutableListOf<Part>()
+        val rawBase = if (role == GoogleRole.USER) message.content else message.sendableAssistantContent()
+        val temporalBase = if (role == GoogleRole.USER) {
+            TemporalAwareness.prependTemporalPrefix(rawBase, temporalPrefix, isCurrentTurn)
+        } else {
+            rawBase
+        }
         val messageContent = composeMessageTextWithDocuments(
             message = message,
-            baseText = if (role == GoogleRole.USER) message.content else message.sendableAssistantContent()
+            baseText = temporalBase
         )
 
         // Add text content
@@ -4358,7 +4617,8 @@ private data class ProviderConversationSnapshot(
      * OpenAI native path can reach `nativeCompactionItemsJson` without rebuilding the context, and so
      * the UI can report what was compacted.
      */
-    val managedContext: ContextBuildResult? = null
+    val managedContext: ContextBuildResult? = null,
+    val temporalPlan: TemporalConversationPlan = TemporalConversationPlan()
 )
 
 private data class NativeToolRequestTemplates<T>(
@@ -4722,9 +4982,12 @@ internal fun chatSystemPrompt(
 
 internal fun mergeSystemPrompt(basePrompt: String?, memoryPrompt: String?): String? = mergePromptSections(basePrompt, memoryPrompt)
 
-/** Capture the sending device's clock once per request, after the stable prompt prefix. */
-internal fun currentRuntimeContextPrompt(): String {
-    val now = ZonedDateTime.now(ZoneId.systemDefault())
+/** Capture the sending device's clock once per request (used for search decision and legacy cloud fallback). */
+internal fun currentRuntimeContextPrompt(
+    nowInstant: Instant = Instant.now(),
+    zoneId: ZoneId = ZoneId.systemDefault()
+): String {
+    val now = ZonedDateTime.ofInstant(nowInstant, zoneId)
     return "运行时上下文：\n" +
         "- 当前本地日期：${now.format(RUNTIME_CONTEXT_DATE_FORMATTER)}（${now.zone.id}，${now.format(RUNTIME_CONTEXT_TIME_FORMATTER)}）。\n" +
         "- 日期、星期、时区和发送时刻以此为准，不要查询外部服务。"
@@ -5115,7 +5378,8 @@ private fun googleUsageFromResponses(
             promptTokens = metadata.promptTokenCount,
             completionTokens = (metadata.candidatesTokenCount ?: 0) + (metadata.thoughtsTokenCount ?: 0),
             totalTokens = metadata.totalTokenCount,
-            cachedContentTokenCount = metadata.cachedContentTokenCount
+            cachedContentTokenCount = metadata.cachedContentTokenCount,
+            thoughtsTokenCount = metadata.thoughtsTokenCount
         )
     }
 

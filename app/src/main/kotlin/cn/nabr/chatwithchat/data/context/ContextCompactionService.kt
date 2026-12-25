@@ -3,6 +3,8 @@ package cn.nabr.chatwithchat.data.context
 import cn.nabr.chatwithchat.data.database.entity.PlatformV2
 import cn.nabr.chatwithchat.data.token.TokenUsageEstimator
 import cn.nabr.chatwithchat.data.token.TokenUsageRecord
+import cn.nabr.chatwithchat.data.usage.UsageCategory
+import cn.nabr.chatwithchat.data.usage.UsageLedgerRecorder
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 
@@ -78,7 +80,8 @@ sealed interface ContextCompactionOutcome {
  * and swallowing it would break structured concurrency.
  */
 class ContextCompactionService(
-    private val modelClient: ContextCompactionModelClient
+    private val modelClient: ContextCompactionModelClient,
+    private val usageLedgerRecorder: UsageLedgerRecorder = UsageLedgerRecorder.NoOp
 ) {
 
     suspend fun compact(
@@ -154,6 +157,12 @@ class ContextCompactionService(
                 requestPrompt = systemPrompt
             )
         }
+
+        usageLedgerRecorder.recordActualProviderUsage(
+            providerUsage = successful.usage,
+            platform = platform,
+            category = UsageCategory.COMPACTION
+        )
 
         val body = ContextCompactionPrompt.parse(
             rawOutput = successful.content,

@@ -38,8 +38,8 @@ class WebSearchToolProvider(
 
     override val securityPolicy: ToolSecurityPolicy = ToolSecurityPolicy.ReadOnlyPublic
     override val policy: ToolPolicy = ToolPolicy(
-        maxCallsPerRequest = 3,
-        maxCallsPerChat = 20,
+        maxCallsPerRequest = 10,
+        maxCallsPerChat = 50,
         maxCallsPerRequestErrorKey = "max_search_queries_per_request",
         maxCallsPerChatErrorKey = "max_search_queries_per_chat"
     )

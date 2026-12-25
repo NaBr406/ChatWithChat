@@ -32,7 +32,14 @@ class ChatTasksViewModel @Inject constructor(
         _error.value = null
     }
 
-    fun edit(task: ChatScheduledTask, prompt: String, schedule: String, title: String = task.title, onSaved: () -> Unit) = launchEdit {
+    fun edit(
+        task: ChatScheduledTask,
+        prompt: String,
+        schedule: String,
+        title: String = task.title,
+        onError: () -> Unit = {},
+        onSaved: () -> Unit
+    ) = launchEdit(onError = onError) {
         store.update(
             requireNotNull(task.chatId),
             task.taskId,
@@ -51,13 +58,14 @@ class ChatTasksViewModel @Inject constructor(
 
     fun removeSyncedMirror(taskId: String) = launchEdit { store.removeMaterializedRemote(taskId) }
 
-    private fun launchEdit(action: suspend () -> Unit) = viewModelScope.launch {
+    private fun launchEdit(onError: () -> Unit = {}, action: suspend () -> Unit) = viewModelScope.launch {
         try {
             action()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             _error.value = error.localizedMessage ?: "任务更新失败"
+            onError()
         }
     }
 }

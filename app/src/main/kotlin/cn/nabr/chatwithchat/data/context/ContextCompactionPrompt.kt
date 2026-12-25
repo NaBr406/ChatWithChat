@@ -1,5 +1,8 @@
 package cn.nabr.chatwithchat.data.context
 
+import cn.nabr.chatwithchat.data.temporal.TemporalAwareness
+import java.time.ZoneId
+
 /**
  * The app-side compaction prompt and its output contract.
  *
@@ -30,6 +33,7 @@ internal object ContextCompactionPrompt {
 3. 尚未解决的问题、待办事项和当前工作状态。
 4. 关键工具结果、错误信息和外部引用。
 5. 用户事实与助手推断之间的区别。
+6. 关键时间锚点（事件、计划发生或提及的绝对日期），明确区分短期临时状态与长期稳定事实。
 
 禁止：
 1. 编造原文中不存在的信息。
@@ -86,7 +90,8 @@ internal object ContextCompactionPrompt {
         previousCheckpointBody: String?,
         turns: List<ConversationTurn>,
         maxTokens: Int,
-        tokenCounter: ContextTokenCounter
+        tokenCounter: ContextTokenCounter,
+        zoneId: ZoneId = ZoneId.systemDefault()
     ): String {
         val sections = mutableListOf<String>()
         sections += PREVIOUS_CHECKPOINT_HEADER
@@ -110,7 +115,8 @@ internal object ContextCompactionPrompt {
 
         turns.forEachIndexed { index, turn ->
             sections += ""
-            sections += "[轮次 ${index + 1}]"
+            val turnTime = TemporalAwareness.formatTurnTimestamp(turn.userMessage.createdAt, zoneId)
+            sections += if (turnTime != null) "[轮次 ${index + 1}] (时间: $turnTime)" else "[轮次 ${index + 1}]"
             sections += "用户: ${take(turn.userMessage.content)}"
             turn.assistantMessage?.let { assistant ->
                 sections += "助手: ${take(assistant.semanticAssistantContent())}"

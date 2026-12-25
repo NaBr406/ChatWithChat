@@ -26,8 +26,11 @@ import cn.nabr.chatwithchat.data.database.dao.PlatformModelV2Dao
 import cn.nabr.chatwithchat.data.database.dao.PlatformV2Dao
 import cn.nabr.chatwithchat.data.database.dao.StickerCatalogDao
 import cn.nabr.chatwithchat.data.database.dao.TextSkillDao
+import cn.nabr.chatwithchat.data.database.dao.UsageDao
 import cn.nabr.chatwithchat.data.database.dao.VisualAssetDao
 import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskDao
+import cn.nabr.chatwithchat.data.usage.RoomUsageLedgerRecorder
+import cn.nabr.chatwithchat.data.usage.UsageLedgerRecorder
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -105,6 +108,13 @@ object DatabaseModule {
 
     @Provides
     fun provideMcpDao(chatDatabaseV2: ChatDatabaseV2): McpDao = chatDatabaseV2.mcpDao()
+
+    @Provides
+    fun provideUsageDao(chatDatabaseV2: ChatDatabaseV2): UsageDao = chatDatabaseV2.usageDao()
+
+    @Provides
+    @Singleton
+    fun provideUsageLedgerRecorder(usageDao: UsageDao): UsageLedgerRecorder = RoomUsageLedgerRecorder(usageDao)
 
     @Provides
     @Singleton

@@ -22,6 +22,7 @@ import cn.nabr.chatwithchat.data.network.AnthropicAPI
 import cn.nabr.chatwithchat.data.network.GoogleAPI
 import cn.nabr.chatwithchat.data.network.GroqAPI
 import cn.nabr.chatwithchat.data.network.OpenAIAPI
+import cn.nabr.chatwithchat.data.usage.UsageLedgerRecorder
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -63,14 +64,19 @@ object ContextManagementModule {
     @Provides
     @Singleton
     fun provideContextCompactionService(
-        modelClient: ContextCompactionModelClient
-    ): ContextCompactionService = ContextCompactionService(modelClient)
+        modelClient: ContextCompactionModelClient,
+        usageLedgerRecorder: UsageLedgerRecorder
+    ): ContextCompactionService = ContextCompactionService(modelClient, usageLedgerRecorder)
 
     @Provides
     @Singleton
     fun provideOpenAINativeCompactionService(
-        openAIAPI: OpenAIAPI
-    ): OpenAINativeCompactionService = OpenAINativeCompactionService(openAIAPI = openAIAPI)
+        openAIAPI: OpenAIAPI,
+        usageLedgerRecorder: UsageLedgerRecorder
+    ): OpenAINativeCompactionService = OpenAINativeCompactionService(
+        openAIAPI = openAIAPI,
+        usageLedgerRecorder = usageLedgerRecorder
+    )
 
     @Provides
     @Singleton

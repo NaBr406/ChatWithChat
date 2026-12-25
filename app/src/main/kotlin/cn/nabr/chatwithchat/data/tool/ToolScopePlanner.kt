@@ -58,7 +58,7 @@ class ToolScopePlanner(
         // Preload several matching built-ins so common multi-tool tasks do not require discovery.
         private const val DEFAULT_MAX_INITIAL_ON_DEMAND_TOOLS = 4
         private const val DEFAULT_MAX_DISCOVERY_RESULTS = 6
-        private const val DEFAULT_MAX_DISCOVERY_CALLS = 3
+        private const val DEFAULT_MAX_DISCOVERY_CALLS = 6
     }
 }
 

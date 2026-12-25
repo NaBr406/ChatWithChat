@@ -143,8 +143,8 @@ class ViewImageToolProvider(
 
     private companion object {
         const val VISUAL_ASSET_FORBIDDEN = "visual_asset_forbidden"
-        const val MAX_CALLS_PER_REQUEST = 4
-        const val MAX_CALLS_PER_CHAT = 12
+        const val MAX_CALLS_PER_REQUEST = 8
+        const val MAX_CALLS_PER_CHAT = 30
         const val MAX_RESULT_CHARS = 1_000
     }
 }

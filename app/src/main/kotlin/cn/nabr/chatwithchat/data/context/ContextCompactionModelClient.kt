@@ -193,8 +193,12 @@ class ProviderContextCompactionModelClient(
                 topP = 1f.takeIf { thinking == null },
                 maxTokens = maxOutputTokens,
                 thinking = thinking,
-                streamOptions = ChatCompletionStreamOptions()
-                    .takeIf { platform.requestClientType == ClientType.OPENROUTER }
+                streamOptions = ChatCompletionStreamOptions().takeIf {
+                    platform.requestClientType in setOf(
+                        ClientType.OPENAI,
+                        ClientType.OPENROUTER
+                    )
+                }
             ),
             timeoutSeconds = timeoutSeconds,
             endpoint = platform.providerEndpoint()
@@ -246,6 +250,8 @@ class ProviderContextCompactionModelClient(
         val output = StringBuilder()
         var inputTokens: Int? = null
         var outputTokens: Int? = null
+        var cacheReadTokens: Int? = null
+        var cacheCreationTokens: Int? = null
         anthropicAPI.streamChatMessage(
             messageRequest = MessageRequest(
                 model = platform.model,
@@ -267,12 +273,10 @@ class ProviderContextCompactionModelClient(
             when (chunk) {
                 is ContentDeltaResponseChunk -> chunk.delta.text?.let { output.append(it) }
                 is MessageStartResponseChunk -> {
-                    inputTokens = chunk.message.usage.let { usage ->
-                        usage.inputTokens +
-                            (usage.cacheCreationInputTokens ?: 0) +
-                            (usage.cacheReadInputTokens ?: 0)
-                    }
+                    inputTokens = chunk.message.usage.inputTokens
                     outputTokens = chunk.message.usage.outputTokens
+                    cacheReadTokens = chunk.message.usage.cacheReadInputTokens
+                    cacheCreationTokens = chunk.message.usage.cacheCreationInputTokens
                 }
                 is MessageDeltaResponseChunk -> outputTokens = chunk.usage.outputTokens
                 is AnthropicErrorResponseChunk -> throw IllegalStateException(chunk.error.message)
@@ -282,8 +286,13 @@ class ProviderContextCompactionModelClient(
 
         return ContextCompactionModelResponse(
             content = output.toString(),
-            usage = if (inputTokens != null || outputTokens != null) {
-                ProviderUsage(inputTokens = inputTokens ?: 0, outputTokens = outputTokens ?: 0)
+            usage = if (inputTokens != null || outputTokens != null || cacheReadTokens != null || cacheCreationTokens != null) {
+                ProviderUsage(
+                    inputTokens = inputTokens ?: 0,
+                    outputTokens = outputTokens ?: 0,
+                    cacheReadInputTokens = cacheReadTokens,
+                    cacheCreationInputTokens = cacheCreationTokens
+                )
             } else {
                 null
             }
@@ -323,7 +332,9 @@ class ProviderContextCompactionModelClient(
                 usage = ProviderUsage(
                     promptTokens = metadata.promptTokenCount,
                     completionTokens = (metadata.candidatesTokenCount ?: 0) + (metadata.thoughtsTokenCount ?: 0),
-                    totalTokens = metadata.totalTokenCount
+                    totalTokens = metadata.totalTokenCount,
+                    cachedContentTokenCount = metadata.cachedContentTokenCount,
+                    thoughtsTokenCount = metadata.thoughtsTokenCount
                 )
             }
             response.candidates?.firstOrNull()?.content?.parts?.forEach { part ->

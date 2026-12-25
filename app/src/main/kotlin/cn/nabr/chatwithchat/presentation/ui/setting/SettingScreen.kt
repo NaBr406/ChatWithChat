@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -102,6 +103,7 @@ fun SettingScreen(
     onNavigateToPlatformSetting: (String) -> Unit,
     onNavigateToModelManagement: () -> Unit,
     onNavigateToToolSettings: () -> Unit,
+    onNavigateToUsageStatistics: () -> Unit = {},
     onNavigateToMemory: () -> Unit,
     onNavigateToStickerLibrary: () -> Unit,
     onNavigateToSkills: () -> Unit,
@@ -216,6 +218,12 @@ fun SettingScreen(
                     leadingIcon = ImageVector.vectorResource(R.drawable.ic_settings_tools),
                     leadingIconTint = AppleGray,
                     onClick = onNavigateToToolSettings
+                )
+                SettingsRow(
+                    title = stringResource(R.string.usage_statistics_title),
+                    leadingIcon = Icons.Outlined.BarChart,
+                    leadingIconTint = AppleGreen,
+                    onClick = onNavigateToUsageStatistics
                 )
                 SettingsRow(
                     title = stringResource(R.string.about),

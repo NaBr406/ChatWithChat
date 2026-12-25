@@ -153,7 +153,7 @@ internal fun AccountSecurityScreen(
         val mismatch = confirmPassword.isNotEmpty() && newPassword != confirmPassword
         val canSubmit = !state.busy &&
             currentPassword.isNotEmpty() &&
-            newPassword.length in 12..128 &&
+            newPassword.length in 8..128 &&
             confirmPassword == newPassword
 
         HigActionDialog(

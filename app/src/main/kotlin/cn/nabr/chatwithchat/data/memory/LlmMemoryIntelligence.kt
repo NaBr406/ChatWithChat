@@ -2,6 +2,7 @@ package cn.nabr.chatwithchat.data.memory
 
 import android.util.Log
 import cn.nabr.chatwithchat.data.database.entity.PlatformV2
+import cn.nabr.chatwithchat.data.dto.ProviderUsage
 import cn.nabr.chatwithchat.data.dto.anthropic.common.MessageRole as AnthropicMessageRole
 import cn.nabr.chatwithchat.data.dto.anthropic.common.TextContent as AnthropicTextContent
 import cn.nabr.chatwithchat.data.dto.anthropic.request.InputMessage as AnthropicInputMessage
@@ -11,6 +12,7 @@ import cn.nabr.chatwithchat.data.dto.anthropic.response.ContentDeltaResponseChun
 import cn.nabr.chatwithchat.data.dto.anthropic.response.ErrorResponseChunk
 import cn.nabr.chatwithchat.data.dto.anthropic.response.MessageDeltaResponseChunk
 import cn.nabr.chatwithchat.data.dto.anthropic.response.MessageResponseChunk
+import cn.nabr.chatwithchat.data.dto.anthropic.response.MessageStartResponseChunk
 import cn.nabr.chatwithchat.data.dto.anthropic.response.StopReason
 import cn.nabr.chatwithchat.data.dto.google.common.Content as GoogleContent
 import cn.nabr.chatwithchat.data.dto.google.common.Part as GooglePart
@@ -21,6 +23,7 @@ import cn.nabr.chatwithchat.data.dto.google.response.GenerateContentResponse
 import cn.nabr.chatwithchat.data.dto.openai.common.Role
 import cn.nabr.chatwithchat.data.dto.openai.common.TextContent
 import cn.nabr.chatwithchat.data.dto.openai.request.ChatCompletionRequest
+import cn.nabr.chatwithchat.data.dto.openai.request.ChatCompletionStreamOptions
 import cn.nabr.chatwithchat.data.dto.openai.request.ChatCompletionThinkingConfig
 import cn.nabr.chatwithchat.data.dto.openai.request.ChatMessage
 import cn.nabr.chatwithchat.data.dto.openai.request.ReasoningConfig
@@ -30,6 +33,7 @@ import cn.nabr.chatwithchat.data.dto.openai.request.ResponsesRequest
 import cn.nabr.chatwithchat.data.dto.openai.response.ChatCompletionChunk
 import cn.nabr.chatwithchat.data.dto.openai.response.OutputTextDeltaEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.OutputTextDoneEvent
+import cn.nabr.chatwithchat.data.dto.openai.response.ResponseCompletedEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.ResponseErrorEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.ResponseFailedEvent
 import cn.nabr.chatwithchat.data.dto.openai.response.ResponseIncompleteEvent
@@ -40,6 +44,8 @@ import cn.nabr.chatwithchat.data.network.AnthropicAPI
 import cn.nabr.chatwithchat.data.network.GoogleAPI
 import cn.nabr.chatwithchat.data.network.OpenAIAPI
 import cn.nabr.chatwithchat.data.network.providerEndpoint
+import cn.nabr.chatwithchat.data.usage.UsageCategory
+import cn.nabr.chatwithchat.data.usage.UsageLedgerRecorder
 import cn.nabr.chatwithchat.util.formatCurrentDate
 import cn.nabr.chatwithchat.util.formatEpochSecondsAsDate
 import io.ktor.client.network.sockets.ConnectTimeoutException
@@ -66,7 +72,8 @@ class LlmMemoryIntelligence @Inject constructor(
     private val anthropicAPI: AnthropicAPI,
     private val googleAPI: GoogleAPI,
     private val activityLogger: MemoryActivityLogger = MemoryActivityLogger.None,
-    private val clock: Clock = Clock.systemDefaultZone()
+    private val clock: Clock = Clock.systemDefaultZone(),
+    private val usageLedgerRecorder: UsageLedgerRecorder = UsageLedgerRecorder.NoOp
 ) : MemoryIntelligence {
 
     private val strictJson = Json {
@@ -511,7 +518,11 @@ class LlmMemoryIntelligence @Inject constructor(
                 useOpenAiReasoningParameters -> "low"
                 else -> null
             },
-            thinking = thinking
+            thinking = thinking,
+            streamOptions = ChatCompletionStreamOptions().takeIf {
+                usageLedgerRecorder !== UsageLedgerRecorder.NoOp &&
+                    platform.requestClientType in setOf(ClientType.OPENAI, ClientType.OPENROUTER)
+            }
         )
         // Retries belong to this one-shot memory call and must retain its provider session.
         val endpoint = platform.providerEndpoint()
@@ -531,6 +542,14 @@ class LlmMemoryIntelligence @Inject constructor(
             }
             logWarning("Memory $operation network request failed; retrying once")
             delay(MEMORY_NETWORK_RETRY_DELAY_MILLIS)
+        }
+
+        chunks.lastOrNull { it.usage != null }?.usage?.let { usage ->
+            usageLedgerRecorder.recordActualProviderUsage(
+                providerUsage = usage,
+                platform = platform,
+                category = UsageCategory.MEMORY
+            )
         }
 
         chunks.firstNotNullOfOrNull { it.error }?.let { error ->
@@ -597,6 +616,21 @@ class LlmMemoryIntelligence @Inject constructor(
             logRequestFailure(operation, platform, timeoutSeconds, startedAt, throwable)
         }.getOrThrow()
 
+        events.asReversed().firstNotNullOfOrNull { event ->
+            when (event) {
+                is ResponseCompletedEvent -> event.response.usage
+                is ResponseFailedEvent -> event.response.usage
+                is ResponseIncompleteEvent -> event.response.usage
+                else -> null
+            }
+        }?.let { usage ->
+            usageLedgerRecorder.recordActualProviderUsage(
+                providerUsage = usage,
+                platform = platform,
+                category = UsageCategory.MEMORY
+            )
+        }
+
         events.firstMemoryErrorOrNull()?.let { error ->
             logWarning("Memory $operation Responses request returned error: $error")
             return MemoryModelCallResponse.failure("responses_error: $error")
@@ -647,6 +681,21 @@ class LlmMemoryIntelligence @Inject constructor(
         }.onFailure { throwable ->
             logRequestFailure(operation, platform, timeoutSeconds, startedAt, throwable)
         }.getOrThrow()
+
+        val startUsage = chunks.filterIsInstance<MessageStartResponseChunk>().lastOrNull()?.message?.usage
+        val deltaUsage = chunks.filterIsInstance<MessageDeltaResponseChunk>().lastOrNull()?.usage
+        if (startUsage != null || deltaUsage != null) {
+            usageLedgerRecorder.recordActualProviderUsage(
+                providerUsage = ProviderUsage(
+                    inputTokens = startUsage?.inputTokens ?: 0,
+                    outputTokens = deltaUsage?.outputTokens ?: startUsage?.outputTokens ?: 0,
+                    cacheReadInputTokens = startUsage?.cacheReadInputTokens,
+                    cacheCreationInputTokens = startUsage?.cacheCreationInputTokens
+                ),
+                platform = platform,
+                category = UsageCategory.MEMORY
+            )
+        }
 
         chunks.filterIsInstance<ErrorResponseChunk>().firstOrNull()?.let { error ->
             logWarning("Memory $operation Anthropic request returned ${error.error.type}: ${error.error.message}")
@@ -709,6 +758,20 @@ class LlmMemoryIntelligence @Inject constructor(
         }.onFailure { throwable ->
             logRequestFailure(operation, platform, timeoutSeconds, startedAt, throwable)
         }.getOrThrow()
+
+        responses.lastOrNull { it.usageMetadata != null }?.usageMetadata?.let { metadata ->
+            usageLedgerRecorder.recordActualProviderUsage(
+                providerUsage = ProviderUsage(
+                    promptTokens = metadata.promptTokenCount,
+                    completionTokens = (metadata.candidatesTokenCount ?: 0) + (metadata.thoughtsTokenCount ?: 0),
+                    totalTokens = metadata.totalTokenCount,
+                    cachedContentTokenCount = metadata.cachedContentTokenCount,
+                    thoughtsTokenCount = metadata.thoughtsTokenCount
+                ),
+                platform = platform,
+                category = UsageCategory.MEMORY
+            )
+        }
 
         responses.firstNotNullOfOrNull { it.error }?.let { error ->
             logWarning("Memory $operation Google request returned ${error.status ?: error.code}: ${error.message}")

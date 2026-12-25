@@ -148,7 +148,7 @@ internal fun AccountLoginForm(state: MainCloudState, session: MainCloudConversat
     var visible by remember { mutableStateOf(false) }
     val invite = registering && state.registrationOffer == CloudRegistrationOffer.Invite
     val valid = Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches() && password.isNotEmpty() &&
-        (!registering || (name.isNotBlank() && password.length >= 12 && state.registrationOffer != null &&
+        (!registering || (name.isNotBlank() && password.length >= 8 && state.registrationOffer != null &&
             (!invite || invitation.matches(Regex("[A-Za-z0-9_-]{32,128}")))))
     if (state.restoredProfile || state.privateTrust) {
         Text(state.origin, style = MaterialTheme.typography.bodySmall, color = settingsMaterialColors().secondaryLabel)

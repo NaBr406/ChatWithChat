@@ -130,8 +130,10 @@ class MainCloudAccountProfileWireTest {
                         assertEquals("invalid_password", error.code)
                     }
 
-                    client.changePassword(password, "new-password-1234", true)
-                    assertEquals("new-password-1234", currentPassword.get())
+                    assertTrue(runCatching { client.changePassword(password, "1234567", false) }.isFailure)
+
+                    client.changePassword(password, "pass1234", true)
+                    assertEquals("pass1234", currentPassword.get())
                 } finally {
                     client.clearSession()
                 }

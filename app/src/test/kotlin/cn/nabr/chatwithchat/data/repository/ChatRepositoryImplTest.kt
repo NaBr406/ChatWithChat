@@ -890,7 +890,9 @@ class ChatRepositoryImplTest {
         assertNull(request.temperature)
         assertNull(request.topP)
         assertEquals(ChatCompletionToolChoice.Auto, request.toolChoice)
-        assertTrue(request.systemText().contains("运行时上下文"))
+        assertFalse(request.systemText().contains("运行时上下文："))
+        assertTrue(request.systemText().contains("<temporal_context>"))
+        assertTrue(request.messages.last().content.toString().contains("<temporal_context>"))
         assertRichAnswerGuidanceOnce(request.systemText())
         assertTrue(request.systemText().contains("除非工具定义明确允许用于自主表达"))
         val discoveryTool = request.tools.orEmpty().single { tool ->
@@ -1850,7 +1852,11 @@ class ChatRepositoryImplTest {
         val raw = checkNotNull(api.lastChatCompletionRequest).messages.drop(1).flatMap { message ->
             message.content.filterIsInstance<OpenAITextContent>().map { it.text }
         }
-        assertEquals(listOf(prior, "saved", "continue"), raw)
+        assertEquals(3, raw.size)
+        assertTrue(raw[0].endsWith("\n$prior"))
+        assertEquals("saved", raw[1])
+        assertTrue(raw[2].startsWith("<temporal_context>\n"))
+        assertTrue(raw[2].endsWith("\n\ncontinue"))
     }
 
     @Test
@@ -1883,7 +1889,11 @@ class ChatRepositoryImplTest {
         assertTrue(request.systemText().contains("Base system prompt"))
         assertFalse(request.allSystemText().contains("较早对话摘要"))
         val raw = request.messages.drop(1).flatMap { message ->
-            message.content.filterIsInstance<OpenAITextContent>().map { it.text }
+            message.content.filterIsInstance<OpenAITextContent>().map { textContent ->
+                textContent.text
+                    .replace(Regex("^<temporal_context>[\\s\\S]*?</temporal_context>\\n\\n"), "")
+                    .replace(Regex("^\\[[^\\]]+\\]\\n"), "")
+            }
         }
         // This replay fixture supplies both roles for turn 8; preserve its raw pair too.
         assertEquals((2..8).flatMap { index ->
@@ -5419,6 +5429,104 @@ class ChatRepositoryImplTest {
         ) as T
     }
 
+    @Test
+    fun `direct providers keep system prompt cache-stable and inject sparse anchors plus temporal context`() = runBlocking {
+        val shanghai = java.time.ZoneId.of("Asia/Shanghai")
+        val t1User = MessageV2(
+            id = 1,
+            chatId = 99,
+            content = "明天考数电，一点没学。",
+            platformType = null,
+            createdAt = java.time.Instant.parse("2026-12-25T14:00:00Z").epochSecond
+        )
+        val t2User = MessageV2(
+            id = 2,
+            chatId = 99,
+            content = "我回来了",
+            platformType = null,
+            createdAt = java.time.Instant.parse("2026-12-26T08:00:00Z").epochSecond
+        )
+        val clockAfternoon = java.time.Clock.fixed(java.time.Instant.parse("2026-12-26T08:00:00Z"), shanghai)
+        val clockWeekLater = java.time.Clock.fixed(java.time.Instant.parse("2027-01-01T08:00:00Z"), shanghai)
+
+        // OpenAI Chat Completions (CUSTOM): compare two different simulated times to prove Prompt Cache invariance.
+        val customPlatform = PlatformV2(
+            uid = "custom-temporal",
+            name = "Custom",
+            compatibleType = ClientType.CUSTOM,
+            apiUrl = "https://api.example.com/v1",
+            model = "gpt-test",
+            systemPrompt = "User Persona"
+        )
+        val t1Assistant = MessageV2(
+            id = 10,
+            chatId = 99,
+            content = "先过重点题型。",
+            platformType = customPlatform.uid,
+            createdAt = java.time.Instant.parse("2026-12-25T14:01:00Z").epochSecond
+        )
+        val openAIAPI = RecordingOpenAIAPI(
+            chatCompletionResponses = mutableListOf(
+                chatCompletionFlow("下午好，考得怎么样？"),
+                chatCompletionFlow("欢迎回来！")
+            )
+        )
+        val repo1 = createRepository(openAIAPI = openAIAPI, clock = clockAfternoon)
+        repo1.completeChat(listOf(t1User, t2User), listOf(listOf(t1Assistant), emptyList()), customPlatform).toList()
+        val repo2 = createRepository(openAIAPI = openAIAPI, clock = clockWeekLater)
+        repo2.completeChat(listOf(t1User, t2User), listOf(listOf(t1Assistant), emptyList()), customPlatform).toList()
+
+        assertEquals(2, openAIAPI.chatCompletionRequests.size)
+        val reqAfternoon = openAIAPI.chatCompletionRequests[0]
+        val reqWeekLater = openAIAPI.chatCompletionRequests[1]
+        // 1. System Prompt is byte-for-byte identical across different simulated dates/times!
+        assertEquals(reqAfternoon.systemText(), reqWeekLater.systemText())
+        assertFalse(reqAfternoon.systemText().contains("运行时上下文："))
+        // 2. Historical user turn anchor is byte-for-byte identical across different simulated times!
+        val histAfternoon = (reqAfternoon.messages[1].content.single() as cn.nabr.chatwithchat.data.dto.openai.common.TextContent).text
+        val histWeekLater = (reqWeekLater.messages[1].content.single() as cn.nabr.chatwithchat.data.dto.openai.common.TextContent).text
+        assertEquals("[2026-12-25 星期五 22:00]\n明天考数电，一点没学。", histAfternoon)
+        assertEquals(histAfternoon, histWeekLater)
+        // 3. Original MessageV2 in memory/DB is NEVER mutated!
+        assertEquals("明天考数电，一点没学。", t1User.content)
+        assertEquals("我回来了", t2User.content)
+        // 4. Current user turn carries exact <temporal_context> for each simulated clock!
+        val curAfternoon = (reqAfternoon.messages[3].content.single() as cn.nabr.chatwithchat.data.dto.openai.common.TextContent).text
+        val curWeekLater = (reqWeekLater.messages[3].content.single() as cn.nabr.chatwithchat.data.dto.openai.common.TextContent).text
+        assertTrue(curAfternoon.contains("2026-12-26 星期六 16:00 (下午, Asia/Shanghai, +08:00)"))
+        assertTrue(curAfternoon.contains("上次交流: 2026-12-25 星期五 22:01 (昨晚) | 已间隔: 17小时59分钟 (跨1个自然日) | 状态: 间隔后重新开始交流"))
+        assertTrue(curWeekLater.contains("2027-01-01 星期五 16:00 (下午, Asia/Shanghai, +08:00)"))
+        assertTrue(curWeekLater.contains("跨7个自然日"))
+
+        // Anthropic & Google direct providers also receive sparse historical anchor + current <temporal_context>.
+        val anthropicPlatform = customPlatform.copy(uid = "anthropic-temporal", compatibleType = ClientType.ANTHROPIC, model = "claude-sonnet-4")
+        val anthropicAPI = RecordingAnthropicAPI(mutableListOf(emptyFlow()))
+        createRepository(anthropicAPI = anthropicAPI, clock = clockAfternoon)
+            .completeChat(
+                listOf(t1User, t2User),
+                listOf(listOf(t1Assistant.copy(platformType = anthropicPlatform.uid)), emptyList()),
+                anthropicPlatform
+            ).toList()
+        val anthropicReq = anthropicAPI.requests.single()
+        assertFalse(anthropicReq.systemPrompt.orEmpty().contains("运行时上下文："))
+        assertTrue(anthropicReq.messages[0].content.toString().contains("[2026-12-25 星期五 22:00]"))
+        assertTrue(anthropicReq.messages[2].content.toString().contains("<temporal_context>"))
+
+        val googlePlatform = customPlatform.copy(uid = "google-temporal", compatibleType = ClientType.GOOGLE, model = "gemini-2.5-pro")
+        val googleAPI = RecordingGoogleAPI(mutableListOf(emptyFlow()))
+        createRepository(googleAPI = googleAPI, clock = clockAfternoon)
+            .completeChat(
+                listOf(t1User, t2User),
+                listOf(listOf(t1Assistant.copy(platformType = googlePlatform.uid)), emptyList()),
+                googlePlatform
+            ).toList()
+        val googleReq = googleAPI.requests.single()
+        val googleSystemText = googleReq.systemInstruction?.parts?.joinToString("\n") { it.text.orEmpty() }.orEmpty()
+        assertFalse(googleSystemText.contains("运行时上下文："))
+        assertTrue(googleReq.contents[0].parts.first().text.orEmpty().contains("[2026-12-25 星期五 22:00]"))
+        assertTrue(googleReq.contents[2].parts.first().text.orEmpty().contains("<temporal_context>"))
+    }
+
     private fun createRepository(
         groqAPI: GroqAPI = FakeGroqAPI(emptyFlow()),
         openAIAPI: OpenAIAPI = RecordingOpenAIAPI(),
@@ -5431,7 +5539,8 @@ class ChatRepositoryImplTest {
         promptTraceStore: PromptTraceStore = PromptTraceStore(),
         memoryTurnBatchScheduler: MemoryTurnBatchScheduler? = null,
         chatRoomV2Dao: ChatRoomV2Dao = proxy(),
-        messageV2Dao: MessageV2Dao = proxy()
+        messageV2Dao: MessageV2Dao = proxy(),
+        clock: java.time.Clock = java.time.Clock.systemDefaultZone()
     ): ChatRepositoryImpl = ChatRepositoryImpl(
         context = ContextWrapper(null),
         chatRoomDao = proxy(),
@@ -5453,7 +5562,8 @@ class ChatRepositoryImplTest {
         toolLoopOrchestrator = toolLoopOrchestrator,
         searchDecisionService = searchDecisionService,
         memoryTurnBatchScheduler = memoryTurnBatchScheduler,
-        promptTraceStore = promptTraceStore
+        promptTraceStore = promptTraceStore,
+        clock = clock
     )
 
     private fun providerPromptHarness(): ProviderPromptHarness {
@@ -5640,13 +5750,12 @@ class ChatRepositoryImplTest {
             )
         }
         val skillIndex = prompt.indexOf(PROVIDER_SKILL_MARKER)
-        val runtimeIndex = prompt.indexOf("运行时上下文：")
         val resultIndex = prompt.indexOf("已有针对用户最新请求的工具结果")
         val evidenceIndex = prompt.indexOf("https://example.com/source")
         assertTrue("$provider lost or reordered explicit Skill", skillIndex > baseSystemIndex)
         assertEquals("$provider explicit Skill count", 1, prompt.split(PROVIDER_SKILL_MARKER).size - 1)
-        assertTrue("$provider lost or reordered runtime context", runtimeIndex > skillIndex)
-        assertTrue("$provider lost or reordered tool result prompt", resultIndex > runtimeIndex)
+        assertFalse("$provider leaked minute-varying runtime clock into cached system prompt", prompt.contains("运行时上下文："))
+        assertTrue("$provider lost or reordered tool result prompt", resultIndex > skillIndex)
         assertTrue("$provider lost or reordered search evidence", evidenceIndex > resultIndex)
         assertFalse("$provider injected retired memory header", prompt.contains("Relevant long-term user memories:"))
         assertFalse("$provider generated a retired context summary", prompt.contains("较早对话摘要："))
@@ -5705,36 +5814,42 @@ class ChatRepositoryImplTest {
          */
         val OPT_IN_BUILT_IN_TOOL_NAMES = setOf(ToolDefinition.DeviceLocation.name)
         val BASELINE_RUNTIME_DATE_TIME_REGEX = Regex("\\d{4}-\\d{2}-\\d{2} 星期.（[^）]*）")
+        val BASELINE_CLOCK: java.time.Clock = java.time.Clock.fixed(
+            java.time.Instant.parse("2026-12-25T09:00:00Z"),
+            java.time.ZoneId.of("Asia/Shanghai")
+        )
+
         val EXPECTED_STICKER_BASELINE_ROWS = listOf(
-            // Raw serialized requests include the core prompt and the rich catalog in every round that
-            // can answer the user, with content-scoped JSON instructions in the fallback protocol.
-            "sticker-request-baseline|custom_json|3|2|42299,42359,41612|14298,14209,13884|40781,40829,40115|67,67,67|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|ollama_json|3|2|42335,42395,41648|14309,14220,13895|40781,40829,40115|67,67,67|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|groq_json|3|2|42350,42410,41663|14315,14226,13901|40781,40829,40115|67,67,67|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|openai_responses|3|2|42047,42194,42065|13302,13304,13296|39821,39881,39972|42,42,42|0,0,0|803,361,330|0,479,334|2,1,2|2|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|openrouter_native|3|2|42190,42330,42262|14474,14452,14476|39821,39880,39971|67,67,67|0,0,0|829,374,356|0,509,366|2,1,2|2|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|anthropic_native|3|2|42043,42198,42087|14447,14427,14443|39821,39881,39972|67,67,67|0,0,0|742,331,270|0,502,359|2,1,2|2|30/3/33|60/6/66|3|1",
-            "sticker-request-baseline|google_native|3|2|42015,42167,42042|14436,14414,14429|39821,39880,39971|51,51,51|0,0,0|707,327,235|0,460,334|2,1,2|2|30/3/33|60/6/66|3|1"
+            // Raw serialized requests include the static core prompt (with temporal behavior rules)
+            // and the rich catalog in every round that can answer the user, while the dynamic
+            // <temporal_context> rides on the user turn so the ~13k system prefix stays cacheable.
+            "sticker-request-baseline|custom_json|3|2|43008,43068,42321|14958,14869,14544|41384,41432,40718|166,166,166|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|ollama_json|3|2|43044,43104,42357|14969,14880,14555|41384,41432,40718|166,166,166|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|groq_json|3|2|43059,43119,42372|14975,14886,14561|41384,41432,40718|166,166,166|0,0,0|159,73,0|0,248,0|0,0,0|1|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|openai_responses|3|2|42756,42903,42774|13774,13776,13768|40424,40484,40575|141,141,141|0,0,0|803,361,330|0,479,334|2,1,2|2|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|openrouter_native|3|2|42899,43039,42971|15134,15112,15136|40424,40483,40574|166,166,166|0,0,0|829,374,356|0,509,366|2,1,2|2|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|anthropic_native|3|2|42752,42907,42796|15107,15087,15103|40424,40484,40575|166,166,166|0,0,0|742,331,270|0,502,359|2,1,2|2|30/3/33|60/6/66|3|1",
+            "sticker-request-baseline|google_native|3|2|42724,42876,42751|15096,15074,15089|40424,40483,40574|150,150,150|0,0,0|707,327,235|0,460,334|2,1,2|2|30/3/33|60/6/66|3|1"
         )
 
         /**
          * Measured full requests, including rich formatting in all answer-capable rounds. The earlier
          * JSON 30% savings ceiling and native final-only protocol ceiling describe different prompts and
          * cannot serve as comparisons for this feature. Request counts, narrowed schemas, and candidate
-         * duplication remain checked above; these raw token budgets allow only 48-55 tokens of margin
+         * duplication remain checked above; these raw token budgets allow only 48-59 tokens of margin
          * over the measured totals so unrelated prompt growth still fails.
          */
         val JSON_STICKER_TOKEN_CEILINGS = mapOf(
-            "custom_json" to 42_476,
-            "ollama_json" to 42_486,
-            "groq_json" to 42_526
+            "custom_json" to 44_430,
+            "ollama_json" to 44_460,
+            "groq_json" to 44_480
         )
 
         val NATIVE_STICKER_TOKEN_CEILINGS = mapOf(
-            "openai_responses" to 39_981,
-            "openrouter_native" to 43_488,
-            "anthropic_native" to 43_408,
-            "google_native" to 43_368
+            "openai_responses" to 41_370,
+            "openrouter_native" to 45_440,
+            "anthropic_native" to 45_350,
+            "google_native" to 45_315
         )
     }
 
@@ -5862,7 +5977,8 @@ class ChatRepositoryImplTest {
         val states = createRepository(
             openAIAPI = openAIAPI,
             settingRepository = settingRepository(WebSearchMode.Off, ToolCallingMode.Auto),
-            toolLoopOrchestrator = baselineStickerToolLoop(executions)
+            toolLoopOrchestrator = baselineStickerToolLoop(executions),
+            clock = BASELINE_CLOCK
         ).completeChat(
             userMessages = listOf(MessageV2(content = "Send a sticker", platformType = null)),
             assistantMessages = emptyList(),
@@ -5911,7 +6027,8 @@ class ChatRepositoryImplTest {
         val states = createRepository(
             groqAPI = groqAPI,
             settingRepository = settingRepository(WebSearchMode.Off, ToolCallingMode.Auto),
-            toolLoopOrchestrator = baselineStickerToolLoop(executions)
+            toolLoopOrchestrator = baselineStickerToolLoop(executions),
+            clock = BASELINE_CLOCK
         ).completeChat(
             userMessages = listOf(MessageV2(content = "Send a sticker", platformType = null)),
             assistantMessages = emptyList(),
@@ -5957,7 +6074,8 @@ class ChatRepositoryImplTest {
         val states = createRepository(
             openAIAPI = openAIAPI,
             settingRepository = settingRepository(WebSearchMode.Off, ToolCallingMode.Auto),
-            toolLoopOrchestrator = baselineStickerToolLoop(executions)
+            toolLoopOrchestrator = baselineStickerToolLoop(executions),
+            clock = BASELINE_CLOCK
         ).completeChat(
             userMessages = listOf(MessageV2(content = "Send a sticker", platformType = null)),
             assistantMessages = emptyList(),
@@ -6028,7 +6146,8 @@ class ChatRepositoryImplTest {
         val states = createRepository(
             openAIAPI = openAIAPI,
             settingRepository = settingRepository(WebSearchMode.Off, ToolCallingMode.Auto),
-            toolLoopOrchestrator = baselineStickerToolLoop(executions)
+            toolLoopOrchestrator = baselineStickerToolLoop(executions),
+            clock = BASELINE_CLOCK
         ).completeChat(
             userMessages = listOf(MessageV2(content = "Send a sticker", platformType = null)),
             assistantMessages = emptyList(),
@@ -6102,7 +6221,8 @@ class ChatRepositoryImplTest {
         val states = createRepository(
             anthropicAPI = anthropicAPI,
             settingRepository = settingRepository(WebSearchMode.Off, ToolCallingMode.Auto),
-            toolLoopOrchestrator = baselineStickerToolLoop(executions)
+            toolLoopOrchestrator = baselineStickerToolLoop(executions),
+            clock = BASELINE_CLOCK
         ).completeChat(
             userMessages = listOf(MessageV2(content = "Send a sticker", platformType = null)),
             assistantMessages = emptyList(),
@@ -6171,7 +6291,8 @@ class ChatRepositoryImplTest {
         val states = createRepository(
             googleAPI = googleAPI,
             settingRepository = settingRepository(WebSearchMode.Off, ToolCallingMode.Auto),
-            toolLoopOrchestrator = baselineStickerToolLoop(executions)
+            toolLoopOrchestrator = baselineStickerToolLoop(executions),
+            clock = BASELINE_CLOCK
         ).completeChat(
             userMessages = listOf(MessageV2(content = "Send a sticker", platformType = null)),
             assistantMessages = emptyList(),

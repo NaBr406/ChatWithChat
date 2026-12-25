@@ -182,7 +182,7 @@ class AddScheduleToolProvider(
 
     override val policy: ToolPolicy = ToolPolicy(
         maxCallsPerRequest = 1,
-        maxCallsPerChat = 4,
+        maxCallsPerChat = 8,
         timeoutSeconds = 10,
         maxResultChars = 900
     )

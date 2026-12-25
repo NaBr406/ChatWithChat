@@ -22,6 +22,7 @@ import cn.nabr.chatwithchat.data.database.dao.PlatformModelV2Dao
 import cn.nabr.chatwithchat.data.database.dao.PlatformV2Dao
 import cn.nabr.chatwithchat.data.database.dao.StickerCatalogDao
 import cn.nabr.chatwithchat.data.database.dao.TextSkillDao
+import cn.nabr.chatwithchat.data.database.dao.UsageDao
 import cn.nabr.chatwithchat.data.database.dao.VisualAssetDao
 import cn.nabr.chatwithchat.data.database.entity.AccountSyncBinding
 import cn.nabr.chatwithchat.data.database.entity.AccountSyncOutbox
@@ -63,6 +64,7 @@ import cn.nabr.chatwithchat.data.database.entity.MessageStickerRefListConverter
 import cn.nabr.chatwithchat.data.database.entity.MessageTextSkillInvocation
 import cn.nabr.chatwithchat.data.database.entity.MessageV2
 import cn.nabr.chatwithchat.data.database.entity.MessageVisualRefEntity
+import cn.nabr.chatwithchat.data.database.entity.ModelPricingOverrideEntity
 import cn.nabr.chatwithchat.data.database.entity.PlatformModelV2
 import cn.nabr.chatwithchat.data.database.entity.PlatformV2
 import cn.nabr.chatwithchat.data.database.entity.SessionTextSkillBinding
@@ -72,6 +74,8 @@ import cn.nabr.chatwithchat.data.database.entity.StickerPackEntity
 import cn.nabr.chatwithchat.data.database.entity.StringListConverter
 import cn.nabr.chatwithchat.data.database.entity.TokenUsageRecordConverter
 import cn.nabr.chatwithchat.data.database.entity.ToolProgressListConverter
+import cn.nabr.chatwithchat.data.database.entity.UsageLocalStateEntity
+import cn.nabr.chatwithchat.data.database.entity.UsageRecordEntity
 import cn.nabr.chatwithchat.data.database.entity.VisualAssetCatalogEntity
 import cn.nabr.chatwithchat.data.database.entity.VisualAssetEntity
 import cn.nabr.chatwithchat.data.database.entity.VisualAssetProviderRefEntity
@@ -128,10 +132,22 @@ import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskRunDao
         MessageVisualRefEntity::class,
         VisualAssetProviderRefEntity::class,
         CloudThreadCacheEntity::class,
-        CloudThreadSnapshotCacheEntity::class
+        CloudThreadSnapshotCacheEntity::class,
+        UsageRecordEntity::class,
+        ModelPricingOverrideEntity::class,
+        UsageLocalStateEntity::class
     ],
-    version = 37,
-    autoMigrations = [AutoMigration(from = 30, to = 31), AutoMigration(from = 31, to = 32), AutoMigration(from = 32, to = 33), AutoMigration(from = 33, to = 34), AutoMigration(from = 34, to = 35), AutoMigration(from = 35, to = 36), AutoMigration(from = 36, to = 37)],
+    version = 38,
+    autoMigrations = [
+        AutoMigration(from = 30, to = 31),
+        AutoMigration(from = 31, to = 32),
+        AutoMigration(from = 32, to = 33),
+        AutoMigration(from = 33, to = 34),
+        AutoMigration(from = 34, to = 35),
+        AutoMigration(from = 35, to = 36),
+        AutoMigration(from = 36, to = 37),
+        AutoMigration(from = 37, to = 38)
+    ],
     exportSchema = true
 )
 @TypeConverters(
@@ -166,5 +182,6 @@ abstract class ChatDatabaseV2 : RoomDatabase() {
     abstract fun contextManagementDao(): ContextManagementDao
     abstract fun textSkillDao(): TextSkillDao
     abstract fun mcpDao(): McpDao
+    abstract fun usageDao(): UsageDao
     abstract fun visualAssetDao(): VisualAssetDao
 }

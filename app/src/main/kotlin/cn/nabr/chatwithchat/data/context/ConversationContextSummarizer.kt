@@ -1,5 +1,8 @@
 package cn.nabr.chatwithchat.data.context
 
+import cn.nabr.chatwithchat.data.temporal.TemporalAwareness
+import java.time.ZoneId
+
 /**
  * Deterministic extractive summarizer: head-and-tail turn sampling with per-message token
  * truncation. It is *not* an LLM summary and does not pretend to be one.
@@ -17,7 +20,8 @@ internal object ConversationContextSummarizer {
         turns: List<ConversationTurn>,
         maxTokens: Int,
         maxTurns: Int,
-        tokenCounter: ContextTokenCounter
+        tokenCounter: ContextTokenCounter,
+        zoneId: ZoneId = ZoneId.systemDefault()
     ): String? {
         if (turns.isEmpty() || maxTokens <= 0 || maxTurns <= 0) return null
 
@@ -33,7 +37,9 @@ internal object ConversationContextSummarizer {
             val remainingBudget = (maxTokens - tokenCounter.estimateText(lines.joinToString("\n"))).coerceAtLeast(MIN_MESSAGE_TOKENS)
             val messageBudget = (remainingBudget / remainingMessages).coerceAtLeast(MIN_MESSAGE_TOKENS)
 
-            appendMessageLine(lines, "用户", turn.userMessage.content, messageBudget, tokenCounter)
+            val turnTime = TemporalAwareness.formatCompactDateTime(turn.userMessage.createdAt, zoneId)
+            val userLabel = if (turnTime != null) "用户[$turnTime]" else "用户"
+            appendMessageLine(lines, userLabel, turn.userMessage.content, messageBudget, tokenCounter)
             turn.assistantMessage?.let { assistantMessage ->
                 appendMessageLine(lines, "助手", assistantMessage.semanticAssistantContent(), messageBudget, tokenCounter)
             }

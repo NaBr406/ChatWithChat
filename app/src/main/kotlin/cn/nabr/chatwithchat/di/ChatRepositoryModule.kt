@@ -28,6 +28,7 @@ import cn.nabr.chatwithchat.data.repository.ChatRepository
 import cn.nabr.chatwithchat.data.repository.ChatRepositoryImpl
 import cn.nabr.chatwithchat.data.repository.SettingRepository
 import cn.nabr.chatwithchat.data.tool.ToolLoopOrchestrator
+import cn.nabr.chatwithchat.data.usage.UsageLedgerRecorder
 import cn.nabr.chatwithchat.data.visual.VisualAssetGarbageCollector
 import cn.nabr.chatwithchat.data.visual.VisualAssetRepository
 import cn.nabr.chatwithchat.data.websearch.SearchDecisionService
@@ -66,6 +67,7 @@ object ChatRepositoryModule {
         promptTraceStore: PromptTraceStore,
         visualAssetRepository: VisualAssetRepository,
         visualAssetGarbageCollector: VisualAssetGarbageCollector,
+        usageLedgerRecorder: UsageLedgerRecorder,
         @ApplicationScope applicationScope: CoroutineScope
     ): ChatRepository = ChatRepositoryImpl(
         context,
@@ -93,6 +95,7 @@ object ChatRepositoryModule {
         applicationScope = applicationScope,
         textSkillDao = textSkillDao,
         visualAssetRepository = visualAssetRepository,
-        visualAssetGarbageCollector = visualAssetGarbageCollector
+        visualAssetGarbageCollector = visualAssetGarbageCollector,
+        usageLedgerRecorder = usageLedgerRecorder
     )
 }

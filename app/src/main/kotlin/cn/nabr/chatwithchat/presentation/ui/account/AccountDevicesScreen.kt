@@ -64,25 +64,20 @@ internal fun AccountDevicesScreen(onBack: () -> Unit) {
     val session = MainCloudConversationHost.forApplication(LocalContext.current)
     val state by session.state.collectAsStateWithLifecycle()
     var selected by remember(state.accountEpoch, state.devices) { mutableStateOf<CloudDeviceInfo?>(null) }
-    var lastNote by remember(state.accountEpoch) { mutableStateOf(state.note) }
-    var errorNote by remember(state.accountEpoch) { mutableStateOf("") }
 
     LaunchedEffect(state.connected) {
         if (!state.connected) onBack()
     }
-    LaunchedEffect(state.accountEpoch) {
+    LaunchedEffect(state.accountEpoch, state.connected, state.devicesAvailable) {
         if (state.connected && state.devicesAvailable) {
             session.refreshDevices()
         }
     }
-    LaunchedEffect(state.note, state.busy) {
-        if (state.busy) errorNote = ""
-        if (state.note != lastNote) errorNote = state.note
-        lastNote = state.note
-    }
 
     val colors = settingsMaterialColors()
     val devices = state.devices
+    val loading = state.devicesLoading
+    val errorNote = state.devicesError
 
     Scaffold(
         modifier = Modifier
@@ -96,7 +91,7 @@ internal fun AccountDevicesScreen(onBack: () -> Unit) {
                 onNavigationClick = onBack,
                 actions = {
                     AccountTopBarRefreshAction(
-                        busy = state.busy,
+                        busy = loading,
                         onRefresh = session::refreshDevices
                     )
                 }
@@ -104,7 +99,7 @@ internal fun AccountDevicesScreen(onBack: () -> Unit) {
         }
     ) { padding ->
         when {
-            devices == null && state.busy -> {
+            devices == null && loading -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -136,7 +131,7 @@ internal fun AccountDevicesScreen(onBack: () -> Unit) {
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(
                         onClick = session::refreshDevices,
-                        enabled = !state.busy,
+                        enabled = !loading,
                         shape = AccountButtonShape,
                         colors = settingsButtonColors(),
                         modifier = Modifier.heightIn(min = 48.dp)
@@ -188,7 +183,7 @@ internal fun AccountDevicesScreen(onBack: () -> Unit) {
                             if (index > 0) AccountGroupDivider(hasLeadingIcon = true)
                             DeviceRow(
                                 device = device,
-                                enabled = !state.busy,
+                                enabled = !loading,
                                 onRevokeClick = { selected = device }
                             )
                         }
@@ -208,7 +203,7 @@ internal fun AccountDevicesScreen(onBack: () -> Unit) {
             ).joinToString("\n"),
             primaryActionLabel = stringResource(R.string.cloud_sign_out),
             primaryActionColor = MaterialTheme.colorScheme.error,
-            isPrimaryActionEnabled = !state.busy,
+            isPrimaryActionEnabled = !loading,
             onPrimaryAction = {
                 selected = null
                 session.revokeDevice(device)
@@ -313,7 +308,9 @@ private fun DeviceRow(
     }
 }
 
-private fun CloudDeviceInfo.formattedLoginTime(): String = DateTimeFormatter
-    .ofLocalizedDateTime(FormatStyle.MEDIUM)
-    .withZone(ZoneId.systemDefault())
-    .format(Instant.parse(createdAt))
+private fun CloudDeviceInfo.formattedLoginTime(): String = runCatching {
+    DateTimeFormatter
+        .ofLocalizedDateTime(FormatStyle.MEDIUM)
+        .withZone(ZoneId.systemDefault())
+        .format(Instant.parse(createdAt))
+}.getOrDefault(createdAt)

@@ -195,6 +195,16 @@ class CloudTurnContextTest {
     }
 
     @Test
+    fun serverTemporalAwarenessOmitsWallClockFromSystemPromptAndAlwaysSendsTimezone() = runBlocking {
+        val result = builder().build(ref, serverTemporalAwareness = true)
+        val prompt = result.prompt
+        assertFalse("运行时上下文：" in prompt)
+        assertFalse("当前本地日期：" in prompt)
+        assertTrue("<temporal_context>" in prompt)
+        assertEquals(JsonPrimitive(ZoneId.systemDefault().id), result["timezone"])
+    }
+
+    @Test
     fun copiedCredentialsAndCompilationFailuresNeverProduceARequest() = runBlocking {
         for (content in listOf(local.token!!, "private-header", "Bearer synthetic-token-123456", "bad\u0000text")) {
             val error = runCatching { builder { content }.build(ref, skills = listOf(skill)) }.exceptionOrNull()

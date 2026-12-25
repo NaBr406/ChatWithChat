@@ -33,6 +33,7 @@ import cn.nabr.chatwithchat.data.tool.ChatTaskAction
 import cn.nabr.chatwithchat.data.tool.ToolCallingMode
 import cn.nabr.chatwithchat.data.tool.ToolDefinition
 import java.net.URI
+import java.time.Clock
 import java.time.ZoneId
 import javax.inject.Inject
 import javax.inject.Provider
@@ -68,7 +69,9 @@ class CloudTurnContextBuilder internal constructor(
         reasoningMode: ReasoningMode? = null,
         skills: List<TextSkillInvocationCandidate> = emptyList(),
         usePlatformCounter: Boolean = false,
-        includeTimezone: Boolean = false
+        includeTimezone: Boolean = false,
+        serverTemporalAwareness: Boolean = false,
+        clock: Clock = Clock.systemDefaultZone()
     ): JsonObject {
         val selected = skills.toList()
         return withContext(Dispatchers.IO) {
@@ -109,7 +112,9 @@ class CloudTurnContextBuilder internal constructor(
                 skillPrompt,
                 budget.effectiveInputBudget,
                 counter,
-                jsonToolRichContent = jsonToolRichContent
+                jsonToolRichContent = jsonToolRichContent,
+                includeLegacyRuntimeClock = !serverTemporalAwareness,
+                clock = clock
             )
             // Preferences only, never a tool grant. Dynamic MCP names can identify private servers.
             val disabled = overrides.disabledToolNames.intersect(builtInToolNames)
@@ -125,7 +130,7 @@ class CloudTurnContextBuilder internal constructor(
                 put("toolCallingMode", toolMode.storageValue)
                 put("webSearchMode", searchMode.storageValue)
                 put("automaticStickerRepliesEnabled", stickers)
-                if (includeTimezone) put("timezone", ZoneId.systemDefault().id)
+                if (includeTimezone || serverTemporalAwareness) put("timezone", clock.zone.id)
                 put("enabledToolNames", JsonArray(enabled.sorted().map(::JsonPrimitive)))
                 put("disabledToolNames", JsonArray(disabled.sorted().map(::JsonPrimitive)))
                 if (platform != null) {
@@ -150,10 +155,15 @@ private fun cloudPrompt(
     skillPrompt: String?,
     inputBudget: Int,
     counter: ContextTokenCounter?,
-    jsonToolRichContent: Boolean = false
+    jsonToolRichContent: Boolean = false,
+    includeLegacyRuntimeClock: Boolean = true,
+    clock: Clock = Clock.systemDefaultZone()
 ): Pair<String, Int> {
     val instructions = mergePromptSections(platformPrompt, skillPrompt)
-    val runtime = currentRuntimeContextPrompt()
+    // When the server supports temporalAwareness v1, omit minute-varying clock text from the
+    // system prompt so the ~11k prefix stays prompt-cache-stable and the server injects temporal
+    // context once at the end of the request.
+    val runtime = if (includeLegacyRuntimeClock) currentRuntimeContextPrompt(clock.instant(), clock.zone) else null
     val full = checkNotNull(
         chatSystemPrompt(
             instructions,

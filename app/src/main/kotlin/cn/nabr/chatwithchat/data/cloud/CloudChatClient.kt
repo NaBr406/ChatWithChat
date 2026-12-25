@@ -93,6 +93,7 @@ internal data class CloudScheduledTask(
     val enabled: Boolean,
     val nextRunAt: String? = null,
     val lastRunAt: String? = null,
+    val endAt: String? = null,
     val revision: Int,
     val status: String,
     val modelConfigId: String? = null,
@@ -136,6 +137,96 @@ internal fun cloudScheduledTaskSelectionPayload(
 
 @Serializable
 private data class CloudScheduledTaskReply(val task: CloudScheduledTask)
+
+@Serializable
+internal data class CloudTaskRecommendationScheduleSpec(
+    val type: String = "daily",
+    val time: String = "09:00",
+    val date: String? = null,
+    val weekday: String? = null,
+    val weekdays: List<String> = emptyList(),
+    val endDate: String? = null
+)
+
+@Serializable
+internal data class CloudTaskRecommendationSourceRef(
+    val refId: String,
+    val kind: String = "run",
+    val threadId: String? = null,
+    val runId: String? = null,
+    val threadTitle: String? = null,
+    val timestamp: String? = null
+)
+
+@Serializable
+internal data class CloudTaskRecommendation(
+    val id: String,
+    val status: String = "pending",
+    val title: String,
+    val category: String = "recurring",
+    val reason: String = "",
+    val prompt: String,
+    val scheduleSpec: CloudTaskRecommendationScheduleSpec = CloudTaskRecommendationScheduleSpec(),
+    val schedule: String,
+    val timezone: String = "UTC",
+    val nextRunAt: String? = null,
+    val endAt: String? = null,
+    val sourceThreadId: String? = null,
+    val sourceThreadTitle: String? = null,
+    val sourceRefs: List<CloudTaskRecommendationSourceRef> = emptyList(),
+    val requiredCapabilities: List<String> = emptyList(),
+    val suggestedMcpTools: List<String> = emptyList(),
+    val confidence: Double = 0.0,
+    val priorityScore: Double = 0.0,
+    val expiresAt: String = "",
+    val acceptedTaskId: String? = null,
+    val createdAt: String = ""
+)
+
+@Serializable
+internal data class CloudTaskRecommendationSettings(
+    val enabled: Boolean = false,
+    val modelConfigId: String? = null,
+    val effectiveModelConfigId: String? = null,
+    val hasAvailableModel: Boolean = false,
+    val timezone: String = "UTC",
+    val revision: Int = 0,
+    val refreshing: Boolean = false,
+    val lastGeneratedAt: String? = null,
+    val lastError: String? = null
+)
+
+@Serializable
+internal data class CloudTaskRecommendationsResponse(
+    val enabled: Boolean = false,
+    val settings: CloudTaskRecommendationSettings = CloudTaskRecommendationSettings(),
+    val recommendations: List<CloudTaskRecommendation> = emptyList(),
+    val refreshing: Boolean = false,
+    val lastGeneratedAt: String? = null
+)
+
+@Serializable
+private data class CloudTaskRecommendationSettingsReply(val settings: CloudTaskRecommendationSettings)
+
+@Serializable
+internal data class CloudTaskRecommendationRefreshReply(
+    val status: String,
+    val settings: CloudTaskRecommendationSettings = CloudTaskRecommendationSettings(),
+    val recommendations: List<CloudTaskRecommendation> = emptyList()
+)
+
+@Serializable
+private data class CloudTaskRecommendationDismissReply(
+    val dismissed: Boolean = false,
+    val recommendation: CloudTaskRecommendation? = null
+)
+
+@Serializable
+internal data class CloudTaskRecommendationAcceptReply(
+    val task: CloudScheduledTask,
+    val recommendation: CloudTaskRecommendation,
+    val alreadyAccepted: Boolean = false
+)
 
 internal data class NormalizedCloudSchedule(val schedule: String, val nextRunAt: String? = null)
 
@@ -417,6 +508,7 @@ private data class AuthMode(
     val devicesAvailable: Boolean = false,
     val accountByok: String? = null,
     val chatTurnContext: String? = null,
+    val temporalAwareness: String? = null,
     val accountSkills: String? = null,
     val attachmentUploads: JsonObject? = null,
     val turnVersions: Boolean = false,
@@ -429,9 +521,15 @@ private data class AuthMode(
     val accountMcp: String? = null,
     val deviceToolClaims: String? = null,
     val cloudScheduledTaskTools: String? = null,
+    val cloudMemoryTools: String? = null,
     val automaticLegacyImport: Boolean = false,
     val accountNativeMemory: String? = null,
-    val accountNativeRoles: List<String>? = null
+    val accountNativeRoles: List<String>? = null,
+    val accountMemoryOverview: String? = null,
+    val accountUsage: String? = null,
+    val autoTitle: String? = null,
+    val taskRecommendations: String? = null,
+    val scheduledTaskEndAt: Boolean = false
 )
 
 internal enum class CloudRegistrationOffer { Open, Invite }
@@ -498,7 +596,85 @@ internal class CloudSessionRejected : IOException("Cloud session is no longer va
 internal data class CloudAccountRecall(val enabled: Boolean, val revision: Int)
 
 @Serializable
-private data class AccountRecallUpdate(val enabled: Boolean, val expectedRevision: Int)
+private data class AccountRecallUpdate(
+    val enabled: Boolean,
+    val expectedRevision: Int,
+    val includeNotes: Boolean? = null
+)
+
+@Serializable
+internal data class CloudAccountMemoryNote(
+    val id: String,
+    val kind: String = "fact",
+    val content: String,
+    val revision: Int,
+    val createdAt: String = "",
+    val updatedAt: String = ""
+)
+
+@Serializable
+internal data class CloudAccountMemorySource(
+    val threadId: String,
+    val title: String,
+    val updatedAt: String = "",
+    val hasProfile: Boolean = false,
+    val hasObservations: Boolean = false,
+    val excerpt: String = ""
+)
+
+@Serializable
+internal data class CloudAccountMemorySummary(
+    val enabled: Boolean,
+    val paused: Boolean = false,
+    val sourceRecall: Boolean = false,
+    val revision: Int,
+    val fingerprint: String,
+    val canGenerateOverview: Boolean = false,
+    val notes: List<CloudAccountMemoryNote> = emptyList(),
+    val sources: List<CloudAccountMemorySource> = emptyList(),
+    val hasLegacyProfile: Boolean = false
+)
+
+@Serializable
+internal data class CloudAccountMemoryOverviewSection(
+    val title: String,
+    val items: List<String> = emptyList()
+)
+
+@Serializable
+internal data class CloudAccountMemoryOverview(
+    val fingerprint: String,
+    val generatedAt: String,
+    val overview: String = "",
+    val sections: List<CloudAccountMemoryOverviewSection> = emptyList(),
+    val sourceCount: Int = 0,
+    val noteCount: Int = 0
+)
+
+@Serializable
+private data class AccountMemoryOverviewRequest(val language: String)
+
+@Serializable
+private data class AccountMemoryNoteCreate(val kind: String, val content: String)
+
+@Serializable
+private data class AccountMemoryNoteUpdate(val expectedRevision: Int, val kind: String, val content: String)
+
+@Serializable
+private data class AccountMemoryNoteDelete(val expectedRevision: Int)
+
+@Serializable
+internal data class CloudAccountMemoryNoteMutation(
+    val note: CloudAccountMemoryNote,
+    val fingerprint: String
+)
+
+@Serializable
+internal data class CloudAccountMemoryDeleteReply(
+    val deleted: Boolean = false,
+    val removed: Boolean = false,
+    val fingerprint: String
+)
 
 @Serializable
 private class AccountLogin(val email: String, val password: String)
@@ -767,6 +943,8 @@ internal class CloudChatClient private constructor(
         private set
     var richTurns: Boolean = false
         private set
+    var supportsTemporalAwareness: Boolean = false
+        private set
     var supportsByok: Boolean = false
         private set
     var byokProtocols: Set<String> = emptySet()
@@ -774,6 +952,10 @@ internal class CloudChatClient private constructor(
     var answerRoleAvailable: Boolean = false
         private set
     var nativeMemoryRoles: Set<String> = emptySet()
+        private set
+    var supportsTaskRecommendations: Boolean = false
+        private set
+    var supportsScheduledTaskEndAt: Boolean = false
         private set
 
     fun resumableSession(): MainCloudSavedSession? {
@@ -957,7 +1139,7 @@ internal class CloudChatClient private constructor(
     }
 
     suspend fun changePassword(currentPassword: String, newPassword: String, revokeOtherSessions: Boolean) {
-        require(passwordChangeAvailable && currentPassword.length in 1..128 && newPassword.length in 12..128)
+        require(passwordChangeAvailable && currentPassword.length in 1..128 && newPassword.length in 8..128)
         val result = json<AuthReply>(
             "/v1/me/password",
             cloudJson.encodeToString(AccountPasswordUpdate(currentPassword, newPassword, revokeOtherSessions)),
@@ -980,6 +1162,7 @@ internal class CloudChatClient private constructor(
         devicesAvailable = supportsDeviceSessions && mode.devicesAvailable
         supportsByok = supportsDeviceSessions && mode.accountByok == "openai-compatible-v1"
         richTurns = supportsByok && mode.chatTurnContext == "v1"
+        supportsTemporalAwareness = richTurns && mode.temporalAwareness == "v1"
         supportsAccountSkills = richTurns && mode.accountSkills == "v1"
         attachmentLimits = mode.attachmentUploads?.takeIf { richTurns }?.let(::parseCloudAttachmentLimits)
         turnVersions = richTurns && mode.turnVersions
@@ -997,6 +1180,12 @@ internal class CloudChatClient private constructor(
         supportsHostedMcp = supportsByok && mode.accountMcp == "streamable-http-v1"
         supportsDeviceClaims = supportsHostedMcp && richTurns && mode.deviceToolClaims == "v1"
         supportsCloudScheduledTaskTools = supportsHostedMcp && richTurns && mode.cloudScheduledTaskTools == "v1"
+        supportsCloudMemoryTools = supportsHostedMcp && richTurns && mode.cloudMemoryTools == "v1"
+        supportsAccountMemoryOverview = supportsByok && nativeMemoryRoles.isNotEmpty() && mode.accountMemoryOverview == "v1"
+        supportsAccountUsage = supportsByok && mode.accountUsage == "v1"
+        autoTitleAvailable = supportsByok && mode.autoTitle == "v1"
+        supportsTaskRecommendations = supportsByok && mode.taskRecommendations == "v1"
+        supportsScheduledTaskEndAt = mode.scheduledTaskEndAt
         automaticLegacyImport = mode.automaticLegacyImport && nativeMemoryRoles.isNotEmpty()
         if (supportsDeviceSessions) session.selectDeviceCookies()
     }
@@ -1025,14 +1214,86 @@ internal class CloudChatClient private constructor(
         }
     }
 
-    suspend fun setAccountRecall(previous: CloudAccountRecall, enabled: Boolean, clear: Boolean = false): CloudAccountRecall {
+    suspend fun setAccountRecall(
+        previous: CloudAccountRecall,
+        enabled: Boolean,
+        clear: Boolean = false,
+        includeNotes: Boolean = false
+    ): CloudAccountRecall {
         require(accountRecallAvailable && previous.revision in 0 until Int.MAX_VALUE)
         require(if (clear) accountMemoryControls && !enabled else previous.enabled != enabled)
         val endpoint = if (clear) "/v1/account-memory/clear" else "/v1/account-memory"
-        return json<CloudAccountRecall>(endpoint,
-            cloudJson.encodeToString(AccountRecallUpdate(enabled, previous.revision)), 200).also {
+        val payload = AccountRecallUpdate(
+            enabled = enabled,
+            expectedRevision = previous.revision,
+            includeNotes = if (clear && includeNotes) true else null
+        )
+        return json<CloudAccountRecall>(endpoint, cloudJson.encodeToString(payload), 200).also {
             if (it.enabled != enabled || it.revision != previous.revision + 1)
                 throw IOException("Invalid account recall acknowledgement")
+        }
+    }
+
+    suspend fun getAccountMemorySummary(): CloudAccountMemorySummary {
+        require(supportsAccountMemoryOverview)
+        return json<CloudAccountMemorySummary>("/v1/account-memory/summary", expectedStatus = 200).also {
+            if (it.revision < 0 || it.fingerprint.isBlank()) throw IOException("Invalid account memory summary")
+        }
+    }
+
+    suspend fun generateAccountMemoryOverview(language: String = "zh"): CloudAccountMemoryOverview {
+        require(supportsAccountMemoryOverview && (language == "zh" || language == "en"))
+        return json<CloudAccountMemoryOverview>(
+            "/v1/account-memory/overview",
+            cloudJson.encodeToString(AccountMemoryOverviewRequest(language)),
+            200
+        ).also {
+            if (it.fingerprint.isBlank()) throw IOException("Invalid account memory overview")
+        }
+    }
+
+    suspend fun createAccountMemoryNote(kind: String, content: String): CloudAccountMemoryNoteMutation {
+        require(supportsAccountMemoryOverview && (kind == "fact" || kind == "correction") && content.isNotBlank())
+        return json<CloudAccountMemoryNoteMutation>(
+            "/v1/account-memory/notes",
+            cloudJson.encodeToString(AccountMemoryNoteCreate(kind, content.trim())),
+            201
+        )
+    }
+
+    suspend fun updateAccountMemoryNote(
+        id: String,
+        expectedRevision: Int,
+        kind: String,
+        content: String
+    ): CloudAccountMemoryNoteMutation {
+        require(supportsAccountMemoryOverview && expectedRevision >= 1 && (kind == "fact" || kind == "correction") && content.isNotBlank())
+        return json<CloudAccountMemoryNoteMutation>(
+            "/v1/account-memory/notes/${pathId(id)}",
+            cloudJson.encodeToString(AccountMemoryNoteUpdate(expectedRevision, kind, content.trim())),
+            200
+        )
+    }
+
+    suspend fun deleteAccountMemoryNote(id: String, expectedRevision: Int): CloudAccountMemoryDeleteReply {
+        require(supportsAccountMemoryOverview && expectedRevision >= 1)
+        return json<CloudAccountMemoryDeleteReply>(
+            "/v1/account-memory/notes/${pathId(id)}/delete",
+            cloudJson.encodeToString(AccountMemoryNoteDelete(expectedRevision)),
+            200
+        ).also {
+            if (!it.deleted) throw IOException("Memory note deletion not confirmed")
+        }
+    }
+
+    suspend fun removeAccountMemorySource(threadId: String): CloudAccountMemoryDeleteReply {
+        require(supportsAccountMemoryOverview)
+        return json<CloudAccountMemoryDeleteReply>(
+            "/v1/account-memory/sources/${pathId(threadId)}/remove",
+            "{}",
+            200
+        ).also {
+            if (!it.removed) throw IOException("Memory source removal not confirmed")
         }
     }
 
@@ -1157,8 +1418,74 @@ internal class CloudChatClient private constructor(
         private set
     var supportsCloudScheduledTaskTools = false
         private set
+    var supportsCloudMemoryTools = false
+        private set
+    var supportsAccountMemoryOverview = false
+        private set
+    var supportsAccountUsage = false
+        private set
+    var autoTitleAvailable = false
+        private set
     var supportsHostedMcp = false
         private set
+
+    suspend fun getAccountUsageSummary(range: cn.nabr.chatwithchat.data.usage.UsageRange, tzOffsetMinutes: Int): CloudUsageSummaryDto {
+        require(supportsAccountUsage && tzOffsetMinutes in -840..840)
+        return json<CloudUsageSummaryDto>(
+            "/v1/usage/summary?range=${range.wireKey}&tzOffsetMinutes=$tzOffsetMinutes",
+            expectedStatus = 200
+        )
+    }
+
+    suspend fun getAccountUsagePricing(): CloudUsagePricingDto {
+        require(supportsAccountUsage)
+        return json<CloudUsagePricingDto>("/v1/usage/pricing", expectedStatus = 200)
+    }
+
+    suspend fun upsertAccountUsagePricingOverride(
+        modelKey: String,
+        inputPer1M: Double,
+        outputPer1M: Double,
+        cacheReadPer1M: Double? = null,
+        cacheWritePer1M: Double? = null
+    ): CloudUsagePricingOverrideDto {
+        require(supportsAccountUsage && modelKey.isNotBlank() && inputPer1M >= 0.0 && outputPer1M >= 0.0)
+        val payload = JsonObject(
+            buildMap {
+                put("modelKey", JsonPrimitive(modelKey.trim().lowercase()))
+                put("inputPer1M", JsonPrimitive(inputPer1M))
+                put("outputPer1M", JsonPrimitive(outputPer1M))
+                cacheReadPer1M?.let { put("cacheReadPer1M", JsonPrimitive(it)) }
+                cacheWritePer1M?.let { put("cacheWritePer1M", JsonPrimitive(it)) }
+            }
+        ).toString()
+        return json<CloudUsagePricingOverrideDto>(
+            "/v1/usage/pricing/overrides",
+            payload = payload,
+            expectedStatus = 200,
+            method = "PUT"
+        )
+    }
+
+    suspend fun deleteAccountUsagePricingOverride(modelKey: String) {
+        require(supportsAccountUsage && modelKey.isNotBlank())
+        val encoded = java.net.URLEncoder.encode(modelKey.trim().lowercase(), "UTF-8").replace("+", "%20")
+        json<JsonObject>(
+            "/v1/usage/pricing/overrides/$encoded",
+            expectedStatus = 200,
+            method = "DELETE"
+        )
+    }
+
+    suspend fun clearAccountUsage(expectedRevision: Int? = null): CloudUsageClearReply {
+        require(supportsAccountUsage && (expectedRevision == null || expectedRevision >= 0))
+        val payload = if (expectedRevision != null) {
+            JsonObject(mapOf("expectedRevision" to JsonPrimitive(expectedRevision))).toString()
+        } else {
+            ""
+        }
+        return json<CloudUsageClearReply>("/v1/usage/clear", payload = payload, expectedStatus = 200)
+    }
 
     suspend fun addModel(plan: CloudModelUploadPlan, key: String, importId: String? = null, customHeaders: String = ""): CloudModelRef {
         require(importId == null || (supportsModelImport && importId.matches(idFormat)))
@@ -1309,6 +1636,7 @@ internal class CloudChatClient private constructor(
         timezone: String,
         enabled: Boolean = true,
         nextRunAt: String? = null,
+        endAt: String? = null,
         modelConfigId: String? = null,
         mcpTools: List<String> = emptyList(),
         skillBindings: List<CloudScheduledSkillBinding> = emptyList()
@@ -1316,6 +1644,11 @@ internal class CloudChatClient private constructor(
         check(accountScope != null && !closed)
         val normalized = normalizeCloudScheduleInput(schedule, timezone)
         val effectiveNextRunAt = nextRunAt ?: normalized.nextRunAt
+        if (enabled && normalized.schedule.equals("@once", ignoreCase = true)) {
+            val parsed = effectiveNextRunAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+                ?: throw IllegalArgumentException("单次任务必须指定有效的未来执行时间")
+            require(parsed.isAfter(Instant.now())) { "请选择将来的执行时间" }
+        }
         val payload = cloudScheduledTaskSelectionPayload(mcpTools, skillBindings).toMutableMap()
         val body = buildJsonObject {
             put("threadId", threadId)
@@ -1324,10 +1657,108 @@ internal class CloudChatClient private constructor(
             put("timezone", timezone)
             put("enabled", enabled)
             effectiveNextRunAt?.let { put("nextRunAt", it) }
+            endAt?.takeIf { it.isNotBlank() }?.let { put("endAt", it.trim()) }
             modelConfigId?.let { put("modelConfigId", it) }
             payload.forEach { (key, value) -> put(key, value) }
         }
         return json<CloudScheduledTaskReply>("/v1/scheduled-tasks", body.toString(), expectedStatus = 201).task
+    }
+
+    suspend fun listTaskRecommendations(trigger: Boolean = false): CloudTaskRecommendationsResponse {
+        check(accountScope != null && !closed && supportsTaskRecommendations)
+        val path = if (trigger) "/v1/task-recommendations?trigger=1" else "/v1/task-recommendations"
+        return json<CloudTaskRecommendationsResponse>(path, expectedStatus = 200)
+    }
+
+    suspend fun getTaskRecommendationSettings(): CloudTaskRecommendationSettings {
+        check(accountScope != null && !closed && supportsTaskRecommendations)
+        return json<CloudTaskRecommendationSettingsReply>("/v1/task-recommendations/settings", expectedStatus = 200).settings
+    }
+
+    suspend fun updateTaskRecommendationSettings(
+        expectedRevision: Int,
+        enabled: Boolean? = null,
+        modelConfigId: String? = null,
+        includeModelConfigId: Boolean = false,
+        timezone: String? = null
+    ): CloudTaskRecommendationSettings {
+        check(accountScope != null && !closed && supportsTaskRecommendations && expectedRevision >= 0)
+        val body = buildJsonObject {
+            put("expectedRevision", expectedRevision)
+            enabled?.let { put("enabled", it) }
+            if (includeModelConfigId) {
+                if (modelConfigId == null) put("modelConfigId", kotlinx.serialization.json.JsonNull)
+                else put("modelConfigId", modelConfigId)
+            }
+            timezone?.takeIf { it.isNotBlank() }?.let { put("timezone", it) }
+        }
+        return json<CloudTaskRecommendationSettingsReply>(
+            "/v1/task-recommendations/settings",
+            body.toString(),
+            expectedStatus = 200,
+            method = "PATCH"
+        ).settings
+    }
+
+    suspend fun refreshTaskRecommendations(timezone: String? = null): CloudTaskRecommendationRefreshReply {
+        check(accountScope != null && !closed && supportsTaskRecommendations)
+        val body = timezone?.takeIf { it.isNotBlank() }?.let {
+            buildJsonObject { put("timezone", it) }.toString()
+        } ?: "{}"
+        return json<CloudTaskRecommendationRefreshReply>("/v1/task-recommendations/refresh", body, expectedStatus = 202)
+    }
+
+    suspend fun dismissTaskRecommendation(recommendationId: String): Boolean {
+        check(accountScope != null && !closed && supportsTaskRecommendations)
+        return json<CloudTaskRecommendationDismissReply>(
+            "/v1/task-recommendations/${pathId(recommendationId)}/dismiss",
+            "{}",
+            expectedStatus = 200
+        ).dismissed
+    }
+
+    suspend fun acceptTaskRecommendation(
+        recommendationId: String,
+        threadId: String,
+        prompt: String,
+        schedule: String,
+        timezone: String,
+        enabled: Boolean = true,
+        nextRunAt: String? = null,
+        endAt: String? = null,
+        modelConfigId: String? = null,
+        mcpTools: List<String> = emptyList(),
+        skillBindings: List<CloudScheduledSkillBinding> = emptyList(),
+        clientRequestId: String? = null
+    ): CloudTaskRecommendationAcceptReply {
+        check(accountScope != null && !closed && supportsTaskRecommendations)
+        val normalized = normalizeCloudScheduleInput(schedule, timezone)
+        val effectiveNextRunAt = nextRunAt ?: normalized.nextRunAt
+        if (enabled && normalized.schedule.equals("@once", ignoreCase = true)) {
+            val parsed = effectiveNextRunAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+                ?: throw IllegalArgumentException("单次任务必须指定有效的未来执行时间")
+            require(parsed.isAfter(Instant.now())) { "请选择将来的执行时间" }
+        }
+        val payload = cloudScheduledTaskSelectionPayload(mcpTools, skillBindings).toMutableMap()
+        val body = buildJsonObject {
+            put("threadId", threadId)
+            put("prompt", prompt)
+            put("schedule", normalized.schedule)
+            put("timezone", timezone)
+            put("enabled", enabled)
+            effectiveNextRunAt?.let { put("nextRunAt", it) }
+            endAt?.takeIf { it.isNotBlank() }?.let { put("endAt", it.trim()) }
+            modelConfigId?.let { put("modelConfigId", it) }
+            clientRequestId?.let { put("clientRequestId", it) }
+            payload.forEach { (key, value) -> put(key, value) }
+        }
+        val response = json<CloudTaskRecommendationAcceptReply>(
+            "/v1/task-recommendations/${pathId(recommendationId)}/accept",
+            body.toString(),
+            expectedStatus = 201,
+            alternateExpectedStatus = 200
+        )
+        return response
     }
 
     suspend fun updateScheduledTask(task: CloudScheduledTask, patch: JsonObject): CloudScheduledTask {
@@ -1622,7 +2053,7 @@ internal class CloudChatClient private constructor(
 
     private suspend inline fun <reified T> json(
         path: String, payload: String? = null, expectedStatus: Int? = null, maxBytes: Long = SNAPSHOT_LIMIT,
-        client: OkHttpClient = network, method: String? = null
+        client: OkHttpClient = network, method: String? = null, alternateExpectedStatus: Int? = null
     ): T {
         val builder = request(path).header("Accept", "application/json")
         if (path == "/api/auth/sign-in/email" && supportsDeviceSessions) {
@@ -1637,7 +2068,9 @@ internal class CloudChatClient private constructor(
             builder.method(effectiveMethod, body)
         }
         return execute(builder.build(), client) { response, _ ->
-            if (expectedStatus != null && response.code != expectedStatus) throw IOException("Unexpected cloud response status")
+            if (expectedStatus != null && response.code != expectedStatus &&
+                (alternateExpectedStatus == null || response.code != alternateExpectedStatus)
+            ) throw IOException("Unexpected cloud response status")
             val source = response.body.source()
             if (source.request(maxBytes + 1)) throw IOException("Cloud response too large")
             cloudJson.decodeFromString<T>(source.readUtf8())
@@ -1711,7 +2144,7 @@ internal class CloudChatClient private constructor(
             require(display.length in 1..80 && display.none(Char::isISOControl) &&
                 email.length in 3..254 && email.count { it == '@' } == 1 &&
                 email.none { it.isWhitespace() || it.isISOControl() } &&
-                password.length in 12..128 && 0.toChar() !in password &&
+                password.length in 8..128 && 0.toChar() !in password &&
                 Charsets.UTF_8.newEncoder().canEncode(display + email + password))
             require(if (expectedOffer == CloudRegistrationOffer.Invite) inviteFormat.matches(inviteCode.orEmpty())
                 else inviteCode == null)

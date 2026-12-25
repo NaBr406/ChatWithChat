@@ -140,6 +140,7 @@ fun ChatScreen(
     onBackAction: () -> Unit,
     onAccount: () -> Unit = {},
     onNewConversation: (ModelSelectionOption) -> Unit = {},
+    onEditScheduledTask: (String) -> Unit = {},
     navigationIcon: ImageVector = Icons.AutoMirrored.Filled.ArrowBack,
     navigationIconContentDescription: String? = null
 ) {
@@ -259,6 +260,7 @@ fun ChatScreen(
             title = chatRoom.title,
             useOffscreenBackdrop = useOffscreenBackdrop,
             taskChatId = if (cloudRoom) 0 else chatRoom.id,
+            onEditScheduledTask = onEditScheduledTask,
             currentModelLabel = currentModelLabel,
             currentModelOptions = currentModelOptions,
             currentReasoningMode = if (cloudRoom) cloud.cloudReasoning[cloud.displayedCloudModelId] ?: ReasoningMode.AUTO else currentReasoningMode,
@@ -467,6 +469,7 @@ internal fun ChatContent(
     title: String,
     useOffscreenBackdrop: Boolean = false,
     taskChatId: Int = 0,
+    onEditScheduledTask: (String) -> Unit = {},
     currentModelLabel: String,
     currentModelOptions: List<ModelSelectionOption>,
     currentReasoningMode: ReasoningMode,
@@ -934,7 +937,10 @@ internal fun ChatContent(
                                 onRemove = onSessionTextSkillRemoved
                             )
                         }
-                        WithConversationTaskHeader(taskChatId) { taskHeader ->
+                        WithConversationTaskHeader(
+                            chatId = taskChatId,
+                            onEditTask = onEditScheduledTask
+                        ) { taskHeader ->
                             ChatComposer(
                                 backdrop = composerBackdrop,
                                 inputState = inputState,
@@ -1378,6 +1384,7 @@ private fun ChatMessagePair(
             TokenUsageRow(
                 usage = selectedTokenUsage,
                 sessionUsages = sessionTokenUsages,
+                reasoningTokens = selectedTokenUsage?.reasoningTokens,
                 modifier = Modifier
                     .padding(top = 4.dp)
                     .widthIn(max = maximumOpponentChatBubbleWidth)

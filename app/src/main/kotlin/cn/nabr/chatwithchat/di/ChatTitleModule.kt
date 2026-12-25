@@ -2,6 +2,7 @@ package cn.nabr.chatwithchat.di
 
 import cn.nabr.chatwithchat.data.context.ContextCompactionModelClient
 import cn.nabr.chatwithchat.data.title.ChatTitleGenerationService
+import cn.nabr.chatwithchat.data.usage.UsageLedgerRecorder
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -22,6 +23,7 @@ object ChatTitleModule {
     @Provides
     @Singleton
     fun provideChatTitleGenerationService(
-        modelClient: ContextCompactionModelClient
-    ): ChatTitleGenerationService = ChatTitleGenerationService(modelClient)
+        modelClient: ContextCompactionModelClient,
+        usageLedgerRecorder: UsageLedgerRecorder
+    ): ChatTitleGenerationService = ChatTitleGenerationService(modelClient, usageLedgerRecorder)
 }
