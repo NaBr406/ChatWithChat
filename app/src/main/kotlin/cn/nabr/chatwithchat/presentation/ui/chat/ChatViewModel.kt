@@ -2933,16 +2933,52 @@ internal suspend fun ChatRepository.groupedMessagesFor(
 ): ChatViewModel.GroupedMessages {
     val messages = fetchMessagesV2(chatId).sortedWith(compareBy<MessageV2> { it.createdAt }.thenBy { it.id })
     if (activeBranchHeadId > 0) return selectLocalMessageBranchPath(messages, activeBranchHeadId)
+    return groupLinearMessages(chatId, messages)
+}
 
+internal fun groupLinearMessages(
+    chatId: Int,
+    sortedMessages: List<MessageV2>
+): ChatViewModel.GroupedMessages {
     val userMessages = mutableListOf<MessageV2>()
     val assistantMessages = mutableListOf<MutableList<MessageV2>>()
+    val userIndexById = mutableMapOf<Int, Int>()
+    val deferredLinkedAssistants = mutableMapOf<Int, MutableList<MessageV2>>()
+    val existingUserIds = sortedMessages.asSequence()
+        .filter { it.platformType == null && it.id > 0 }
+        .mapTo(mutableSetOf()) { it.id }
 
-    messages.forEach { message ->
+    sortedMessages.forEach { message ->
         if (message.platformType == null) {
             userMessages.add(message)
-            assistantMessages.add(mutableListOf())
+            val turnAssistants = mutableListOf<MessageV2>()
+            if (message.id > 0) {
+                val turnIndex = userMessages.lastIndex
+                userIndexById[message.id] = turnIndex
+                deferredLinkedAssistants.remove(message.id)?.let(turnAssistants::addAll)
+            }
+            assistantMessages.add(turnAssistants)
         } else {
-            assistantMessages.last().add(message)
+            val linkedId = message.linkedMessageId
+            val linkedIndex = linkedId.takeIf { it > 0 }?.let(userIndexById::get)
+            when {
+                linkedIndex != null -> assistantMessages[linkedIndex].add(message)
+                linkedId > 0 && linkedId in existingUserIds -> {
+                    deferredLinkedAssistants.getOrPut(linkedId) { mutableListOf() }.add(message)
+                }
+                assistantMessages.isNotEmpty() -> assistantMessages.last().add(message)
+                else -> {
+                    userMessages.add(
+                        MessageV2(
+                            chatId = chatId,
+                            content = "",
+                            platformType = null,
+                            createdAt = message.createdAt
+                        )
+                    )
+                    assistantMessages.add(mutableListOf(message))
+                }
+            }
         }
     }
 

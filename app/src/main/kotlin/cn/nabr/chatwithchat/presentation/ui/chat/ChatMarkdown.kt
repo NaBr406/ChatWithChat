@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -118,7 +119,8 @@ private const val DISPLAY_MATH_PLACEHOLDER_TEST_NONCE = "test"
 
 enum class ChatMarkdownStyle {
     ANSWER,
-    THINKING
+    THINKING,
+    USER_BUBBLE
 }
 
 @Composable
@@ -358,9 +360,14 @@ fun ChatMarkdown(
                 modifier = modifier,
                 success = { state, markdownComponents, markdownModifier ->
                     Column(markdownModifier) {
-                        state.node.children.forEach { node ->
+                        state.node.children.forEachIndexed { index, node ->
                             key(node.startOffset to node.type) {
-                                MarkdownElement(node, markdownComponents, state.content)
+                                MarkdownElement(
+                                    node = node,
+                                    components = markdownComponents,
+                                    content = state.content,
+                                    includeSpacer = style != ChatMarkdownStyle.USER_BUBBLE || index > 0
+                                )
                             }
                         }
                     }
@@ -1226,7 +1233,7 @@ private fun ChatMarkdownBlockQuote(
 @Composable
 private fun chatMarkdownTypography(style: ChatMarkdownStyle) = markdownTypography(
     h1 = when (style) {
-        ChatMarkdownStyle.ANSWER -> MaterialTheme.typography.headlineSmall.copy(
+        ChatMarkdownStyle.ANSWER, ChatMarkdownStyle.USER_BUBBLE -> MaterialTheme.typography.headlineSmall.copy(
             fontSize = 24.sp,
             lineHeight = 30.sp,
             fontWeight = FontWeight.SemiBold,
@@ -1235,7 +1242,7 @@ private fun chatMarkdownTypography(style: ChatMarkdownStyle) = markdownTypograph
         ChatMarkdownStyle.THINKING -> chatMarkdownThinkingHeadingStyle()
     },
     h2 = when (style) {
-        ChatMarkdownStyle.ANSWER -> MaterialTheme.typography.titleLarge.copy(
+        ChatMarkdownStyle.ANSWER, ChatMarkdownStyle.USER_BUBBLE -> MaterialTheme.typography.titleLarge.copy(
             fontSize = 21.sp,
             lineHeight = 28.sp,
             fontWeight = FontWeight.SemiBold,
@@ -1244,7 +1251,7 @@ private fun chatMarkdownTypography(style: ChatMarkdownStyle) = markdownTypograph
         ChatMarkdownStyle.THINKING -> chatMarkdownThinkingHeadingStyle()
     },
     h3 = when (style) {
-        ChatMarkdownStyle.ANSWER -> MaterialTheme.typography.titleMedium.copy(
+        ChatMarkdownStyle.ANSWER, ChatMarkdownStyle.USER_BUBBLE -> MaterialTheme.typography.titleMedium.copy(
             fontSize = 19.sp,
             lineHeight = 25.sp,
             fontWeight = FontWeight.SemiBold,
@@ -1273,6 +1280,16 @@ private fun chatMarkdownBodyStyle(style: ChatMarkdownStyle) = when (style) {
         lineHeight = 25.sp,
         letterSpacing = 0.sp
     )
+    ChatMarkdownStyle.USER_BUBBLE -> MaterialTheme.typography.bodyLarge.copy(
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both
+        )
+    )
     ChatMarkdownStyle.THINKING -> MaterialTheme.typography.bodyMedium.copy(
         fontSize = 14.sp,
         lineHeight = 22.sp,
@@ -1283,7 +1300,7 @@ private fun chatMarkdownBodyStyle(style: ChatMarkdownStyle) = when (style) {
 
 @Composable
 private fun chatMarkdownSmallHeadingStyle(style: ChatMarkdownStyle) = when (style) {
-    ChatMarkdownStyle.ANSWER -> MaterialTheme.typography.titleMedium.copy(
+    ChatMarkdownStyle.ANSWER, ChatMarkdownStyle.USER_BUBBLE -> MaterialTheme.typography.titleMedium.copy(
         fontSize = 17.sp,
         lineHeight = 23.sp,
         fontWeight = FontWeight.SemiBold,

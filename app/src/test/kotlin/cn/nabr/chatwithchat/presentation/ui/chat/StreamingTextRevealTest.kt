@@ -205,4 +205,126 @@ class StreamingTextRevealTest {
             assertEquals("appendedAt=$appendedAt", fullScan(appendedAt), streamingRevealStart(text, appendedAt))
         }
     }
+
+    @Test
+    fun highSpeedAppend_preservesDistinctPerGraphemeBirthsWithout10msClumping() {
+        val session = StreamingRevealSession(fadeDurationMs = 210L, baseStaggerMs = 16f)
+        session.updateSource("前置", true, now = 0L)
+        session.observe("p", "前置", 0, 0L)
+
+        // Burst of 24 characters forces timeline compression (~4-10ms per char)
+        val suffix = "连续流式晕染出字测试不应该被十毫秒分桶焊成块状"
+        session.updateSource("前置$suffix", true, now = 20L)
+        val buckets = session.observe("p", "前置$suffix", 0, 20L)
+
+        // Every grapheme must retain its own distinct birth timestamp (no 2-4 char quantum clumping)
+        assertEquals(suffix.length, buckets.size)
+        for (i in 1 until buckets.size) {
+            assertTrue("expected strictly increasing birth at $i", buckets[i].birthMs > buckets[i - 1].birthMs)
+        }
+    }
+
+    @Test
+    fun markdownSyntaxCloseWithNewTrailingChars_animatesNewCharsEvenWhenRenderedTextShrinks() {
+        val session = StreamingRevealSession(fadeDurationMs = 210L, baseStaggerMs = 16f)
+        session.updateSource("前文 ", true, now = 0L)
+        session.observe("p", "前文 ", 0, 0L)
+
+        // Opening bold "**重" arrives
+        session.updateSource("前文 **重", true, now = 40L)
+        val openBuckets = session.observe("p", "前文 **重", 0, 40L)
+        val zhongBirth = openBuckets.first { it.start == 5 }.birthMs
+
+        // Closing "**" and new char "点" arrive in the same commit:
+        // rendered text shrinks from "前文 **重" (len 6) to "前文 重点" (len 5),
+        // yet "点" is brand new and MUST animate instead of popping in at 100%.
+        session.updateSource("前文 **重点**", true, now = 70L)
+        val closeBuckets = session.observe("p", "前文 重点", 0, 70L)
+        val zhongAfter = closeBuckets.firstOrNull { it.start == 3 && it.end == 4 }
+        val dianAfter = closeBuckets.firstOrNull { it.start == 4 && it.end == 5 }
+        assertTrue("in-flight '重' must preserve its birth", zhongAfter != null && zhongAfter.birthMs == zhongBirth)
+        assertTrue("newly arrived '点' must animate instead of popping in", dianAfter != null && dianAfter.birthMs >= 70L)
+    }
+
+    @Test
+    fun markdownHeadingAndListPrefixRewrite_animatesNewlyArrivedText() {
+        val session = StreamingRevealSession(fadeDurationMs = 210L, baseStaggerMs = 16f)
+        session.updateSource("", true, now = 0L)
+
+        // First commit only has heading marker "#"
+        session.updateSource("#", true, now = 20L)
+        session.observe("h", "#", 0, 20L)
+
+        // Next commit parses "# 标题" into rendered text "标题" (matched == 0 against "#")
+        session.updateSource("# 标题", true, now = 50L)
+        val buckets = session.observe("h", "标题", 0, 50L)
+        assertEquals(2, buckets.size)
+        assertEquals(0, buckets.first().start)
+        assertEquals(2, buckets.last().end)
+    }
+
+    @Test
+    fun newLeafWithMarkdownPrefixStraddlingBaseline_onlyAnimatesNewSuffix() {
+        val session = StreamingRevealSession(fadeDurationMs = 210L, baseStaggerMs = 16f)
+        session.updateSource("前段\n\n## 标题", true, now = 0L)
+        session.observe("prev", "前段", 0, 0L)
+
+        // New chars appended to a heading block that mounts for the first time with baseline inside "## 标题"
+        session.updateSource("前段\n\n## 标题新字", true, now = 50L)
+        val buckets = session.observe("h", "标题新字", sourceStart = 4, now = 50L, newLeafBaseline = 9)
+        assertEquals(2, buckets.size)
+        assertEquals(2, buckets.first().start)
+        assertEquals(4, buckets.last().end)
+    }
+
+    @Test
+    fun blurAndSharpCurves_areContinuousMonotonicWithNoHardCutoffCliff() {
+        var prevThinPerceived = -1f
+        var prevDensePerceived = -1f
+        for (step in 0..100) {
+            val e = step / 100f
+            val sharp = streamingRevealSharpAlpha(e, useBlur = true)
+            val blur = streamingRevealBlurWeight(e)
+            assertTrue("sharp must stay in [0,1]", sharp in 0f..1f)
+            assertTrue("blur must stay in [0,0.40]", blur in 0f..0.40f)
+            val thinPerceived = 1f - (1f - sharp) * (1f - 0.55f * blur)
+            val densePerceived = 1f - (1f - sharp) * (1f - 0.85f * blur)
+            assertTrue("thin perceived opacity must be monotonic at step $step", thinPerceived >= prevThinPerceived - 1e-5f)
+            assertTrue("dense perceived opacity must be monotonic at step $step", densePerceived >= prevDensePerceived - 1e-5f)
+            prevThinPerceived = thinPerceived
+            prevDensePerceived = densePerceived
+        }
+        assertEquals(0f, streamingRevealBlurWeight(0f), 1e-5f)
+        assertEquals(0f, streamingRevealBlurWeight(1f), 1e-5f)
+        assertEquals(1f, streamingRevealSharpAlpha(1f, useBlur = true), 1e-5f)
+    }
+
+    @Test
+    fun buildLineMaskStops_preservesSettledTextAndSealsUnbornTrailingChars() {
+        val spans = listOf(
+            RevealGraphemeSpan(left = 80f, right = 120f, alpha = 0.8f),
+            RevealGraphemeSpan(left = 120f, right = 160f, alpha = 0.4f),
+            RevealGraphemeSpan(left = 160f, right = 200f, alpha = 0f)
+        )
+        val stops = buildLineMaskStops(
+            maskLeft = 0f,
+            maskRight = 400f,
+            spans = spans,
+            hasSettledLeft = true,
+            hasSettledRight = false,
+            settledLeftAlpha = 1f,
+            settledRightAlpha = 1f
+        )!!
+
+        // Positions must be monotonic in [0, 1]
+        for (i in 1 until stops.positions.size) {
+            assertTrue(stops.positions[i] >= stops.positions[i - 1])
+        }
+        assertEquals(0f, stops.positions.first(), 1e-5f)
+        assertEquals(1f, stops.positions.last(), 1e-5f)
+        // Left settled region starts at full alpha (255)
+        assertEquals(255, stops.colors.first() ushr 24)
+        // Trailing unborn region ends at exact 0 alpha
+        assertEquals(0, stops.colors.last() ushr 24)
+    }
 }

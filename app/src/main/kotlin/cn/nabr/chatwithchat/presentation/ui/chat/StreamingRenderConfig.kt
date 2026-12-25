@@ -19,10 +19,10 @@ internal data class StreamingRevealTuning(
     val thinkingCharStaggerMs: Float = 12f,
     val minCharStaggerMs: Float = 2.5f,
     val maxBacklogBudgetMs: Long = 280L,
-    val blurRadiusDp: Float = 1.5f,
-    val markdownCommitMinIntervalMs: Long = 36L,
-    val markdownCommitMaxIntervalMs: Long = 80L,
-    val markdownCommitTailScaleChars: Int = 360,
+    val blurRadiusDp: Float = 0.85f,
+    val markdownCommitMinIntervalMs: Long = 16L,
+    val markdownCommitMaxIntervalMs: Long = 44L,
+    val markdownCommitTailScaleChars: Int = 480,
     val defaultMode: StreamingRevealMode = StreamingRevealMode.BLUR_FADE
 )
 

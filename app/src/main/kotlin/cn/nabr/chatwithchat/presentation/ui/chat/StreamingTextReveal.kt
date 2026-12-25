@@ -3,6 +3,10 @@ package cn.nabr.chatwithchat.presentation.ui.chat
 import android.animation.ValueAnimator
 import android.app.ActivityManager
 import android.content.Context
+import android.graphics.LinearGradient
+import android.graphics.Paint as AndroidPaint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
@@ -24,11 +28,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.ClipOp
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
@@ -44,11 +45,29 @@ import kotlinx.coroutines.flow.first
 
 internal const val STREAMING_REVEAL_DURATION_MILLIS = 210L
 internal const val STREAMING_THINKING_REVEAL_DURATION_MILLIS = 160L
-private const val REVEAL_BUCKET_QUANTUM_MS = 10L
 private const val GRAPHEME_SCAN_LOOKBEHIND = 32
-private const val BLUR_FADE_CUTOFF_PROGRESS = 0.85f
+private const val ALIGN_SYNTAX_LOOKAHEAD = 64
+private const val REFERENCE_LINE_HEIGHT_DP = 25f
+private const val ALPHA_VISIBLE_THRESHOLD = 0.996f
+private const val ALPHA_INVISIBLE_THRESHOLD = 0.004f
 
 internal val STREAMING_REVEAL_EASING = CubicBezierEasing(0.33f, 0f, 0.67f, 1f)
+
+internal fun streamingRevealSharpAlpha(eased: Float, useBlur: Boolean): Float {
+    val e = eased.coerceIn(0f, 1f)
+    return if (useBlur) {
+        // Keep crisp stroke core present early so thin and dense glyphs emerge at uniform weight.
+        e * (0.35f + 0.65f * e)
+    } else {
+        e
+    }
+}
+
+internal fun streamingRevealBlurWeight(eased: Float): Float {
+    val e = eased.coerceIn(0f, 1f)
+    // Continuous bell curve reaching exact 0f at both 0 and 1 (no hard cutoff pop).
+    return (e * (1f - e) * 1.55f).coerceIn(0f, 0.40f)
+}
 
 /**
  * Shared wall-clock timeline that serializes per-grapheme birth timestamps across blocks
@@ -225,7 +244,8 @@ internal class StreamingRevealSession(
         val boundaries: IntArray,
         val births: LongArray,
         val sourceStart: Int,
-        val sourceEnd: Int
+        val sourceEnd: Int,
+        val observedSourceLength: Int
     ) {
         val graphemeCount: Int get() = births.size
     }
@@ -259,7 +279,8 @@ internal class StreamingRevealSession(
                 boundaries = state.boundaries,
                 births = LongArray(state.births.size) { 0L },
                 sourceStart = state.sourceStart,
-                sourceEnd = state.sourceEnd
+                sourceEnd = state.sourceEnd,
+                observedSourceLength = state.observedSourceLength
             )
         }
         leavesBySourceStart.clear()
@@ -373,11 +394,12 @@ internal class StreamingRevealSession(
     ): LeafState {
         val boundaries = graphemeClusterBoundaries(text)
         val count = boundaries.size - 1
+        val observedLen = source?.length ?: sourceEnd
         if (!canReveal || count == 0) {
-            return LeafState(text, boundaries, LongArray(count) { 0L }, sourceStart, sourceEnd)
+            return LeafState(text, boundaries, LongArray(count) { 0L }, sourceStart, sourceEnd, observedLen)
         }
 
-        val baseline = maxOf(newLeafBaseline ?: initialLength, finalAppend?.start ?: 0)
+        val baseline = maxOf(newLeafBaseline ?: initialLength, initialLength, finalAppend?.start ?: 0)
         val raw = source.orEmpty()
         val revealCharStart = when {
             sourceStart >= baseline -> windowPrefixLength
@@ -386,6 +408,15 @@ internal class StreamingRevealSession(
                     text,
                     (baseline - sourceStart + windowPrefixLength).coerceIn(windowPrefixLength, text.length)
                 )
+            }
+            sourceStart >= 0 && sourceStart < raw.length -> {
+                val settledRawEnd = baseline.coerceIn(sourceStart, raw.length)
+                val visibleBody = text.drop(windowPrefixLength)
+                val settledVisibleLen = alignedSettledPrefixLength(
+                    rawSlice = raw.substring(sourceStart, settledRawEnd),
+                    renderedText = visibleBody
+                )
+                (windowPrefixLength + settledVisibleLen).coerceIn(windowPrefixLength, text.length)
             }
             else -> text.length
         }
@@ -397,7 +428,7 @@ internal class StreamingRevealSession(
             val scheduled = timeline.schedule(newCount, baseStaggerMs, now)
             scheduled.copyInto(births, destinationOffset = firstAnimatedGrapheme)
         }
-        return LeafState(text, boundaries, births, sourceStart, sourceEnd)
+        return LeafState(text, boundaries, births, sourceStart, sourceEnd, observedLen)
     }
 
     private fun buildAppendedLeafState(
@@ -411,6 +442,7 @@ internal class StreamingRevealSession(
         val boundaries = graphemeClusterBoundaries(text)
         val count = boundaries.size - 1
         val births = LongArray(count) { 0L }
+        val observedLen = source?.length ?: sourceEnd
 
         val prevLen = previous.text.length
         val prevCount = previous.graphemeCount
@@ -433,7 +465,7 @@ internal class StreamingRevealSession(
             val scheduled = timeline.schedule(newCount, baseStaggerMs, now)
             scheduled.copyInto(births, destinationOffset = firstNew)
         }
-        return LeafState(text, boundaries, births, sourceStart, sourceEnd)
+        return LeafState(text, boundaries, births, sourceStart, sourceEnd, observedLen)
     }
 
     private fun buildRewrittenOrShiftedLeafState(
@@ -448,6 +480,7 @@ internal class StreamingRevealSession(
         val boundaries = graphemeClusterBoundaries(text)
         val count = boundaries.size - 1
         val births = LongArray(count) { 0L }
+        val observedLen = source?.length ?: sourceEnd
 
         // Sliding thinking preview window (prefix "…\n" shifted forward)
         if (
@@ -478,23 +511,21 @@ internal class StreamingRevealSession(
                 val scheduled = timeline.schedule(newCount, baseStaggerMs, now)
                 scheduled.copyInto(births, destinationOffset = firstNew)
             }
-            return LeafState(text, boundaries, births, sourceStart, sourceEnd)
+            return LeafState(text, boundaries, births, sourceStart, sourceEnd, observedLen)
         }
 
         // Markdown formatting rewrite (e.g., "**word" -> "word", "[label](url" -> "label", "# title" -> "title").
         // Preserve birth timestamps for every previously visible grapheme so in-flight animations
-        // continue smoothly without popping to 100%, and settled characters never replay!
+        // continue smoothly without popping to 100%, and schedule any newly appended trailing graphemes
+        // even when stripped Markdown markers make rendered `text.length <= previous.text.length`.
         val matched = alignPreviousBirths(previous, text, boundaries, births)
-        if (canReveal && matched < count) {
-            val prevHadSyntaxClose = text.length < previous.text.length ||
-                (matched > 0 && matched < count)
-            if (prevHadSyntaxClose && sourceEnd > previous.sourceEnd) {
-                val newCount = count - matched
-                val scheduled = timeline.schedule(newCount, baseStaggerMs, now)
-                scheduled.copyInto(births, destinationOffset = matched)
-            }
+        val rawGrew = observedLen > previous.observedSourceLength
+        if (canReveal && matched < count && (rawGrew || sourceEnd > previous.sourceEnd)) {
+            val newCount = count - matched
+            val scheduled = timeline.schedule(newCount, baseStaggerMs, now)
+            scheduled.copyInto(births, destinationOffset = matched)
         }
-        return LeafState(text, boundaries, births, sourceStart, sourceEnd)
+        return LeafState(text, boundaries, births, sourceStart, sourceEnd, observedLen)
     }
 
     /**
@@ -521,10 +552,10 @@ internal class StreamingRevealSession(
             val cEnd = boundaries[currIdx + 1]
             val cLen = cEnd - cStart
 
-            // Try direct match first; if not matched, scan a small lookahead window in previous
+            // Try direct match first; if not matched, scan a lookahead window in previous
             // to skip over stripped Markdown syntax markers (e.g. "**", "~~", "[", "](url)").
             var foundPrev = -1
-            val searchLimit = min(prevCount, prevIdx + 16)
+            val searchLimit = min(prevCount, prevIdx + ALIGN_SYNTAX_LOOKAHEAD)
             for (probe in prevIdx until searchLimit) {
                 val pStart = prevBounds[probe]
                 val pEnd = prevBounds[probe + 1]
@@ -544,6 +575,34 @@ internal class StreamingRevealSession(
         return currIdx
     }
 
+    /**
+     * Estimates how many leading UTF-16 chars of [renderedText] were already present inside
+     * [rawSlice] when Markdown syntax markers (e.g. `## `, `**`, `- `, `> `) prevent a direct
+     * prefix match against raw source.
+     */
+    private fun alignedSettledPrefixLength(rawSlice: String, renderedText: String): Int {
+        if (rawSlice.isEmpty() || renderedText.isEmpty()) return 0
+        var rawIdx = 0
+        var renderIdx = 0
+        var matchedAny = false
+        while (renderIdx < renderedText.length && rawIdx < rawSlice.length) {
+            val ch = renderedText[renderIdx]
+            val found = rawSlice.indexOf(ch, rawIdx)
+            if (found >= 0 && found - rawIdx < ALIGN_SYNTAX_LOOKAHEAD) {
+                matchedAny = true
+                rawIdx = found + 1
+                renderIdx++
+            } else {
+                break
+            }
+        }
+        if (matchedAny) return snapToGraphemeBoundary(renderedText, renderIdx)
+        val rawHasNonSyntaxContent = rawSlice.any { ch ->
+            !ch.isWhitespace() && ch !in "#*_~`>-+[]()!.|" && !ch.isDigit()
+        }
+        return if (rawHasNonSyntaxContent) renderedText.length else 0
+    }
+
     private fun firstGraphemeAtOrAfter(boundaries: IntArray, charIndex: Int): Int {
         val count = boundaries.size - 1
         var lo = 0
@@ -559,27 +618,26 @@ internal class StreamingRevealSession(
         val count = state.graphemeCount
         if (count == 0) return emptyList()
 
-        val result = ArrayList<StreamingRevealBucket>(12)
+        val result = ArrayList<StreamingRevealBucket>(16)
         var bucketStartChar = -1
         var bucketEndChar = -1
-        var bucketBirthMs = 0L
-        var bucketQuantum = Long.MIN_VALUE
+        var bucketBirthMs = Long.MIN_VALUE
 
         for (i in 0 until count) {
             val birth = state.births[i]
             if (birth == 0L || now - birth >= fadeDurationMs) {
-                // Already settled; flush any open bucket
                 if (bucketStartChar >= 0) {
                     result += StreamingRevealBucket(bucketStartChar, bucketEndChar, bucketBirthMs, fadeDurationMs)
                     bucketStartChar = -1
-                    bucketQuantum = Long.MIN_VALUE
+                    bucketBirthMs = Long.MIN_VALUE
                 }
                 continue
             }
-            val q = birth / REVEAL_BUCKET_QUANTUM_MS
             val gStart = state.boundaries[i]
             val gEnd = state.boundaries[i + 1]
-            if (bucketStartChar >= 0 && q == bucketQuantum && gStart == bucketEndChar) {
+            // Preserve every distinct grapheme birth timestamp; only merge contiguous chars that
+            // share the exact same birthMs (e.g. when stagger is 0).
+            if (bucketStartChar >= 0 && birth == bucketBirthMs && gStart == bucketEndChar) {
                 bucketEndChar = gEnd
             } else {
                 if (bucketStartChar >= 0) {
@@ -588,7 +646,6 @@ internal class StreamingRevealSession(
                 bucketStartChar = gStart
                 bucketEndChar = gEnd
                 bucketBirthMs = birth
-                bucketQuantum = q
             }
         }
         if (bucketStartChar >= 0) {
@@ -695,11 +752,245 @@ internal class StreamingRevealDrawing(
     val onTextLayout: (TextLayoutResult) -> Unit
 )
 
-private class CachedBucketPath(
-    val bucket: StreamingRevealBucket,
-    val path: Path,
-    val bounds: Rect
+internal data class RevealGraphemeSpan(
+    val left: Float,
+    val right: Float,
+    val alpha: Float
 )
+
+internal class RevealMaskStops(
+    val positions: FloatArray,
+    val colors: IntArray
+)
+
+/**
+ * Builds continuous horizontal `LinearGradient` stops across `[maskLeft, maskRight]` from
+ * left-to-right ordered [spans]. Settled text outside the active range is anchored cleanly at
+ * [settledLeftAlpha] / [settledRightAlpha] without dimming settled neighbors, and unborn spans
+ * (`alpha <= 0`) stay strictly transparent across their full width with zero AA seam bleed.
+ */
+internal fun buildLineMaskStops(
+    maskLeft: Float,
+    maskRight: Float,
+    spans: List<RevealGraphemeSpan>,
+    hasSettledLeft: Boolean,
+    hasSettledRight: Boolean,
+    settledLeftAlpha: Float,
+    settledRightAlpha: Float
+): RevealMaskStops? {
+    val width = maskRight - maskLeft
+    if (width <= 0.5f || spans.isEmpty()) return null
+
+    val maxStops = spans.size * 3 + 8
+    val positions = FloatArray(maxStops)
+    val colors = IntArray(maxStops)
+    var count = 0
+    var lastPos = 0f
+
+    fun addStop(x: Float, alpha: Float) {
+        val rawPos = ((x - maskLeft) / width).coerceIn(0f, 1f)
+        val pos = if (count == 0) rawPos else max(rawPos, lastPos)
+        val color = ((alpha.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)) shl 24
+        if (count >= 2 && pos == positions[count - 1] && pos == positions[count - 2]) {
+            colors[count - 1] = color
+            return
+        }
+        if (count > 0 && pos == positions[count - 1] && color == colors[count - 1]) {
+            return
+        }
+        if (count < maxStops) {
+            positions[count] = pos
+            colors[count] = color
+            lastPos = pos
+            count++
+        }
+    }
+
+    val first = spans.first()
+    if (hasSettledLeft) {
+        addStop(maskLeft, settledLeftAlpha)
+        if (settledLeftAlpha <= ALPHA_INVISIBLE_THRESHOLD) {
+            addStop(first.left, 0f)
+        } else {
+            addStop(first.left - 0.5f, settledLeftAlpha)
+            addStop(first.left + 0.5f, first.alpha)
+        }
+    } else {
+        addStop(maskLeft, first.alpha)
+    }
+
+    var prevAlpha = if (hasSettledLeft) settledLeftAlpha else first.alpha
+    for (i in spans.indices) {
+        val span = spans[i]
+        val center = (span.left + span.right) * 0.5f
+        if (i > 0) {
+            val mid = (prevAlpha + span.alpha) * 0.5f
+            if (span.alpha < prevAlpha && span.alpha < 0.15f) {
+                // Smoothly keep unborn/just-born characters from leaking on their left edge after a pause,
+                // while blending continuously into the pure linear gradient once alpha >= 0.15.
+                val blend = (span.alpha / 0.15f).coerceIn(0f, 1f)
+                val edgeAlpha = span.alpha + (mid - span.alpha) * blend
+                addStop(span.left, edgeAlpha)
+            } else if (prevAlpha < span.alpha && prevAlpha < 0.15f) {
+                val blend = (prevAlpha / 0.15f).coerceIn(0f, 1f)
+                val edgeAlpha = prevAlpha + (mid - prevAlpha) * blend
+                addStop(span.left, edgeAlpha)
+            }
+        }
+        if (span.alpha <= ALPHA_INVISIBLE_THRESHOLD) {
+            addStop(span.left, 0f)
+            addStop(span.right, 0f)
+            prevAlpha = 0f
+        } else {
+            addStop(center, span.alpha)
+            prevAlpha = span.alpha
+        }
+    }
+
+    val last = spans.last()
+    if (hasSettledRight) {
+        if (settledRightAlpha <= ALPHA_INVISIBLE_THRESHOLD) {
+            addStop(last.right, 0f)
+            addStop(maskRight, 0f)
+        } else {
+            addStop(last.right - 0.5f, last.alpha)
+            addStop(last.right + 0.5f, settledRightAlpha)
+            addStop(maskRight, settledRightAlpha)
+        }
+    } else {
+        addStop(maskRight, last.alpha)
+    }
+
+    if (count < 2) return null
+    return RevealMaskStops(
+        positions = positions.copyOf(count),
+        colors = colors.copyOf(count)
+    )
+}
+
+private class CachedLineGrapheme(
+    val left: Float,
+    val right: Float,
+    val start: Int,
+    val end: Int,
+    val birthMs: Long,
+    val durationMs: Long
+)
+
+private class CachedRevealLine(
+    val lineIndex: Int,
+    val bandTop: Float,
+    val bandBottom: Float,
+    val hasSettledLeft: Boolean,
+    val hasSettledRight: Boolean,
+    val isMixedBidi: Boolean,
+    val orderedGraphemes: List<CachedLineGrapheme>
+)
+
+private fun buildCachedRevealLines(
+    result: TextLayoutResult,
+    buckets: List<StreamingRevealBucket>,
+    textLength: Int,
+    composableHeight: Float
+): List<CachedRevealLine> {
+    if (buckets.isEmpty() || result.lineCount <= 0) return emptyList()
+
+    val byLine = HashMap<Int, MutableList<CachedLineGrapheme>>(4)
+    var minLine = Int.MAX_VALUE
+    var maxLine = Int.MIN_VALUE
+
+    for (bucket in buckets) {
+        if (bucket.end > textLength || bucket.start >= bucket.end) continue
+        val startLine = result.getLineForOffset(bucket.start).coerceIn(0, result.lineCount - 1)
+        val endLine = result.getLineForOffset((bucket.end - 1).coerceAtLeast(bucket.start))
+            .coerceIn(0, result.lineCount - 1)
+        for (lineIndex in startLine..endLine) {
+            val lineStart = result.getLineStart(lineIndex)
+            val lineVisEnd = result.getLineEnd(lineIndex, visibleEnd = true)
+            val segStart = max(bucket.start, lineStart)
+            val segEnd = min(bucket.end, lineVisEnd)
+            if (segStart >= segEnd) continue
+            val rect = result.getPathForRange(segStart, segEnd).getBounds()
+            if (rect.width <= 0.01f || rect.height <= 0.01f) continue
+            val list = byLine.getOrPut(lineIndex) { ArrayList(12) }
+            list += CachedLineGrapheme(
+                left = rect.left,
+                right = rect.right,
+                start = segStart,
+                end = segEnd,
+                birthMs = bucket.birthMs,
+                durationMs = bucket.durationMs
+            )
+            if (lineIndex < minLine) minLine = lineIndex
+            if (lineIndex > maxLine) maxLine = lineIndex
+        }
+    }
+
+    if (minLine > maxLine) return emptyList()
+
+    val lines = ArrayList<CachedRevealLine>(maxLine - minLine + 1)
+    for (lineIndex in minLine..maxLine) {
+        val rawList = byLine[lineIndex].orEmpty()
+        val bandTop = if (lineIndex == 0) {
+            min(result.getLineTop(0), 0f)
+        } else {
+            result.getLineTop(lineIndex)
+        }
+        val bandBottom = if (lineIndex == result.lineCount - 1) {
+            max(result.getLineBottom(lineIndex), composableHeight)
+        } else {
+            result.getLineBottom(lineIndex)
+        }
+        if (rawList.isEmpty()) {
+            lines += CachedRevealLine(
+                lineIndex = lineIndex,
+                bandTop = bandTop,
+                bandBottom = bandBottom,
+                hasSettledLeft = true,
+                hasSettledRight = true,
+                isMixedBidi = false,
+                orderedGraphemes = emptyList()
+            )
+            continue
+        }
+
+        val lineVisStart = result.getLineStart(lineIndex)
+        val lineVisEnd = result.getLineEnd(lineIndex, visibleEnd = true)
+        val minOffset = rawList.minOf { it.start }
+        val maxOffset = rawList.maxOf { it.end }
+
+        var isLtr = true
+        var isRtl = true
+        for (i in 1 until rawList.size) {
+            val prevMid = (rawList[i - 1].left + rawList[i - 1].right) * 0.5f
+            val currMid = (rawList[i].left + rawList[i].right) * 0.5f
+            if (currMid < prevMid - 0.5f) isLtr = false
+            if (currMid > prevMid + 0.5f) isRtl = false
+        }
+
+        val isMixedBidi = !isLtr && !isRtl
+        val ordered = when {
+            isLtr -> rawList
+            isRtl -> rawList.asReversed()
+            else -> rawList
+        }
+        val hasSettledBefore = minOffset > lineVisStart
+        val hasSettledAfter = maxOffset < lineVisEnd
+        val hasSettledLeft = if (isRtl && !isLtr) hasSettledAfter else hasSettledBefore
+        val hasSettledRight = if (isRtl && !isLtr) hasSettledBefore else hasSettledAfter
+
+        lines += CachedRevealLine(
+            lineIndex = lineIndex,
+            bandTop = bandTop,
+            bandBottom = bandBottom,
+            hasSettledLeft = hasSettledLeft,
+            hasSettledRight = hasSettledRight,
+            isMixedBidi = isMixedBidi,
+            orderedGraphemes = ordered
+        )
+    }
+    return lines
+}
 
 @Composable
 internal fun rememberStreamingRevealDrawing(
@@ -739,103 +1030,185 @@ internal fun rememberStreamingRevealDrawing(
     } else {
         Modifier.drawWithCache {
             val result = layout.value
-            val cachedBuckets = if (result != null && result.layoutInput.text.text == layoutText) {
-                buckets.mapNotNull { bucket ->
-                    if (bucket.end > text.length || bucket.start >= bucket.end) return@mapNotNull null
-                    val path = result.getPathForRange(bucket.start, bucket.end)
-                    val rect = path.getBounds()
-                    if (rect.isEmpty) null else CachedBucketPath(bucket, path, rect)
-                }
+            val cachedLines = if (result != null && result.layoutInput.text.text == layoutText) {
+                buildCachedRevealLines(
+                    result = result,
+                    buckets = buckets,
+                    textLength = text.length,
+                    composableHeight = size.height
+                )
             } else {
                 emptyList()
             }
 
             val revealMode = StreamingRenderDebugConfig.activeRevealMode()
-            val blurRadiusPx = StreamingRenderDebugConfig.tuning.blurRadiusDp.dp.toPx()
+            val baseBlurRadiusPx = StreamingRenderDebugConfig.tuning.blurRadiusDp.dp.toPx()
+            val referenceLineHeightPx = REFERENCE_LINE_HEIGHT_DP.dp.toPx().coerceAtLeast(1f)
+            val sampleLineHeight = cachedLines.lastOrNull()?.let { it.bandBottom - it.bandTop } ?: referenceLineHeightPx
+            val lineHeightScale = (sampleLineHeight / referenceLineHeightPx).coerceIn(0.75f, 1.35f)
+            val effectiveBlurRadiusPx = baseBlurRadiusPx * lineHeightScale
+
             val forceBlurForExperiment = StreamingRenderDebugConfig.revealModeOverride == StreamingRevealMode.BLUR_FADE
             val useBlur = allowBlur &&
                 revealMode == StreamingRevealMode.BLUR_FADE &&
                 (deviceSupportsBlur || forceBlurForExperiment) &&
                 blurNodeHolder != null &&
-                blurRadiusPx > 0.2f
+                effectiveBlurRadiusPx > 0.2f
 
-            val blurPad = if (useBlur) ceil(blurRadiusPx * 2.5f) else 1f
-            val activeBounds = cachedBuckets
-                .map { it.bounds }
-                .reduceOrNull { u, n ->
+            val activeBounds = cachedLines
+                .takeIf { it.isNotEmpty() }
+                ?.let { lines ->
                     Rect(
-                        min(u.left, n.left),
-                        min(u.top, n.top),
-                        max(u.right, n.right),
-                        max(u.bottom, n.bottom)
-                    )
-                }
-                ?.let { union ->
-                    Rect(
-                        floor(union.left - blurPad).coerceAtLeast(0f),
-                        floor(union.top - blurPad).coerceAtLeast(0f),
-                        ceil(union.right + blurPad).coerceAtMost(size.width),
-                        ceil(union.bottom + blurPad).coerceAtMost(size.height)
+                        left = 0f,
+                        top = floor(lines.first().bandTop).coerceAtLeast(0f),
+                        right = ceil(size.width),
+                        bottom = ceil(lines.last().bandBottom).coerceAtMost(ceil(size.height))
                     )
                 }
                 ?.takeIf { !it.isEmpty }
 
+            val blurPad = if (useBlur) ceil(effectiveBlurRadiusPx * 3f) else 0f
+            val blurBounds = activeBounds?.let { bounds ->
+                Rect(
+                    left = bounds.left - blurPad,
+                    top = bounds.top - blurPad,
+                    right = bounds.right + blurPad,
+                    bottom = bounds.bottom + blurPad
+                )
+            }
+
             val layerPaint = Paint()
-            val bucketPaint = Paint()
+            val dstInPaint = AndroidPaint().apply {
+                isAntiAlias = false
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            }
+            val clearPaint = AndroidPaint().apply {
+                isAntiAlias = false
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+            }
+            val activeGraphemeCount = buckets.sumOf { it.end - it.start }
 
             onDrawWithContent {
                 val now = session.frameClockMs.longValue.takeIf { it > 0L } ?: monotonicMillis()
+                if (activeBounds == null || !ValueAnimator.areAnimatorsEnabled()) {
+                    // Guard against a 1-frame full-opacity pop if draw runs before TextLayoutResult updates
+                    // on a brand-new fully-unborn leaf.
+                    val hidePendingMount = activeBounds == null &&
+                        ValueAnimator.areAnimatorsEnabled() &&
+                        buckets.firstOrNull()?.let { it.start == 0 && now <= it.birthMs } == true
+                    if (!hidePendingMount) {
+                        drawContent()
+                    }
+                    return@onDrawWithContent
+                }
+
                 var anyActive = false
                 var anyBlurred = false
-                for (entry in cachedBuckets) {
-                    val elapsed = now - entry.bucket.birthMs
-                    if (elapsed < entry.bucket.durationMs) {
-                        anyActive = true
-                        if (useBlur && elapsed.toFloat() / entry.bucket.durationMs < BLUR_FADE_CUTOFF_PROGRESS) {
-                            anyBlurred = true
+                for (line in cachedLines) {
+                    for (g in line.orderedGraphemes) {
+                        val elapsed = now - g.birthMs
+                        if (elapsed < g.durationMs) {
+                            anyActive = true
+                            if (useBlur && elapsed > 0L) {
+                                anyBlurred = true
+                            }
                         }
                     }
                 }
 
-                if (activeBounds == null || !anyActive || !ValueAnimator.areAnimatorsEnabled()) {
+                if (!anyActive) {
                     drawContent()
                     return@onDrawWithContent
                 }
 
                 val canUseHardwareBlur = useBlur &&
                     anyBlurred &&
+                    blurBounds != null &&
                     drawContext.canvas.nativeCanvas.isHardwareAccelerated
 
                 StreamingRenderDebugConfig.metricsObserver?.onRevealDraw(
-                    activeGraphemes = cachedBuckets.sumOf { it.bucket.end - it.bucket.start },
-                    bucketCount = cachedBuckets.size,
+                    activeGraphemes = activeGraphemeCount,
+                    bucketCount = cachedLines.size,
                     usedBlurLayer = canUseHardwareBlur,
                     activeBoundsAreaPx = activeBounds.width * activeBounds.height
                 )
 
-                // 1. Draw all settled text outside the small active tail bounds directly (zero offscreen cost).
+                // 1. Draw all settled lines outside activeBounds directly (zero offscreen cost).
                 clipRect(activeBounds.left, activeBounds.top, activeBounds.right, activeBounds.bottom, ClipOp.Difference) {
                     this@onDrawWithContent.drawContent()
                 }
 
-                // 2. Draw crisp pass inside activeBounds with per-bucket eased alpha via DstOut mask.
+                // 2. Draw crisp pass inside activeBounds using ONE continuous per-line horizontal
+                //    DstIn gradient per active line (zero bucket AA seams, zero glyph slicing).
                 drawContext.canvas.save()
                 drawContext.canvas.clipRect(activeBounds)
                 drawContext.canvas.saveLayer(activeBounds, layerPaint)
                 try {
                     drawContent()
-                    for (entry in cachedBuckets) {
-                        val rawProgress = ((now - entry.bucket.birthMs).toFloat() / entry.bucket.durationMs).coerceIn(0f, 1f)
-                        val eased = STREAMING_REVEAL_EASING.transform(rawProgress)
-                        val sharpAlpha = if (canUseHardwareBlur) {
-                            // Slightly softer crisp ramp while the localized blur pass carries the emerging edge.
-                            eased * eased
-                        } else {
-                            eased
+                    val nativeCanvas = drawContext.canvas.nativeCanvas
+                    for (line in cachedLines) {
+                        if (line.orderedGraphemes.isEmpty()) continue
+                        val top = max(line.bandTop, activeBounds.top)
+                        val bottom = min(line.bandBottom, activeBounds.bottom)
+                        if (bottom <= top) continue
+
+                        if (line.isMixedBidi) {
+                            for (g in line.orderedGraphemes) {
+                                val rawP = ((now - g.birthMs).toFloat() / g.durationMs).coerceIn(0f, 1f)
+                                val sharpAlpha = streamingRevealSharpAlpha(
+                                    STREAMING_REVEAL_EASING.transform(rawP),
+                                    canUseHardwareBlur
+                                )
+                                if (sharpAlpha < ALPHA_VISIBLE_THRESHOLD) {
+                                    dstInPaint.shader = null
+                                    dstInPaint.color = ((sharpAlpha * 255f).roundToInt().coerceIn(0, 255)) shl 24
+                                    nativeCanvas.drawRect(floor(g.left), top, ceil(g.right), bottom, dstInPaint)
+                                }
+                            }
+                            continue
                         }
-                        val hiddenAlpha = (1f - sharpAlpha).coerceIn(0f, 1f)
-                        if (hiddenAlpha > 0.004f) {
-                            drawPath(entry.path, Color.Black, alpha = hiddenAlpha, blendMode = BlendMode.DstOut)
+
+                        var minAlpha = 1f
+                        var maxAlpha = 0f
+                        val spans = ArrayList<RevealGraphemeSpan>(line.orderedGraphemes.size)
+                        for (g in line.orderedGraphemes) {
+                            val rawP = ((now - g.birthMs).toFloat() / g.durationMs).coerceIn(0f, 1f)
+                            val alpha = streamingRevealSharpAlpha(
+                                STREAMING_REVEAL_EASING.transform(rawP),
+                                canUseHardwareBlur
+                            )
+                            if (alpha < minAlpha) minAlpha = alpha
+                            if (alpha > maxAlpha) maxAlpha = alpha
+                            spans += RevealGraphemeSpan(g.left, g.right, alpha)
+                        }
+                        if (minAlpha >= ALPHA_VISIBLE_THRESHOLD) continue
+
+                        if (!line.hasSettledLeft && !line.hasSettledRight && maxAlpha <= ALPHA_INVISIBLE_THRESHOLD) {
+                            nativeCanvas.drawRect(activeBounds.left, top, activeBounds.right, bottom, clearPaint)
+                            continue
+                        }
+
+                        val stops = buildLineMaskStops(
+                            maskLeft = activeBounds.left,
+                            maskRight = activeBounds.right,
+                            spans = spans,
+                            hasSettledLeft = line.hasSettledLeft,
+                            hasSettledRight = line.hasSettledRight,
+                            settledLeftAlpha = 1f,
+                            settledRightAlpha = 1f
+                        )
+                        if (stops != null) {
+                            dstInPaint.shader = LinearGradient(
+                                activeBounds.left,
+                                0f,
+                                activeBounds.right,
+                                0f,
+                                stops.colors,
+                                stops.positions,
+                                Shader.TileMode.CLAMP
+                            )
+                            nativeCanvas.drawRect(activeBounds.left, top, activeBounds.right, bottom, dstInPaint)
+                            dstInPaint.shader = null
                         }
                     }
                 } finally {
@@ -843,16 +1216,17 @@ internal fun rememberStreamingRevealDrawing(
                     drawContext.canvas.restore()
                 }
 
-                // 3. Candidate B: Localized subtle blur-in pass ONLY over emerging glyphs (tiny RenderNode).
+                // 3. Candidate B: Single-pass localized soft blur-in over emerging glyphs using a
+                //    continuous per-line blur-weight gradient inside an unclipped padded RenderNode.
                 if (canUseHardwareBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val widthPx = activeBounds.width.roundToInt().coerceAtLeast(1)
-                    val heightPx = activeBounds.height.roundToInt().coerceAtLeast(1)
+                    val widthPx = blurBounds.width.roundToInt().coerceAtLeast(1)
+                    val heightPx = blurBounds.height.roundToInt().coerceAtLeast(1)
                     val renderNode = blurNodeHolder
                     renderNode.setPosition(0, 0, widthPx, heightPx)
                     renderNode.setRenderEffect(
                         RenderEffect.createBlurEffect(
-                            blurRadiusPx,
-                            blurRadiusPx,
+                            effectiveBlurRadiusPx,
+                            effectiveBlurRadiusPx,
                             Shader.TileMode.DECAL
                         )
                     )
@@ -862,25 +1236,82 @@ internal fun rememberStreamingRevealDrawing(
                     try {
                         drawContext.canvas = composeCanvas
                         composeCanvas.save()
-                        composeCanvas.translate(-activeBounds.left, -activeBounds.top)
-                        for (entry in cachedBuckets) {
-                            val rawP = ((now - entry.bucket.birthMs).toFloat() / entry.bucket.durationMs).coerceIn(0f, 1f)
-                            if (rawP > 0f && rawP < BLUR_FADE_CUTOFF_PROGRESS) {
-                                val eased = STREAMING_REVEAL_EASING.transform(rawP)
-                                val blurWeight = (eased * (1f - eased) * 2.3f).coerceIn(0f, 0.62f)
-                                if (blurWeight > 0.01f) {
-                                    composeCanvas.save()
-                                    composeCanvas.clipPath(entry.path)
-                                    bucketPaint.alpha = blurWeight
-                                    composeCanvas.saveLayer(entry.bounds, bucketPaint)
-                                    try {
-                                        drawContent()
-                                    } finally {
-                                        composeCanvas.restore()
-                                        composeCanvas.restore()
+                        composeCanvas.translate(-blurBounds.left, -blurBounds.top)
+                        composeCanvas.clipRect(activeBounds)
+                        composeCanvas.saveLayer(activeBounds, layerPaint)
+                        try {
+                            drawContent()
+                            for (line in cachedLines) {
+                                val top = max(line.bandTop, activeBounds.top)
+                                val bottom = min(line.bandBottom, activeBounds.bottom)
+                                if (bottom <= top) continue
+
+                                if (line.orderedGraphemes.isEmpty()) {
+                                    recordingCanvas.drawRect(activeBounds.left, top, activeBounds.right, bottom, clearPaint)
+                                    continue
+                                }
+
+                                if (line.isMixedBidi) {
+                                    // Keep only active emerging spans in mixed-BiDi fallback.
+                                    var prevX = activeBounds.left
+                                    val sortedByX = line.orderedGraphemes.sortedBy { it.left }
+                                    for (g in sortedByX) {
+                                        if (g.left > prevX) {
+                                            recordingCanvas.drawRect(prevX, top, g.left, bottom, clearPaint)
+                                        }
+                                        val rawP = ((now - g.birthMs).toFloat() / g.durationMs).coerceIn(0f, 1f)
+                                        val w = streamingRevealBlurWeight(STREAMING_REVEAL_EASING.transform(rawP))
+                                        dstInPaint.shader = null
+                                        dstInPaint.color = ((w * 255f).roundToInt().coerceIn(0, 255)) shl 24
+                                        recordingCanvas.drawRect(g.left, top, g.right, bottom, dstInPaint)
+                                        prevX = max(prevX, g.right)
                                     }
+                                    if (prevX < activeBounds.right) {
+                                        recordingCanvas.drawRect(prevX, top, activeBounds.right, bottom, clearPaint)
+                                    }
+                                    continue
+                                }
+
+                                var maxBlur = 0f
+                                val blurSpans = ArrayList<RevealGraphemeSpan>(line.orderedGraphemes.size)
+                                for (g in line.orderedGraphemes) {
+                                    val rawP = ((now - g.birthMs).toFloat() / g.durationMs).coerceIn(0f, 1f)
+                                    val w = streamingRevealBlurWeight(STREAMING_REVEAL_EASING.transform(rawP))
+                                    if (w > maxBlur) maxBlur = w
+                                    blurSpans += RevealGraphemeSpan(g.left, g.right, w)
+                                }
+                                if (maxBlur <= ALPHA_INVISIBLE_THRESHOLD) {
+                                    recordingCanvas.drawRect(activeBounds.left, top, activeBounds.right, bottom, clearPaint)
+                                    continue
+                                }
+
+                                val blurStops = buildLineMaskStops(
+                                    maskLeft = activeBounds.left,
+                                    maskRight = activeBounds.right,
+                                    spans = blurSpans,
+                                    hasSettledLeft = line.hasSettledLeft,
+                                    hasSettledRight = line.hasSettledRight,
+                                    settledLeftAlpha = 0f,
+                                    settledRightAlpha = 0f
+                                )
+                                if (blurStops != null) {
+                                    dstInPaint.shader = LinearGradient(
+                                        activeBounds.left,
+                                        0f,
+                                        activeBounds.right,
+                                        0f,
+                                        blurStops.colors,
+                                        blurStops.positions,
+                                        Shader.TileMode.CLAMP
+                                    )
+                                    recordingCanvas.drawRect(activeBounds.left, top, activeBounds.right, bottom, dstInPaint)
+                                    dstInPaint.shader = null
+                                } else {
+                                    recordingCanvas.drawRect(activeBounds.left, top, activeBounds.right, bottom, clearPaint)
                                 }
                             }
+                        } finally {
+                            composeCanvas.restore()
                         }
                         composeCanvas.restore()
                     } finally {
@@ -889,7 +1320,7 @@ internal fun rememberStreamingRevealDrawing(
                     }
                     val nativeCanvas = drawContext.canvas.nativeCanvas
                     nativeCanvas.save()
-                    nativeCanvas.translate(activeBounds.left, activeBounds.top)
+                    nativeCanvas.translate(blurBounds.left, blurBounds.top)
                     nativeCanvas.drawRenderNode(renderNode)
                     nativeCanvas.restore()
                 }

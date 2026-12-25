@@ -95,7 +95,8 @@ fun UserChatBubble(
                 ChatMarkdown(
                     content = text,
                     contentColor = Color.White,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                    style = ChatMarkdownStyle.USER_BUBBLE,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                 )
             }
         }

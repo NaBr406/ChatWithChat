@@ -37,7 +37,8 @@ private val DISPLAY_MATH_OPENERS = listOf("$$", "\\[", "\\begin{")
 internal data class ThinkingMarkdownBlock(
     val id: Int,
     val content: String,
-    val sourceStart: Int = 0
+    val sourceStart: Int = 0,
+    val revealBaseline: Int = 0
 )
 
 internal data class ThinkingMarkdownSnapshot(
@@ -378,14 +379,16 @@ internal fun IncrementalChatMarkdown(
         mutableStateOf(ThinkingMarkdownSnapshot(emptyList(), ""))
     }
     LaunchedEffect(contentIdentity) {
-        // One worker owns the accumulator. Throttle pending-tail Markdown commits dynamically based
-        // on tail length (36ms..80ms) while the per-grapheme reveal clock runs at full display Hz.
-        // Flushes immediately on completion or when new paragraph breaks arrive.
+        // One worker owns the accumulator. Throttle pending-tail Markdown commits gently based
+        // on tail length (16ms..44ms) so short paragraphs update at frame cadence without batching
+        // while long tails stay bounded. Flushes immediately on completion.
         val accumulator = ThinkingMarkdownAccumulator(
             softBreakCommitLength = if (style == ChatMarkdownStyle.THINKING) THINKING_SOFT_BREAK_COMMIT_LENGTH else 0
         )
         var lastCommitAtMs = 0L
         var lastCommittedBlockCount = 0
+        var previousPublishedLength = 0
+        var annotatedBlocks: List<ThinkingMarkdownBlock> = emptyList()
         snapshotFlow { input }.conflate().collect { (text, forceFlush) ->
             val tuning = StreamingRenderDebugConfig.tuning
             val nowMs = monotonicMillis()
@@ -399,6 +402,12 @@ internal fun IncrementalChatMarkdown(
                 delay(minIntervalMs - elapsed)
             }
             val latest = input
+            if (latest.first.length < previousPublishedLength) {
+                previousPublishedLength = 0
+                annotatedBlocks = emptyList()
+                lastCommittedBlockCount = 0
+            }
+            val commitBaseline = previousPublishedLength
             val (updated, parseNanos) = withContext(Dispatchers.Default) {
                 val startNanos = System.nanoTime()
                 val next = accumulator.update(latest.first, forceFlush = latest.second)
@@ -409,9 +418,26 @@ internal fun IncrementalChatMarkdown(
                 blockLength = updated.pendingText.length,
                 isPending = updated.blocks.size == lastCommittedBlockCount
             )
-            lastCommittedBlockCount = updated.blocks.size
+            if (updated.blocks.size != lastCommittedBlockCount) {
+                val rebuilt = ArrayList<ThinkingMarkdownBlock>(updated.blocks.size)
+                updated.blocks.forEachIndexed { idx, block ->
+                    val existing = annotatedBlocks.getOrNull(idx)
+                    if (existing != null && existing.id == block.id && existing.content == block.content) {
+                        rebuilt += existing
+                    } else {
+                        rebuilt += block.copy(revealBaseline = commitBaseline)
+                    }
+                }
+                annotatedBlocks = rebuilt
+                lastCommittedBlockCount = updated.blocks.size
+            }
+            previousPublishedLength = latest.first.length
             lastCommitAtMs = monotonicMillis()
-            snapshot = updated
+            snapshot = if (updated.blocks.isEmpty()) {
+                updated
+            } else {
+                updated.copy(blocks = annotatedBlocks)
+            }
         }
     }
 
@@ -538,7 +564,9 @@ private fun CommittedMarkdownBlock(
     StreamingRenderDebugConfig.metricsObserver?.onCommittedBlockComposed(block.id)
     // A committed block never grows. Changing this static local on every append invalidates its
     // entire Markdown subtree, including paragraphs that have long since scrolled off screen.
-    val baseline = remember(block, reveal) { reveal?.appendStart }
+    val baseline = remember(block, reveal) {
+        block.revealBaseline.coerceAtMost(reveal?.appendStart ?: block.revealBaseline)
+    }
     // `ChatMarkdown` takes its identity as `Any`, compared by reference; a fresh string per call would
     // stop it from ever skipping.
     val blockIdentity = remember(contentIdentity, block.id) { "$contentIdentity:block:${block.id}" }
