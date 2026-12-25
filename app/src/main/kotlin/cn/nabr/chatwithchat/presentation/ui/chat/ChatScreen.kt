@@ -220,7 +220,14 @@ fun ChatScreen(
     val richComposer = !cloudRoom || cloud.richTurns
     val peerStop = if (cloudRoom) cloud.peerStopTarget else null
     val isIdle = if (cloudRoom) !cloud.generating && peerStop == null else directIdle
-    val canSubmitOrEdit = isIdle && !isPersistingCompletion && (!cloudRoom || !cloud.busy)
+    val canSubmitOrEdit = isIdle && !isPersistingCompletion &&
+        (!cloudRoom || (cloud.connected && cloud.cloudModelReady && cloud.conversation && cloud.snapshotFresh && !cloud.busy && (!cloud.unresolved || cloud.generating) && !cloud.archived && !cloud.deleteUnconfirmed))
+    val cloudCanType = !cloud.archived && !cloud.deleteUnconfirmed && (cloud.connected || cloud.cacheHydrated)
+    val showLoadingSkeleton = if (cloudRoom) {
+        (cloud.threadLoading || (!cloud.conversation && cloud.busy)) && cloud.runs.isEmpty() && cloud.pendingInput == null
+    } else {
+        !isLoaded && groupedMessages.userMessages.isEmpty()
+    }
     val directModelOptions = remember(availableChatModels, lastSelectedModel) {
         buildModelSelectionOptions(
             models = availableChatModels,
@@ -264,7 +271,8 @@ fun ChatScreen(
             loadingStates = loadingStates,
             thinkingSlots = thinkingSlots,
             enabledPlatformLookup = enabledPlatformLookup,
-            canUseChat = if (cloudRoom) cloud.connected && cloud.cloudModelReady && cloud.conversation && cloud.snapshotFresh && (!cloud.unresolved || cloud.generating) && !cloud.archived && !cloud.deleteUnconfirmed else canUseChat,
+            canUseChat = if (cloudRoom) cloudCanType else canUseChat,
+            showLoadingSkeleton = showLoadingSkeleton,
             cloudMode = cloudRoom,
             richComposer = richComposer,
             cloudActions = if (cloudRoom) {
@@ -511,6 +519,7 @@ internal fun ChatContent(
     navigationIcon: ImageVector,
     navigationIconContentDescription: String,
     cloudMode: Boolean = false,
+    showLoadingSkeleton: Boolean = false,
     richComposer: Boolean = !cloudMode,
     cloudControls: @Composable () -> Unit = {},
     cloudActions: (@Composable () -> Unit)? = null,
@@ -1039,7 +1048,11 @@ internal fun ChatContent(
                                 )
                             }
 
-                            if (cloudMode) {
+                            if (showLoadingSkeleton) {
+                                item(key = "chat-loading-skeleton") {
+                                    ChatLoadingSkeleton()
+                                }
+                            } else if (cloudMode) {
                                 items(
                                     count = cloudCount,
                                     key = cloudKey,

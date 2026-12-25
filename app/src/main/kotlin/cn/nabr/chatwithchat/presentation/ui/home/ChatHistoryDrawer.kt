@@ -86,12 +86,44 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-data class CloudHistoryEntry(val id: String, val title: String, val archived: Boolean, val running: Boolean)
+data class CloudHistoryEntry(
+    val id: String,
+    val title: String,
+    val archived: Boolean,
+    val running: Boolean,
+    val updatedAt: Long? = null
+)
 
 internal data class CloudHistorySections(val active: List<CloudHistoryEntry>, val archived: List<CloudHistoryEntry>)
 
-internal fun List<CloudHistoryEntry>.sections(): CloudHistorySections =
-    CloudHistorySections(active = filterNot { it.archived }, archived = filter { it.archived })
+internal data class CloudHistoryGroup(
+    val bucket: ChatHistoryBucket?,
+    val entries: List<CloudHistoryEntry>
+)
+
+internal fun sortCloudHistoryByTime(entries: List<CloudHistoryEntry>): List<CloudHistoryEntry> =
+    entries.sortedWith(compareByDescending<CloudHistoryEntry> { it.updatedAt ?: Long.MIN_VALUE })
+
+internal fun List<CloudHistoryEntry>.sections(): CloudHistorySections = CloudHistorySections(
+    active = sortCloudHistoryByTime(filterNot { it.archived }),
+    archived = sortCloudHistoryByTime(filter { it.archived })
+)
+
+internal fun groupCloudHistoryByUpdatedAt(
+    entries: List<CloudHistoryEntry>,
+    today: LocalDate = LocalDate.now(),
+    zone: ZoneId = ZoneId.systemDefault()
+): List<CloudHistoryGroup> {
+    if (entries.isEmpty()) return emptyList()
+    val sorted = sortCloudHistoryByTime(entries)
+    val dated = sorted.filter { it.updatedAt != null }
+    val undated = sorted.filter { it.updatedAt == null }
+    val datedGroups = dated
+        .groupBy { entry -> historyBucketForEpochSecond(checkNotNull(entry.updatedAt), today, zone) }
+        .map { (bucket, bucketEntries) -> CloudHistoryGroup(bucket, bucketEntries) }
+        .sortedBy { it.bucket?.ordinal ?: Int.MAX_VALUE }
+    return if (undated.isEmpty()) datedGroups else datedGroups + CloudHistoryGroup(null, undated)
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -120,12 +152,16 @@ fun ChatHistoryDrawer(
     onCloudExportSelected: () -> Unit = {},
     onCloudImport: () -> Unit = {},
     cloudActionsAvailable: Boolean = false,
+    cloudDeleteAvailable: Boolean = true,
     headerStatus: @Composable () -> Unit = {},
     onCloudClick: (String) -> Unit = {}
 ) {
     val groupedChats = remember(chatListState.chats) { groupChatsByUpdatedAt(chatListState.chats) }
     val materialColors = settingsMaterialColors()
     val cloudSelectionMode = selectedCloudThreadIds.isNotEmpty()
+    val selectedCloudEntries = remember(cloudHistory, selectedCloudThreadIds) {
+        cloudHistory.filter { it.id in selectedCloudThreadIds }
+    }
     val density = LocalDensity.current
     // Same glass as the chat page: the history list is recorded as the backdrop and scrolls under the
     // header, so the new-chat button and the search capsule refract the rows passing beneath them.
@@ -187,6 +223,9 @@ fun ChatHistoryDrawer(
                     } else if (cloudSelectionMode) {
                         CloudDrawerSelectionToolbar(
                             selectedCount = selectedCloudThreadIds.size,
+                            canArchiveSelected = selectedCloudEntries.any { !it.archived },
+                            canRestoreSelected = selectedCloudEntries.any { it.archived },
+                            canDeleteSelected = cloudDeleteAvailable && selectedCloudThreadIds.isNotEmpty(),
                             onCloseSelection = onCloseSelection,
                             onArchiveSelected = onCloudArchiveSelected,
                             onRestoreSelected = onCloudRestoreSelected,
@@ -248,38 +287,51 @@ private fun ChatHistoryList(
     onChatLongClick: (Int) -> Unit,
     onChatSelected: (Int) -> Unit
 ) {
+    val cloudLongClickLabel = stringResource(R.string.delete)
+    val (activeCloudHistory, archivedCloudHistory) = remember(cloudHistory) { cloudHistory.sections() }
+    val groupedActiveCloudHistory = remember(activeCloudHistory) { groupCloudHistoryByUpdatedAt(activeCloudHistory) }
+    val showCloudPrefix = !cloudSelectionMode && groupedChats.isNotEmpty()
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(top = topContentPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        val (activeCloudHistory, archivedCloudHistory) = cloudHistory.sections()
-        if (activeCloudHistory.isNotEmpty()) {
-            item(key = "cloud-header") { ChatHistorySectionHeader(stringResource(R.string.cloud_source)) }
-            items(activeCloudHistory, key = { "cloud-${it.id}" }) { entry ->
-                ChatHistoryRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (cloudSelectionMode) {
-                                Modifier.toggleable(
-                                    value = entry.id in selectedCloudThreadIds,
-                                    role = Role.Checkbox,
-                                    onValueChange = { onCloudSelected(entry.id) }
-                                )
-                            } else {
-                                Modifier.combinedClickable(
-                                    onClick = { onCloudClick(entry.id) },
-                                    onLongClick = { onCloudLongClick(entry.id) }
-                                )
-                            }
-                        ),
-                    title = entry.title,
-                    platformLabel = null,
-                    isSelectionMode = cloudSelectionMode,
-                    selected = entry.id in selectedCloudThreadIds,
-                    isRunning = entry.running
-                )
+        if (groupedActiveCloudHistory.isNotEmpty()) {
+            groupedActiveCloudHistory.forEach { group ->
+                item(key = "cloud-group-${group.bucket?.name ?: "ungrouped"}") {
+                    val header = when {
+                        group.bucket == null -> stringResource(R.string.cloud_source)
+                        showCloudPrefix -> "${stringResource(R.string.cloud_source)} · ${group.bucket.label()}"
+                        else -> group.bucket.label()
+                    }
+                    ChatHistorySectionHeader(header)
+                }
+                items(group.entries, key = { "cloud-${it.id}" }) { entry ->
+                    ChatHistoryRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (cloudSelectionMode) {
+                                    Modifier.toggleable(
+                                        value = entry.id in selectedCloudThreadIds,
+                                        role = Role.Checkbox,
+                                        onValueChange = { onCloudSelected(entry.id) }
+                                    )
+                                } else {
+                                    Modifier.combinedClickable(
+                                        onClick = { onCloudClick(entry.id) },
+                                        onLongClick = { onCloudLongClick(entry.id) },
+                                        onLongClickLabel = cloudLongClickLabel
+                                    )
+                                }
+                            ),
+                        title = entry.title,
+                        platformLabel = null,
+                        isSelectionMode = cloudSelectionMode,
+                        selected = entry.id in selectedCloudThreadIds,
+                        isRunning = entry.running
+                    )
+                }
             }
         }
 
@@ -308,9 +360,10 @@ private fun ChatHistoryList(
             ) { chatRoom ->
                 val chatIndex = chatListState.chats.indexOfFirst { it.id == chatRoom.id }
                 val selected = chatListState.selectedChats.getOrElse(chatIndex) { false }
-                val usingPlatform = chatRoom.enabledPlatform.joinToString(", ") { uid ->
-                    platformState.getPlatformName(uid)
-                }
+                val usingPlatform = chatRoom.enabledPlatform
+                    .map { uid -> platformState.getPlatformName(uid) }
+                    .filter { it.isNotBlank() }
+                    .joinToString(", ")
 
                 ChatHistoryRow(
                     modifier = Modifier
@@ -338,7 +391,9 @@ private fun ChatHistoryList(
                             }
                         ),
                     title = chatRoom.title,
-                    platformLabel = stringResource(R.string.using_certain_platform, usingPlatform),
+                    platformLabel = usingPlatform.takeIf { it.isNotBlank() }?.let {
+                        stringResource(R.string.using_certain_platform, it)
+                    },
                     isSelectionMode = chatListState.isSelectionMode,
                     selected = selected,
                     isRunning = chatRoom.id in chatListState.runningChatIds
@@ -363,7 +418,8 @@ private fun ChatHistoryList(
                             } else {
                                 Modifier.combinedClickable(
                                     onClick = { onCloudClick(entry.id) },
-                                    onLongClick = { onCloudLongClick(entry.id) }
+                                    onLongClick = { onCloudLongClick(entry.id) },
+                                    onLongClickLabel = cloudLongClickLabel
                                 )
                             }
                         ),
@@ -642,6 +698,9 @@ private fun DrawerSelectionToolbar(
 @Composable
 private fun CloudDrawerSelectionToolbar(
     selectedCount: Int,
+    canArchiveSelected: Boolean,
+    canRestoreSelected: Boolean,
+    canDeleteSelected: Boolean,
     onCloseSelection: () -> Unit,
     onArchiveSelected: () -> Unit,
     onRestoreSelected: () -> Unit,
@@ -669,16 +728,27 @@ private fun CloudDrawerSelectionToolbar(
                 style = MaterialTheme.typography.bodyLarge,
                 color = materialColors.primaryLabel
             )
-            IconButton(onClick = onArchiveSelected) {
-                Icon(Icons.Outlined.Archive, contentDescription = stringResource(R.string.cloud_archive_selected), tint = materialColors.primaryLabel)
+            if (canArchiveSelected) {
+                IconButton(onClick = onArchiveSelected) {
+                    Icon(Icons.Outlined.Archive, contentDescription = stringResource(R.string.cloud_archive_selected), tint = materialColors.primaryLabel)
+                }
             }
-            IconButton(onClick = onRestoreSelected) {
-                Icon(Icons.Outlined.Unarchive, contentDescription = stringResource(R.string.cloud_restore_selected), tint = materialColors.primaryLabel)
+            if (canRestoreSelected) {
+                IconButton(onClick = onRestoreSelected) {
+                    Icon(Icons.Outlined.Unarchive, contentDescription = stringResource(R.string.cloud_restore_selected), tint = materialColors.primaryLabel)
+                }
             }
             IconButton(onClick = onExportSelected) {
                 Icon(Icons.Outlined.FileDownload, contentDescription = stringResource(R.string.cloud_export_selected), tint = materialColors.primaryLabel)
             }
-            IconButton(onClick = onDeleteSelected, colors = IconButtonDefaults.iconButtonColors(contentColor = AppleRed)) {
+            IconButton(
+                enabled = canDeleteSelected,
+                onClick = onDeleteSelected,
+                colors = IconButtonDefaults.iconButtonColors(
+                    contentColor = AppleRed,
+                    disabledContentColor = materialColors.tertiaryLabel
+                )
+            ) {
                 Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.delete))
             }
         }
@@ -723,7 +793,7 @@ private data class ChatHistoryGroup(
     val chats: List<ChatRoomV2>
 )
 
-private enum class ChatHistoryBucket {
+internal enum class ChatHistoryBucket {
     TODAY,
     YESTERDAY,
     PREVIOUS_7_DAYS,
@@ -738,6 +808,23 @@ private fun ChatHistoryBucket.label(): String = when (this) {
     ChatHistoryBucket.OLDER -> stringResource(R.string.history_older)
 }
 
+private fun historyBucketForEpochSecond(
+    epochSecond: Long,
+    today: LocalDate,
+    zone: ZoneId
+): ChatHistoryBucket {
+    val chatDate = Instant
+        .ofEpochSecond(epochSecond)
+        .atZone(zone)
+        .toLocalDate()
+    return when (ChronoUnit.DAYS.between(chatDate, today)) {
+        in Long.MIN_VALUE..0L -> ChatHistoryBucket.TODAY
+        1L -> ChatHistoryBucket.YESTERDAY
+        in 2L..6L -> ChatHistoryBucket.PREVIOUS_7_DAYS
+        else -> ChatHistoryBucket.OLDER
+    }
+}
+
 private fun groupChatsByUpdatedAt(
     chats: List<ChatRoomV2>,
     today: LocalDate = LocalDate.now()
@@ -746,18 +833,7 @@ private fun groupChatsByUpdatedAt(
 
     val zone = ZoneId.systemDefault()
     return chats
-        .groupBy { chat ->
-            val chatDate = Instant
-                .ofEpochSecond(chat.updatedAt)
-                .atZone(zone)
-                .toLocalDate()
-            when (ChronoUnit.DAYS.between(chatDate, today)) {
-                in Long.MIN_VALUE..0L -> ChatHistoryBucket.TODAY
-                1L -> ChatHistoryBucket.YESTERDAY
-                in 2L..6L -> ChatHistoryBucket.PREVIOUS_7_DAYS
-                else -> ChatHistoryBucket.OLDER
-            }
-        }
+        .groupBy { chat -> historyBucketForEpochSecond(chat.updatedAt, today, zone) }
         .map { (bucket, bucketChats) -> ChatHistoryGroup(bucket, bucketChats) }
         .sortedBy { it.bucket.ordinal }
 }

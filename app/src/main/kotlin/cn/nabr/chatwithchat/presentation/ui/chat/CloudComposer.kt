@@ -100,8 +100,14 @@ internal suspend fun MainCloudConversation.prepareCloudTurn(
                 return false
             }
         }
-        val prompt = builder.build(model, linkedPlatform(model), displayed.cloudReasoning[model.id], skills,
-            usePlatformCounter = displayed.contextCheckpoints)
+        val prompt = builder.build(
+            model,
+            linkedPlatform(model),
+            displayed.cloudReasoning[model.id],
+            skills,
+            usePlatformCounter = displayed.contextCheckpoints,
+            includeTimezone = displayed.cloudScheduledTaskTools
+        )
         val context = if (client == null) prompt else {
             if (!sameTarget()) return false
             val previous = original?.takeIf { it.attachments.isNotEmpty() }?.let { attachments(it, required = true) }

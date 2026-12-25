@@ -9,6 +9,8 @@ import cn.nabr.chatwithchat.data.tool.AddScheduleToolProvider
 import cn.nabr.chatwithchat.data.tool.AlarmLauncher
 import cn.nabr.chatwithchat.data.tool.AskUserQuestionBroker
 import cn.nabr.chatwithchat.data.tool.AskUserQuestionToolProvider
+import cn.nabr.chatwithchat.data.tool.ChatTaskAction
+import cn.nabr.chatwithchat.data.tool.ChatTaskToolProvider
 import cn.nabr.chatwithchat.data.tool.CurrentDateTimeToolProvider
 import cn.nabr.chatwithchat.data.tool.ScheduleEventLauncher
 import cn.nabr.chatwithchat.data.tool.SearchStickersToolProvider
@@ -314,5 +316,40 @@ class CloudDeviceToolsTest {
         assertTrue(broker.cancel(pending.requestId))
         assertEquals("cancelled", (operation.await().exceptionOrNull() as DeviceFailure).code)
         assertTrue(broker.queued.value.isEmpty())
+    }
+
+    @Test
+    fun cloudModeDeclaresCloudScheduledTaskToolsAndNeverDeviceScheduledTaskTools() = runBlocking {
+        val unusedStore = sun.misc.Unsafe::class.java
+            .getDeclaredField("theUnsafe")
+            .apply { isAccessible = true }
+            .get(null)
+            .let { unsafe ->
+                unsafe.javaClass
+                    .getMethod("allocateInstance", Class::class.java)
+                    .invoke(unsafe, cn.nabr.chatwithchat.data.schedule.ChatTaskStore::class.java) as cn.nabr.chatwithchat.data.schedule.ChatTaskStore
+            }
+        val taskProviders = ChatTaskAction.entries.map { ChatTaskToolProvider(it, unusedStore) }
+        val taskRegistry = ToolRegistry(
+            taskProviders + CurrentDateTimeToolProvider(Clock.fixed(Instant.parse("2026-01-01T19:00:00Z"), zone), zone)
+        )
+        val cloudTools = CloudDeviceTools(settings, taskRegistry, ToolExecutor(taskRegistry), ToolEnablementResolver())
+
+        val supported = cloudTools.declarations(overrides, extended = true, auto = true, stickers = false, cloudScheduledTasks = true)
+        assertTrue("cloud:create_scheduled_task" in supported)
+        assertTrue("cloud:list_scheduled_tasks" in supported)
+        assertTrue("cloud:update_scheduled_task" in supported)
+        assertFalse(supported.any { it.startsWith("device:") && it.endsWith("scheduled_task") || it == "device:list_scheduled_tasks" })
+
+        val unsupportedServer = cloudTools.declarations(overrides, extended = true, auto = true, stickers = false, cloudScheduledTasks = false)
+        assertFalse(unsupportedServer.any { it.contains("scheduled_task") })
+
+        overrides = overrides.withOverride("create_scheduled_task", false)
+        val partiallyDisabled = cloudTools.declarations(overrides, extended = true, auto = true, stickers = false, cloudScheduledTasks = true)
+        assertFalse("cloud:create_scheduled_task" in partiallyDisabled)
+        assertTrue("cloud:list_scheduled_tasks" in partiallyDisabled)
+
+        val autoOff = cloudTools.declarations(ToolEnablementOverrides(), extended = true, auto = false, stickers = false, cloudScheduledTasks = true)
+        assertFalse(autoOff.any { it.startsWith("cloud:") })
     }
 }

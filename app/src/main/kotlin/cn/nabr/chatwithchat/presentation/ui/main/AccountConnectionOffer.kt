@@ -44,7 +44,7 @@ internal fun AccountConnectionOffer() {
             key(prompt) { CloudDeviceApproval(connections, prompt) }
         } else {
             HigActionDialog(
-                title = stringResource(R.string.mcp_cloud_request),
+                title = stringResource(R.string.mcp_cloud_high_risk_request),
                 message = stringResource(R.string.mcp_cloud_target, request.host, request.name),
                 detail = request.arguments.toString(),
                 primaryActionLabel = stringResource(R.string.mcp_cloud_allow),

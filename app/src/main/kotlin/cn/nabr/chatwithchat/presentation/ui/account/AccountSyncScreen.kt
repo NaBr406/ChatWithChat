@@ -53,13 +53,17 @@ internal fun AccountSyncScreen(onBack: () -> Unit) {
         if (!state.connected) onBack() else session.refreshSyncProblems()
     }
 
-    val refreshAll = {
+    val refreshAll: () -> Unit = {
         session.refreshDrawer()
         if (state.byok) session.refreshCloudModels()
+        session.connections?.discover()
         if (state.accountSkillsAvailable) {
             scope.launch { runCatching { session.reloadAccountSkills() } }
         }
-        session.refreshSyncProblems()
+        scope.launch {
+            runCatching { session.synchronizeAccountNow() }
+            session.refreshSyncProblems()
+        }
     }
 
     Scaffold(

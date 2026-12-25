@@ -969,7 +969,7 @@ Referer: https://example.com</string>
     <string name="legacy_fact">Memory: %1$s</string>
     <string name="legacy_chat">Legacy chat</string>
     <string name="legacy_note">Imported preference</string>
-    <string name="legacy_login_notice">Older chats and eligible memories on this device are automatically copied to the first account you sign in to. Account memory settings control model access.</string>
+    <string name="legacy_login_notice">Older chats, eligible memories, provider keys and models, and public MCP services on this device are automatically synced to the first account you sign in to. Account memory settings control model access.</string>
     <string name="legacy_pending">Some older data remains on this device. Migration will retry automatically.</string>
     <string name="connection_import_title">Save local connections to the cloud?</string>
     <string name="connection_import_scope">%1$s · account ending in %2$s. %3$d models and %4$d MCP servers.</string>
@@ -984,6 +984,7 @@ Referer: https://example.com</string>
     <string name="mcp_on_device">On this device</string>
     <string name="mcp_host_delete">Remove %1$s and its access token from the cloud? Local settings will be kept.</string>
     <string name="mcp_cloud_request">Allow this cloud tool call?</string>
+    <string name="mcp_cloud_high_risk_request">Allow this high-risk MCP tool call?</string>
     <string name="mcp_cloud_target">Send these arguments to %2$s at %1$s and return its result to the current model.</string>
     <string name="mcp_cloud_allow">Allow once</string>
     <string name="mcp_cloud_deny">Deny</string>
@@ -1071,7 +1072,7 @@ Referer: https://example.com</string>
     <string name="cloud_device_only">仅限本机</string>
     <string name="cloud_sync_model">同步模型到云端</string>
     <string name="cloud_sync_unavailable">请检查密钥和模型地址。仅支持公网 HTTPS 地址和允许同步的请求头。</string>
-    <string name="cloud_sync_help">选定模型并确认后才会上传密钥。本机直连仍使用本机密钥。</string>
+    <string name="cloud_sync_help">支持公网 HTTPS 的供应商密钥和模型默认自动同步到云端，也可在此手动同步单个模型或关闭自动同步。本机直连仍使用本机密钥。</string>
     <string name="cloud_auto_sync">自动同步密钥</string>
     <string name="cloud_sync_title">同步此模型的 API 密钥？</string>
     <string name="cloud_sync_notice">云端：%1$s\n模型：%2$s\n服务：%3$s（%4$s）\n\n同步模型名、服务地址、密钥和已配置的自定义请求头。密钥与请求头加密保存。同账号的其他设备可使用此模型，不会下载密钥。\n\n发送云端消息时，云端和所选模型服务会收到消息、附件、适用的提示词及所选技能内容。</string>
@@ -1137,6 +1138,7 @@ Referer: https://example.com</string>
 
     <string name="cloud_stopped">已停止</string>
     <string name="cloud_interrupted">生成中断</string>
+    <string name="cloud_failed">生成失败</string>
     <string name="provider_key_set">已设置</string>
     <string name="provider_models_unavailable">无法获取模型，请检查连接和密钥后重试。</string>
 
@@ -1268,4 +1270,7 @@ Referer: https://example.com</string>
     <string name="cloud_task_history">执行记录</string>
     <string name="cloud_task_history_title">任务执行记录</string>
     <string name="cloud_task_history_empty">暂无执行记录</string>
+    <string name="cloud_task_run_started">已开始运行任务</string>
+    <string name="cloud_task_last_run">上次执行 %1$s</string>
+    <string name="cloud_task_load_failed">云端任务加载失败，请检查网络后重试</string>
 </resources>

@@ -101,7 +101,7 @@ fun PlatformSettingScreen(
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         ProviderProtocolSelector(
                             protocol = platformData.resolvedApiProtocol,
-                            onChange = { settingViewModel.updatePlatform(platformData.copy(apiProtocol = it)) }
+                            onChange = { settingViewModel.updatePlatform(platformData.copy(apiProtocol = it), syncToCloud = true) }
                         )
                     }
                     SettingItem(

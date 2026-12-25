@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,7 +66,6 @@ import cn.nabr.chatwithchat.data.mcp.McpToolDescriptor
 import cn.nabr.chatwithchat.presentation.common.AppleRed
 import cn.nabr.chatwithchat.presentation.common.HigActionDialog
 import cn.nabr.chatwithchat.presentation.common.OverflowMenuButton
-import cn.nabr.chatwithchat.presentation.common.OverflowMenuDivider
 import cn.nabr.chatwithchat.presentation.common.OverflowMenuItem
 import cn.nabr.chatwithchat.presentation.common.SettingsMaterialGroup
 import cn.nabr.chatwithchat.presentation.common.SettingsTopAppBar
@@ -76,6 +74,8 @@ import cn.nabr.chatwithchat.presentation.common.settingsMaterialColors
 import cn.nabr.chatwithchat.presentation.common.settingsSwitchColors
 import cn.nabr.chatwithchat.presentation.common.settingsTextButtonColors
 import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
+
+internal fun shouldAddMcpToCloud(hasHostedMcp: Boolean): Boolean = hasHostedMcp
 
 /**
  * MCP server management: one card per server, expanding to its tools.
@@ -110,7 +110,7 @@ fun McpServersScreen(
         state = state,
         snackbarHostState = snackbarHostState,
         onNavigationClick = onNavigationClick,
-        onAddClick = { onAddServerClick(false) },
+        onAddClick = { onAddServerClick(shouldAddMcpToCloud(hasHostedMcp)) },
         onToggleExpanded = viewModel::toggleExpanded,
         onServerEnabledChange = viewModel::setServerEnabled,
         onRefreshClick = viewModel::refresh,
@@ -128,21 +128,13 @@ fun McpServersScreen(
         } else {
             null
         },
+        showEmptyWhenLocalEmpty = !hasHostedMcp || (cloudState.catalog.isEmpty() && !cloudState.busy && !cloudState.failed),
         onAllowLowRiskOperationsChange = viewModel::setAllowLowRiskOperations,
         topBarActions = {
             if (hasHostedMcp) {
                 OverflowMenuButton(stringResource(R.string.options)) { dismiss ->
                     OverflowMenuItem(
-                        label = R.string.mcp_cloud_add,
-                        icon = Icons.Outlined.CloudUpload,
-                        enabled = !cloudState.busy
-                    ) {
-                        dismiss()
-                        onAddServerClick(true)
-                    }
-                    OverflowMenuDivider()
-                    OverflowMenuItem(
-                        label = if (cloudState.mayImport) R.string.mcp_host_import else R.string.mcp_cloud_reload,
+                        label = R.string.mcp_cloud_reload,
                         icon = Icons.Outlined.Refresh,
                         enabled = !cloudState.busy
                     ) {
@@ -184,6 +176,7 @@ internal fun McpServersContent(
     onDeleteClick: (McpServerCatalogEntry) -> Unit,
     onToolEnabledChange: (String, Boolean) -> Unit,
     hosted: (@Composable () -> Unit)? = null,
+    showEmptyWhenLocalEmpty: Boolean = true,
     onAllowLowRiskOperationsChange: (Boolean) -> Unit = {},
     topBarActions: @Composable RowScope.() -> Unit = {}
 ) {
@@ -256,8 +249,10 @@ internal fun McpServersContent(
                     }
 
                     state.catalog.isEmpty() -> {
-                        item(key = "empty") {
-                            McpEmptyState(showHelp = hosted == null)
+                        if (showEmptyWhenLocalEmpty) {
+                            item(key = "empty") {
+                                McpEmptyState(showHelp = hosted == null)
+                            }
                         }
                     }
 
@@ -647,11 +642,13 @@ private fun HostedMcpServers(
                 onToolEnabledChange = toggle
             )
         }
-        SettingsSectionHeading(
-            title = stringResource(R.string.mcp_on_device),
-            topPadding = 20.dp,
-            bottomPadding = 4.dp
-        )
+        if (local.catalog.isNotEmpty()) {
+            SettingsSectionHeading(
+                title = stringResource(R.string.mcp_on_device),
+                topPadding = 20.dp,
+                bottomPadding = 4.dp
+            )
+        }
     }
     deleting?.let { entry ->
         HigActionDialog(

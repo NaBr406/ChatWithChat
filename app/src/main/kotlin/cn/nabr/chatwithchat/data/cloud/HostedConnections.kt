@@ -3,6 +3,7 @@ package cn.nabr.chatwithchat.data.cloud
 import cn.nabr.chatwithchat.data.database.entity.PlatformModelV2
 import cn.nabr.chatwithchat.data.database.entity.PlatformV2
 import cn.nabr.chatwithchat.data.mcp.McpServerConfig
+import cn.nabr.chatwithchat.data.mcp.McpToolAnnotations
 import cn.nabr.chatwithchat.data.mcp.McpTransport
 import java.net.URI
 import java.util.UUID
@@ -15,7 +16,29 @@ internal data class HostedServer(val id: String, val label: String, val host: St
 
 @Serializable internal data class HostedServers(val servers: List<HostedServer>)
 @Serializable internal data class HostedReceipt(val server: HostedServer)
-@Serializable internal data class HostedTool(val name: String, val description: String, val inputSchema: JsonObject)
+@Serializable
+internal data class HostedToolAnnotations(
+    val title: String? = null,
+    val readOnlyHint: Boolean? = null,
+    val destructiveHint: Boolean? = null,
+    val idempotentHint: Boolean? = null,
+    val openWorldHint: Boolean? = null
+) {
+    fun toMcpAnnotations(): McpToolAnnotations = McpToolAnnotations(
+        title = title,
+        readOnlyHint = readOnlyHint,
+        destructiveHint = destructiveHint,
+        idempotentHint = idempotentHint,
+        openWorldHint = openWorldHint
+    )
+}
+
+@Serializable internal data class HostedTool(
+    val name: String,
+    val description: String,
+    val inputSchema: JsonObject,
+    val annotations: HostedToolAnnotations? = null
+)
 @Serializable internal data class HostedTools(val tools: List<HostedTool>)
 @Serializable internal data class HostedAction(val revision: Int, val name: String? = null, val arguments: JsonObject? = null)
 @Serializable internal data class HostedSuccess(val ok: Boolean)
@@ -30,8 +53,36 @@ internal class HostedApproval(
     val arguments: JsonObject,
     val kind: String? = null,
     val threadId: String? = null,
-    val callId: String? = null
+    val callId: String? = null,
+    val annotations: HostedToolAnnotations? = null,
+    val highRisk: Boolean? = null
 )
+
+private val highRiskMcpTokens = setOf(
+    "delete", "remove", "destroy", "drop", "purge", "wipe", "erase", "truncate", "reset",
+    "kill", "terminate", "revoke", "exec", "execute", "shell", "bash", "cmd", "command",
+    "pay", "payment", "charge", "transfer", "refund"
+)
+
+private val camelBoundaryPattern = Regex("([a-z0-9])([A-Z])")
+private val nonAlphanumericPattern = Regex("[^a-z0-9]+")
+
+internal fun isHighRiskMcpTool(name: String, annotations: McpToolAnnotations?): Boolean {
+    if (annotations?.destructiveHint == true) return true
+    if (annotations?.readOnlyHint == true || annotations?.destructiveHint == false) return false
+    val tokens = name
+        .replace(camelBoundaryPattern, "$1_$2")
+        .lowercase()
+        .split(nonAlphanumericPattern)
+        .filter { it.isNotEmpty() }
+    return tokens.any { it in highRiskMcpTokens }
+}
+
+internal fun HostedApproval.requiresManualApproval(catalogAnnotations: McpToolAnnotations? = null): Boolean {
+    if (kind == "device" || host == "device") return false
+    highRisk?.let { return it }
+    return isHighRiskMcpTool(name, annotations?.toMcpAnnotations() ?: catalogAnnotations)
+}
 
 @Serializable internal class PendingApproval(val approval: HostedApproval?)
 @Serializable internal class DeviceClaim(val id: String, val claim: Boolean, val parallel: Boolean? = null)
@@ -106,6 +157,46 @@ internal fun modelImportPlans(
 
 internal fun CloudModelRef.matches(plan: CloudModelUploadPlan): Boolean =
     label == plan.label && protocol == plan.protocol && isFullApiUrl == plan.isFullApiUrl && baseUrl == plan.baseUrl && upstreamModel == plan.upstreamModel
+
+internal fun filterAutoSyncPlatforms(
+    platforms: List<PlatformV2>,
+    optedOutPlatformUids: Set<String>,
+    targetPlatformUids: Set<String>? = null
+): List<PlatformV2> = platforms.filter { platform ->
+    platform.enabled &&
+        platform.uid !in optedOutPlatformUids &&
+        (targetPlatformUids == null || platform.uid in targetPlatformUids)
+}
+
+internal fun pendingMcpSyncServers(
+    localServers: List<McpServerConfig>,
+    hostedServers: Collection<HostedServer>,
+    suppressedSources: Set<String>,
+    owner: String
+): List<Pair<String, McpServerConfig>> {
+    val existingSources = hostedServers.mapNotNull { it.source }.toSet()
+    return localServers.filter { it.hostable() }.mapNotNull { server ->
+        val source = importId(owner, "mcp", server.serverId)
+        if (source in existingSources || source in suppressedSources) null else source to server
+    }
+}
+
+internal fun matchingCloudModelsForPlatform(
+    platform: PlatformV2,
+    cloudModels: List<CloudModelRef>,
+    protocols: Set<String>,
+    supportsHeaders: Boolean = false,
+    supportsFullOpenAiUrl: Boolean = false
+): List<CloudModelRef> = cloudModels.filter { ref ->
+    val plan = prepareCloudModel(
+        platform = platform,
+        model = ref.upstreamModel,
+        advertised = protocols,
+        supportsHeaders = supportsHeaders,
+        supportsFullOpenAiUrl = supportsFullOpenAiUrl
+    ) ?: return@filter false
+    ref.matches(plan)
+}
 
 // The ID depends on the stable source and destination, never on the secret or its digest.
 internal fun importId(owner: String, vararg fields: String): String =

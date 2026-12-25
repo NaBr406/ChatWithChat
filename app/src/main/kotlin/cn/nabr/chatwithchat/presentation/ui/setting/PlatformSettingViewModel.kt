@@ -80,15 +80,20 @@ class PlatformSettingViewModel @Inject constructor(
 
     fun toggleEnabled() {
         _platformState.value?.let { platform ->
-            updatePlatform(platform.copy(enabled = !platform.enabled))
+            val updated = platform.copy(enabled = !platform.enabled)
+            updatePlatform(updated, syncToCloud = updated.enabled)
         }
     }
 
-    fun updatePlatform(platform: PlatformV2, afterKeyEdit: Boolean = false) {
+    fun updatePlatform(platform: PlatformV2, afterKeyEdit: Boolean = false, syncToCloud: Boolean = false) {
         viewModelScope.launch {
             settingRepository.updatePlatformV2(platform)
             _platformState.update { platform }
-            if (afterKeyEdit) MainCloudConversationHost.forApplication(appContext).autoSyncChangedKey(platform)
+            val cloud = MainCloudConversationHost.forApplication(appContext)
+            when {
+                afterKeyEdit -> cloud.autoSyncChangedKey(platform)
+                syncToCloud && platform.enabled -> cloud.syncPlatformToCloud(platform.uid)
+            }
             refreshContextWindowResolution(platform)
         }
     }
@@ -151,14 +156,14 @@ class PlatformSettingViewModel @Inject constructor(
 
     fun updatePlatformName(name: String) {
         _platformState.value?.let { platform ->
-            updatePlatform(platform.copy(name = name.trim()))
+            updatePlatform(platform.copy(name = name.trim()), syncToCloud = true)
             closePlatformNameDialog()
         }
     }
 
     fun updateApiUrl(url: String, isFullApiUrl: Boolean) {
         _platformState.value?.let { platform ->
-            updatePlatform(platform.copy(apiUrl = url.trim(), isFullApiUrl = isFullApiUrl))
+            updatePlatform(platform.copy(apiUrl = url.trim(), isFullApiUrl = isFullApiUrl), syncToCloud = true)
             closeApiUrlDialog()
         }
     }
@@ -173,7 +178,7 @@ class PlatformSettingViewModel @Inject constructor(
 
     fun updateCustomHeaders(headers: String) {
         _platformState.value?.let { platform ->
-            updatePlatform(platform.copy(customHeaders = headers.trim()))
+            updatePlatform(platform.copy(customHeaders = headers.trim()), syncToCloud = true)
         }
     }
 

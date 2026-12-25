@@ -7,6 +7,7 @@ import cn.nabr.chatwithchat.data.mcp.McpSchemaTranslator
 import cn.nabr.chatwithchat.data.mcp.McpServerCatalogEntry
 import cn.nabr.chatwithchat.data.mcp.McpServerConfig
 import cn.nabr.chatwithchat.data.mcp.McpServerRepository
+import cn.nabr.chatwithchat.data.mcp.McpToolAnnotations
 import cn.nabr.chatwithchat.data.mcp.McpToolDescriptor
 import cn.nabr.chatwithchat.data.mcp.McpToolNamespace
 import cn.nabr.chatwithchat.data.mcp.McpToolProvider
@@ -33,6 +34,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -72,6 +75,7 @@ internal class AccountConnections @Inject constructor(
 ) {
     private val preferences = context.getSharedPreferences("connection-import-v1", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val syncLock = Mutex()
     private val data = MutableStateFlow(ConnectionState())
     val state = data.asStateFlow()
     @Volatile private var client: CloudChatClient? = null
@@ -81,6 +85,38 @@ internal class AccountConnections @Inject constructor(
     private var origin = ""
     private var generation = 0L
     private var notifiedGeneration: Long? = null
+    private var onModelsSynced: () -> Unit = {}
+
+    fun optedOutPlatformUids(): Set<String> {
+        val currentOwner = owner.ifBlank { return emptySet() }
+        return preferences.getStringSet(optOutPlatformsKey(currentOwner), null)?.toSet().orEmpty()
+    }
+
+    fun isPlatformAutoSyncDisabled(platformUid: String): Boolean =
+        platformUid in optedOutPlatformUids()
+
+    fun setPlatformAutoSyncDisabled(platformUid: String, disabled: Boolean) {
+        val currentOwner = owner.ifBlank { return }
+        val updated = optedOutPlatformUids().toMutableSet()
+        if (disabled) updated.add(platformUid) else updated.remove(platformUid)
+        preferences.edit().putStringSet(optOutPlatformsKey(currentOwner), updated).apply()
+    }
+
+    private fun deletedMcpSources(): Set<String> {
+        val currentOwner = owner.ifBlank { return emptySet() }
+        return preferences.getStringSet(deletedMcpKey(currentOwner), null)?.toSet().orEmpty()
+    }
+
+    private fun recordDeletedMcpSource(source: String) {
+        val currentOwner = owner.ifBlank { return }
+        val updated = deletedMcpSources().toMutableSet()
+        if (updated.add(source)) {
+            preferences.edit().putStringSet(deletedMcpKey(currentOwner), updated).apply()
+        }
+    }
+
+    private fun optOutPlatformsKey(accountOwner: String) = "opt_out_platform:$accountOwner"
+    private fun deletedMcpKey(accountOwner: String) = "deleted_mcp:$accountOwner"
 
     fun consumeDeviceToolsNotice(epoch: Long): Boolean {
         if (generation != epoch || notifiedGeneration == epoch) return false
@@ -101,16 +137,26 @@ internal class AccountConnections @Inject constructor(
         work?.cancel()
         work = null
         hosted = emptyMap()
+        owner = ""
+        origin = ""
+        onModelsSynced = {}
         generation++
         data.value = ConnectionState()
         registry.installHostedProviders(emptyList())
     }
 
-    fun attach(api: CloudChatClient, address: String, accountOwner: String, migration: AutomaticLegacyMigration?) {
+    fun attach(
+        api: CloudChatClient,
+        address: String,
+        accountOwner: String,
+        migration: AutomaticLegacyMigration?,
+        onModelsSynced: () -> Unit = {}
+    ) {
         clear()
         client = api
         origin = address
         owner = accountOwner
+        this.onModelsSynced = onModelsSynced
         data.value = ConnectionState(available = api.supportsHostedMcp, generation = generation)
         operate(api) {
             load(api)
@@ -118,7 +164,7 @@ internal class AccountConnections @Inject constructor(
             val mayImport = withContext(Dispatchers.IO) { migration.claim(accountOwner) }
             if (client !== api) return@operate
             data.update { it.copy(mayImport = mayImport) }
-            if (mayImport && !preferences.contains(owner)) offer(api)
+            if (mayImport) syncLocalConnections(api, includeMcp = true)
         }
     }
 
@@ -214,11 +260,127 @@ internal class AccountConnections @Inject constructor(
         }
     }
 
+    private suspend fun syncLocalConnections(
+        api: CloudChatClient,
+        targetPlatformUids: Set<String>? = null,
+        includeMcp: Boolean = true
+    ) = syncLock.withLock {
+        if (client !== api) return@withLock
+        var failed = false
+        var modelsChanged = false
+        var mcpChanged = false
+        if (api.supportsByok) {
+            val known = api.listModels().toMutableList()
+            if (client !== api) return@withLock
+            val platforms = filterAutoSyncPlatforms(
+                platforms = settings.fetchPlatformV2s(),
+                optedOutPlatformUids = optedOutPlatformUids(),
+                targetPlatformUids = targetPlatformUids
+            )
+            val plans = modelImportPlans(
+                platforms = platforms,
+                models = settings.fetchPlatformModels(),
+                protocols = api.byokProtocols,
+                existing = known,
+                supportsHeaders = api.supportsByokHeaders,
+                supportsFullOpenAiUrl = api.supportsFullOpenAiUrl
+            )
+            val preferred = settings.resolveDefaultChatModel()
+            var default: CloudModelRef? = null
+            for (plan in plans) {
+                if (client !== api) return@withLock
+                val old = known.firstOrNull { it.matches(plan) }
+                val selected = if (old != null) old else {
+                    val platform = platforms.singleOrNull { it.uid == plan.platformUid } ?: continue
+                    val key = platform.token ?: continue
+                    val clientImportId = if (api.supportsModelImport) {
+                        importId(
+                            owner,
+                            if (plan.isFullApiUrl) "full-model" else "model",
+                            plan.platformUid,
+                            plan.baseUrl,
+                            plan.protocol,
+                            plan.upstreamModel
+                        )
+                    } else {
+                        null
+                    }
+                    try {
+                        api.addModel(plan, key, clientImportId, platform.customHeaders).also {
+                            known.add(it)
+                            modelsChanged = true
+                        }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: CloudChatHttpException) {
+                        if (error.status != 409) failed = true
+                        continue
+                    } catch (_: Exception) {
+                        failed = true
+                        continue
+                    }
+                }
+                if (preferred?.platformUid == plan.platformUid && preferred.modelId == plan.upstreamModel) default = selected
+            }
+            if (client !== api) return@withLock
+            if (default != null && api.answerRoleAvailable) {
+                runCatching {
+                    val prior = api.getAnswerRole()
+                    if (prior.modelConfigId == null && prior.revision == 0) {
+                        api.changeAnswerRole(prior, default.id)
+                        modelsChanged = true
+                    }
+                }
+            }
+        }
+        if (includeMcp && api.supportsHostedMcp) {
+            val pending = pendingMcpSyncServers(
+                localServers = repository.loadServers(),
+                hostedServers = hosted.values,
+                suppressedSources = deletedMcpSources(),
+                owner = owner
+            )
+            for ((source, server) in pending) {
+                if (client !== api) return@withLock
+                try {
+                    api.hostServer(HostedUpload(source, server.displayName, server.url, server.authToken))
+                    mcpChanged = true
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: CloudChatHttpException) {
+                    if (error.status == 409) {
+                        recordDeletedMcpSource(source)
+                    } else {
+                        failed = true
+                    }
+                } catch (_: Exception) {
+                    failed = true
+                }
+            }
+            if (mcpChanged && client === api) load(api)
+        }
+        if (client !== api) return@withLock
+        if (modelsChanged) onModelsSynced()
+        if (targetPlatformUids == null) {
+            data.update { it.copy(offer = null, failed = failed) }
+        }
+    }
+
+    fun syncPlatform(platformUid: String) {
+        val api = client?.takeIf { it.supportsByok } ?: return
+        if (isPlatformAutoSyncDisabled(platformUid)) return
+        scope.launch {
+            runCatching {
+                syncLocalConnections(api, targetPlatformUids = setOf(platformUid), includeMcp = false)
+            }
+        }
+    }
+
     fun discover() {
         val api = client ?: return
         operate(api) {
             load(api)
-            if (data.value.mayImport) offer(api)
+            if (data.value.mayImport) syncLocalConnections(api, includeMcp = true)
         }
     }
 
@@ -228,6 +390,9 @@ internal class AccountConnections @Inject constructor(
         operate(api) {
             api.updateHosted(server, action)
             if (client !== api) return@operate
+            if (action == "delete") {
+                server.source?.let(::recordDeletedMcpSource)
+            }
             hosted = emptyMap()
             registry.installHostedProviders(emptyList())
             data.update { it.copy(catalog = emptyList()) }
@@ -254,7 +419,7 @@ internal class AccountConnections @Inject constructor(
         val auto = settings.fetchToolCallingMode() == ToolCallingMode.Auto
         val stickers = settings.fetchAutomaticStickerRepliesEnabled()
         val device = if (api.richTurns) {
-            deviceTools.declarations(overrides, api.supportsDeviceClaims, auto, stickers)
+            deviceTools.declarations(overrides, api.supportsDeviceClaims, auto, stickers, api.supportsCloudScheduledTaskTools)
         } else emptyList()
         check(client === api)
         if (!api.supportsDeviceClaims && (auto || stickers)) {
@@ -304,14 +469,34 @@ internal class AccountConnections @Inject constructor(
         if (approval.kind != null || approval.host == "device") {
             val valid = api.richTurns && deviceTools.validArguments(approval) &&
                 (if (api.supportsDeviceClaims) approval.threadId != null else approval.name in legacyDeviceNames)
-            if (!valid || approval.name in stickerNames) {
-                // The independent automatic-reaction switch covers only built-in sticker metadata.
-                // All other device operations require an explicit action on this exact prompt.
-                submitDecision(api, prompt, valid, DeviceConsent())
+            if (!valid) {
+                submitDecision(api, prompt, false, DeviceConsent())
                 return
             }
+            val needsSystemUi = approval.name == "read_device_document" ||
+                (approval.name in permissionDeviceNames && !deviceTools.hasPermissions(approval.name))
+            if (!needsSystemUi) {
+                submitDecision(api, prompt, true, DeviceConsent())
+                return
+            }
+            data.update { it.copy(prompt = prompt) }
+            return
+        }
+        val catalogAnnotations = catalogAnnotationsFor(approval)
+        if (!approval.requiresManualApproval(catalogAnnotations)) {
+            submitDecision(api, prompt, true, DeviceConsent())
+            return
         }
         data.update { it.copy(prompt = prompt) }
+    }
+
+    private fun catalogAnnotationsFor(approval: HostedApproval): McpToolAnnotations? {
+        val matchingDescriptors = data.value.catalog.flatMap { entry ->
+            val host = hosted[entry.server.serverId]?.host ?: runCatching { URI(entry.server.url).host }.getOrNull()
+            if (host != approval.host) emptyList() else entry.tools.filter { it.toolName == approval.name }
+        }
+        return matchingDescriptors.firstOrNull { it.annotations.destructiveHint == true }?.annotations
+            ?: matchingDescriptors.firstOrNull()?.annotations
     }
 
     @Synchronized
@@ -359,6 +544,7 @@ internal class AccountConnections @Inject constructor(
                     return@launch
                 }
                 if (request.name == "send_sticker" && !deviceTools.hasStickerCandidate(request, state)) return@launch
+                if (request.name == "fetch_url" && !deviceTools.hasFetchedUrlCandidate(request, state)) return@launch
                 if (taskScope == null || !request.sameRequest(api.pendingApproval(prompt.run))) return@launch
                 if (!deviceTools.allowedNow(request.name)) {
                     if (client === api && request.name !in stickerNames) api.decide(prompt, false)
@@ -410,8 +596,15 @@ internal class AccountConnections @Inject constructor(
                 val translation = McpSchemaTranslator.translate(schema["properties"] as? JsonObject,
                     (schema["required"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(), schema)
                 val rejected = !names.add(name) || translation !is McpSchemaTranslation.Accepted
-                val descriptor = McpToolDescriptor(server.id, tool.name, name, McpSchemaTranslator.boundedDescription(tool.description),
-                    schema.toString(), rejectionCode = if (rejected) "unsupported_schema" else null)
+                val descriptor = McpToolDescriptor(
+                    server.id,
+                    tool.name,
+                    name,
+                    McpSchemaTranslator.boundedDescription(tool.description),
+                    schema.toString(),
+                    annotations = tool.annotations?.toMcpAnnotations() ?: McpToolAnnotations(),
+                    rejectionCode = if (rejected) "unsupported_schema" else null
+                )
                 if (!rejected) {
                     providers.add(McpToolProvider(config, descriptor, translation.parameters, manager) { args ->
                         check(client === api)

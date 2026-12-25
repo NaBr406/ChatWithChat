@@ -11,6 +11,7 @@ import cn.nabr.chatwithchat.data.database.dao.ChatHistoryDao
 import cn.nabr.chatwithchat.data.database.dao.ChatPlatformModelV2Dao
 import cn.nabr.chatwithchat.data.database.dao.ChatRoomDao
 import cn.nabr.chatwithchat.data.database.dao.ChatRoomV2Dao
+import cn.nabr.chatwithchat.data.database.dao.CloudThreadCacheDao
 import cn.nabr.chatwithchat.data.database.dao.ContextManagementDao
 import cn.nabr.chatwithchat.data.database.dao.McpDao
 import cn.nabr.chatwithchat.data.database.dao.MemoryActivityLogDao
@@ -86,6 +87,9 @@ object DatabaseModule {
 
     @Provides
     fun provideAccountSyncDao(chatDatabaseV2: ChatDatabaseV2): AccountSyncDao = chatDatabaseV2.accountSyncDao()
+
+    @Provides
+    fun provideCloudThreadCacheDao(chatDatabaseV2: ChatDatabaseV2): CloudThreadCacheDao = chatDatabaseV2.cloudThreadCacheDao()
 
     @Provides
     fun provideScheduledTaskDao(chatDatabaseV2: ChatDatabaseV2): ChatScheduledTaskDao = chatDatabaseV2.scheduledTaskDao()

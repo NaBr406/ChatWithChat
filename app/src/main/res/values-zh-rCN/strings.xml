@@ -915,7 +915,7 @@ Referer: https://example.com</string>
     <string name="legacy_fact">记忆：%1$s</string>
     <string name="legacy_chat">旧版聊天</string>
     <string name="legacy_note">旧版长期记忆</string>
-    <string name="legacy_login_notice">本机旧聊天和符合条件的记忆会自动迁移到首次登录的账号。模型能否使用这些内容由账号记忆设置决定。</string>
+    <string name="legacy_login_notice">本机旧聊天、符合条件的记忆、供应商密钥与模型及公网 MCP 服务会自动同步到首次登录的账号。模型能否使用记忆由账号记忆设置决定。</string>
     <string name="legacy_pending">部分旧记录仍在本机，稍后会自动重试迁移。</string>
     <string name="connection_import_title">将本机连接保存到云端？</string>
     <string name="connection_import_scope">%1$s · 账号尾号 %2$s，%3$d 个模型，%4$d 个 MCP 服务。</string>
@@ -930,6 +930,7 @@ Referer: https://example.com</string>
     <string name="mcp_on_device">本机服务</string>
     <string name="mcp_host_delete">从云端移除 %1$s 和访问令牌？本机配置会保留。</string>
     <string name="mcp_cloud_request">允许调用云端工具？</string>
+    <string name="mcp_cloud_high_risk_request">允许调用高风险 MCP 工具？</string>
     <string name="mcp_cloud_target">将把以下参数发送给 %1$s 的 %2$s。执行结果将返回给当前模型。</string>
     <string name="mcp_cloud_allow">允许一次</string>
     <string name="mcp_cloud_deny">拒绝</string>
@@ -1064,6 +1065,9 @@ Referer: https://example.com</string>
     <string name="cloud_task_history">执行记录</string>
     <string name="cloud_task_history_title">任务执行记录</string>
     <string name="cloud_task_history_empty">暂无执行记录</string>
+    <string name="cloud_task_run_started">已开始运行任务</string>
+    <string name="cloud_task_last_run">上次执行 %1$s</string>
+    <string name="cloud_task_load_failed">云端任务加载失败，请检查网络后重试</string>
     <string name="cloud_archive_selected">归档选中的云端会话</string>
     <string name="cloud_export_selected">导出选中的云端会话</string>
     <string name="cloud_import_archive">导入云端会话文件</string>

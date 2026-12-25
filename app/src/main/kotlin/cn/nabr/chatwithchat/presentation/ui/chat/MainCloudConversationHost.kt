@@ -7,10 +7,15 @@ import cn.nabr.chatwithchat.data.cloud.LegacyMigrationEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 import cn.nabr.chatwithchat.data.cloud.CloudChatOrigin
 import cn.nabr.chatwithchat.data.cloud.CloudChatTlsTrust
+import cn.nabr.chatwithchat.data.cloud.CloudThreadCacheStore
+import cn.nabr.chatwithchat.data.cloud.MAIN_CLOUD_AVATAR_CACHE_FILE
+import cn.nabr.chatwithchat.data.cloud.MAIN_CLOUD_BOOTSTRAP_CACHE_FILE
+import cn.nabr.chatwithchat.data.cloud.MainCloudBootstrapCacheStore
 import cn.nabr.chatwithchat.data.cloud.MainCloudProfile
 import cn.nabr.chatwithchat.data.cloud.MAIN_CLOUD_PROFILE_FILE
 import cn.nabr.chatwithchat.data.cloud.MainCloudProfileStore
 import cn.nabr.chatwithchat.data.cloud.MainCloudSessionStore
+import cn.nabr.chatwithchat.data.cloud.RoomCloudThreadCacheBackend
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +35,11 @@ internal object MainCloudConversationHost {
             CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             MainCloudProfileStore(File(folder, MAIN_CLOUD_PROFILE_FILE)),
             MainCloudSessionStore(File(folder, "cloud-session-v1")),
+            bootstrapCacheStore = MainCloudBootstrapCacheStore(
+                File(folder, MAIN_CLOUD_BOOTSTRAP_CACHE_FILE),
+                File(folder, MAIN_CLOUD_AVATAR_CACHE_FILE)
+            ),
+            threadCacheStore = CloudThreadCacheStore(RoomCloudThreadCacheBackend(entry.cloudThreadCacheDao())),
             migrate = { owner, client, onProgress ->
                 migration.run(owner, entry.legacySources(), onProgress, client::importLegacy)
             },

@@ -5,6 +5,7 @@ import cn.nabr.chatwithchat.data.repository.SettingRepository
 import cn.nabr.chatwithchat.data.sticker.STICKER_PACK_ID_BUILTIN_REACTIONS
 import cn.nabr.chatwithchat.data.sticker.StickerPresentationArtifact
 import cn.nabr.chatwithchat.data.tool.AddScheduleToolProvider
+import cn.nabr.chatwithchat.data.tool.AlwaysGrantedToolPermissionChecker
 import cn.nabr.chatwithchat.data.tool.AskUserQuestionToolProvider
 import cn.nabr.chatwithchat.data.tool.ChatTaskToolProvider
 import cn.nabr.chatwithchat.data.tool.CurrentDateTimeToolProvider
@@ -24,6 +25,7 @@ import cn.nabr.chatwithchat.data.tool.ToolEnablementResolver
 import cn.nabr.chatwithchat.data.tool.ToolExecutionContext
 import cn.nabr.chatwithchat.data.tool.ToolExecutionSessionState
 import cn.nabr.chatwithchat.data.tool.ToolExecutor
+import cn.nabr.chatwithchat.data.tool.ToolPermissionChecker
 import cn.nabr.chatwithchat.data.tool.ToolRegistry
 import cn.nabr.chatwithchat.data.tool.ToolResult
 import cn.nabr.chatwithchat.data.tool.ToolSource
@@ -55,12 +57,14 @@ internal class DeviceToolResult(
 
 internal val legacyDeviceNames = setOf("current_datetime", "web_search")
 internal val stickerNames = setOf("search_stickers", "send_sticker")
+internal val permissionDeviceNames = setOf("device_location", "add_schedule", "set_alarm")
 internal val taskNames = setOf("create_scheduled_task", "update_scheduled_task", "list_scheduled_tasks")
 internal val deviceFailures = setOf("permission_denied", "unavailable", "timeout", "duplicate", "cancelled")
 internal val deviceIdPattern = Regex("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 private val builtinStickerId = Regex("builtin[.]reactions[.][a-zA-Z0-9_-]{1,142}")
 private val providerNames = legacyDeviceNames + stickerNames + taskNames +
     setOf("device_location", "add_schedule", "set_alarm", "ask_user_question", "fetch_url")
+private val deviceDeclaredNames = providerNames - taskNames
 
 internal fun DeviceSticker.isBuiltin() = packId == STICKER_PACK_ID_BUILTIN_REACTIONS && stickerId.matches(builtinStickerId)
 
@@ -117,25 +121,56 @@ internal class CloudDeviceTools @Inject constructor(
     private val settings: SettingRepository,
     private val registry: ToolRegistry,
     private val executor: ToolExecutor,
-    private val resolver: ToolEnablementResolver
+    private val resolver: ToolEnablementResolver,
+    private val permissionChecker: ToolPermissionChecker
 ) {
-    suspend fun declarations(overrides: ToolEnablementOverrides, extended: Boolean = false): List<String> {
-        return declarations(overrides, extended, settings.fetchToolCallingMode() == ToolCallingMode.Auto,
-            extended && settings.fetchAutomaticStickerRepliesEnabled())
+    constructor(
+        settings: SettingRepository,
+        registry: ToolRegistry,
+        executor: ToolExecutor,
+        resolver: ToolEnablementResolver
+    ) : this(settings, registry, executor, resolver, AlwaysGrantedToolPermissionChecker)
+
+    fun hasPermissions(name: String): Boolean =
+        permissionChecker.missingRequirements(registry.permissionRequirementsFor(name)).isEmpty()
+
+    fun hasFetchedUrlCandidate(request: HostedApproval, state: DeviceRunState): Boolean {
+        if (request.name != "fetch_url") return true
+        val url = (request.arguments["url"] as? JsonPrimitive)?.content ?: return false
+        return url in state.publicUrls
+    }
+    suspend fun declarations(
+        overrides: ToolEnablementOverrides,
+        extended: Boolean = false,
+        cloudScheduledTasks: Boolean = false
+    ): List<String> {
+        return declarations(
+            overrides,
+            extended,
+            settings.fetchToolCallingMode() == ToolCallingMode.Auto,
+            extended && settings.fetchAutomaticStickerRepliesEnabled(),
+            cloudScheduledTasks
+        )
     }
 
     suspend fun declarations(
         overrides: ToolEnablementOverrides,
         extended: Boolean,
         auto: Boolean,
-        stickers: Boolean
+        stickers: Boolean,
+        cloudScheduledTasks: Boolean = false
     ): List<String> {
-        val names = if (extended) providerNames else legacyDeviceNames
+        val names = if (extended) deviceDeclaredNames else legacyDeviceNames
         val selected = names.filter { (if (it in stickerNames) stickers else auto) && enabled(it, overrides) }.toMutableList()
         if (!selected.containsAll(stickerNames)) selected.removeAll(stickerNames)
         if (searchName !in selected) selected.remove("fetch_url")
         if (extended && auto && "read_device_document" !in overrides.disabledToolNames) selected.add("read_device_document")
-        return selected.map { "device:$it" }
+        val cloudTasks = if (cloudScheduledTasks && auto) {
+            taskNames.filter { enabled(it, overrides) }.map { "cloud:$it" }
+        } else {
+            emptyList()
+        }
+        return selected.map { "device:$it" } + cloudTasks
     }
 
     private suspend fun enabled(name: String, overrides: ToolEnablementOverrides): Boolean {

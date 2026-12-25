@@ -18,6 +18,7 @@ internal interface LegacyMigrationEntryPoint {
     fun legacySources(): RoomLegacySources
     fun accountConnections(): AccountConnections
     fun accountSyncDao(): cn.nabr.chatwithchat.data.database.dao.AccountSyncDao
+    fun cloudThreadCacheDao(): cn.nabr.chatwithchat.data.database.dao.CloudThreadCacheDao
     fun accountSyncLocalRecorder(): AccountSyncLocalRecorder
     fun accountSyncMaterializer(): AccountSyncMaterializer
 }

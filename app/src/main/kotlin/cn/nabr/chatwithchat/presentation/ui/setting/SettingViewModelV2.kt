@@ -1,8 +1,10 @@
 package cn.nabr.chatwithchat.presentation.ui.setting
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import cn.nabr.chatwithchat.data.database.entity.PlatformModelV2
 import cn.nabr.chatwithchat.data.database.entity.PlatformV2
 import cn.nabr.chatwithchat.data.repository.MemoryRepository
@@ -15,6 +17,7 @@ import cn.nabr.chatwithchat.data.tool.ToolEnablementResolver
 import cn.nabr.chatwithchat.data.tool.ToolRegistry
 import cn.nabr.chatwithchat.data.websearch.WebSearchBackend
 import cn.nabr.chatwithchat.data.websearch.WebSearchMode
+import cn.nabr.chatwithchat.presentation.ui.chat.MainCloudConversationHost
 import java.net.URI
 import javax.inject.Inject
 import kotlinx.coroutines.Job
@@ -31,7 +34,8 @@ class SettingViewModelV2 @Inject constructor(
     private val settingRepository: SettingRepository,
     private val memoryRepository: MemoryRepository,
     private val toolRegistry: ToolRegistry,
-    private val toolEnablementResolver: ToolEnablementResolver
+    private val toolEnablementResolver: ToolEnablementResolver,
+    @ApplicationContext private val appContext: Context
 ) : ViewModel() {
 
     private val _platformState = MutableStateFlow(listOf<PlatformV2>())
@@ -218,6 +222,7 @@ class SettingViewModelV2 @Inject constructor(
             _platformState.update { platforms }
             fetchPlatformModels(platforms)
             _modelManagementState.update { state -> state.copy(refreshingPlatformUids = state.refreshingPlatformUids - platformUid) }
+            MainCloudConversationHost.forApplication(appContext).syncPlatformToCloud(platformUid)
         }
     }
 
@@ -227,6 +232,9 @@ class SettingViewModelV2 @Inject constructor(
             val platforms = settingRepository.fetchPlatformV2s()
             _platformState.update { platforms }
             fetchPlatformModels(platforms)
+            if (enabled) {
+                MainCloudConversationHost.forApplication(appContext).syncPlatformToCloud(platformUid)
+            }
         }
     }
 
@@ -236,6 +244,7 @@ class SettingViewModelV2 @Inject constructor(
             val platforms = settingRepository.fetchPlatformV2s()
             _platformState.update { platforms }
             fetchPlatformModels(platforms)
+            MainCloudConversationHost.forApplication(appContext).syncPlatformToCloud(platformUid)
         }
     }
 
@@ -243,6 +252,7 @@ class SettingViewModelV2 @Inject constructor(
         viewModelScope.launch {
             settingRepository.addPlatformV2(platform)
             fetchPlatforms()
+            MainCloudConversationHost.forApplication(appContext).syncPlatformToCloud(platform.uid)
         }
     }
 
@@ -356,6 +366,7 @@ class SettingViewModelV2 @Inject constructor(
         val platforms = settingRepository.fetchPlatformV2s()
         _platformState.update { platforms }
         fetchPlatformModels(platforms)
+        MainCloudConversationHost.forApplication(appContext).syncPlatformToCloud(platformUid)
         _addPlatformSaveState.update {
             if (result.isSuccess) {
                 AddPlatformSaveState.Success(modelCount = result.models.count { model -> model.enabled })

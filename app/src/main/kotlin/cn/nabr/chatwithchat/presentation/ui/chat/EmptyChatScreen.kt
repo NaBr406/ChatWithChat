@@ -101,7 +101,9 @@ fun EmptyChatScreen(
     var composerHeight by remember { mutableStateOf(68.dp) }
     val selectedAttachments by homeViewModel.emptyChatAttachments.collectAsStateWithLifecycle()
     val pendingTextSkills by homeViewModel.emptyChatTextSkills.collectAsStateWithLifecycle()
-    val restoring = cloud.busy && !cloud.connected
+    val restoring = cloud.busy && !cloud.connected && !cloud.cacheHydrated
+    val revalidatingCached = useCloud && cloud.isRevalidatingCache
+    val offlineCached = useCloud && cloud.isOfflineCached
     val canChat = if (useCloud) cloud.connected && cloud.cloudModelReady else homeModelsState.canStartChat() && directOptions.isNotEmpty()
     val pendingCloud = cloud.unresolved || cloud.createUnconfirmed || cloud.deleteUnconfirmed
     val needsModels = useCloud && cloud.connected && cloud.byok && cloud.cloudModels.isEmpty() && !cloud.busy
@@ -186,11 +188,12 @@ fun EmptyChatScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    if (restoring || (!useCloud && homeModelsState is HomeModelsState.Loading) || (useCloud && cloud.busy && !cloud.cloudModelReady)) {
+                    if (restoring || (!useCloud && homeModelsState is HomeModelsState.Loading) || (useCloud && cloud.busy && !cloud.cloudModelReady && !cloud.cacheHydrated)) {
                         CircularProgressIndicator()
                     } else {
                         Text(
                             text = when {
+                                revalidatingCached -> stringResource(R.string.empty_chat_title)
                                 useCloud && !cloud.connected -> if (cloud.restorePending) "暂时无法连接账号" else "请登录后继续"
                                 useCloud && cloud.generating -> "正在生成回复"
                                 useCloud && pendingCloud -> "请核对上一次操作的结果"
@@ -198,7 +201,7 @@ fun EmptyChatScreen(
                                 useCloud && !cloud.cloudModelReady -> if (cloud.cloudModels.isEmpty()) stringResource(R.string.cloud_models_empty) else stringResource(R.string.cloud_select_model)
                                 else -> stringResource(R.string.empty_chat_title)
                             },
-                            style = if (canChat && !(useCloud && pendingCloud)) MaterialTheme.typography.headlineMedium
+                            style = if ((canChat || revalidatingCached) && !(useCloud && pendingCloud)) MaterialTheme.typography.headlineMedium
                                 else MaterialTheme.typography.titleMedium,
                             color = materialColors.primaryLabel,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -207,13 +210,14 @@ fun EmptyChatScreen(
                 }
 
                 if (restoring) return@Box
-                if (missingLocalModel || needsModels || useCloud && (!cloud.connected || pendingCloud)) {
+                if (missingLocalModel || needsModels || useCloud && ((!cloud.connected && !revalidatingCached) || pendingCloud)) {
                     Button(
                         modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
                         colors = settingsButtonColors(),
                         onClick = {
                             when {
                                 !useCloud -> onManageModels()
+                                offlineCached -> session.restoreSavedSession()
                                 !cloud.connected -> onAccount()
                                 pendingCloud -> {
                                     session.selectCloud()
@@ -225,12 +229,13 @@ fun EmptyChatScreen(
                     ) {
                         Text(when {
                             !useCloud -> stringResource(R.string.model_management)
+                            offlineCached -> "重试连接"
                             !cloud.connected -> "账号设置"
                             pendingCloud -> "返回会话"
                             else -> stringResource(R.string.model_management)
                         })
                     }
-                } else if (canChat || (useCloud && cloud.cloudModels.isNotEmpty())) {
+                } else if (canChat || revalidatingCached || (useCloud && cloud.cloudModels.isNotEmpty())) {
                     if (useCloud) CloudAttachmentUploadStatus(
                         session, Modifier.align(Alignment.BottomCenter).padding(bottom = composerHeight + 4.dp)
                     )

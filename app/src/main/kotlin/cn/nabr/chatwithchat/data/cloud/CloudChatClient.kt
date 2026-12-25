@@ -4,6 +4,10 @@ import cn.nabr.chatwithchat.data.tool.ToolSource
 import java.io.IOException
 import java.net.Proxy
 import java.security.MessageDigest
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
@@ -71,7 +75,8 @@ internal data class CloudChatThread(
     val revision: Int,
     val archived: Boolean = false,
     val memoryEnabled: Boolean? = null,
-    val temporary: Boolean = false
+    val temporary: Boolean = false,
+    val updatedAt: Long? = null
 )
 
 @Serializable
@@ -131,6 +136,85 @@ internal fun cloudScheduledTaskSelectionPayload(
 
 @Serializable
 private data class CloudScheduledTaskReply(val task: CloudScheduledTask)
+
+internal data class NormalizedCloudSchedule(val schedule: String, val nextRunAt: String? = null)
+
+private val cloudEverySchedulePattern = Regex("^@every\\s+(\\d+)\\s*([smhd])$", RegexOption.IGNORE_CASE)
+private val cloudDailyShorthandPattern = Regex("^daily\\s+(\\d{1,2}):(\\d{2})$", RegexOption.IGNORE_CASE)
+private val cloudWeeklyShorthandPattern = Regex(
+    "^weekly\\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\\s+(\\d{1,2}):(\\d{2})$",
+    RegexOption.IGNORE_CASE
+)
+private val cloudIntervalShorthandPattern = Regex("^interval\\s+(\\d+)$", RegexOption.IGNORE_CASE)
+private val cloudOnceShorthandPattern = Regex("^once\\s+(.+)$", RegexOption.IGNORE_CASE)
+private const val CLOUD_SCHEDULE_ERROR =
+    "时间规则格式不正确，请使用例如 daily 08:00、weekly MONDAY 08:00、interval 60、once 2027-05-01T09:00 或 5 段 Cron（如 0 8 * * *）"
+
+internal fun normalizeCloudScheduleInput(
+    schedule: String,
+    timezone: String,
+    now: Instant = Instant.now()
+): NormalizedCloudSchedule {
+    val trimmed = schedule.trim()
+    require(trimmed.isNotEmpty() && trimmed.length <= 128) { CLOUD_SCHEDULE_ERROR }
+    val zone = runCatching { ZoneId.of(timezone) }.getOrNull()
+        ?: throw IllegalArgumentException("时区无效")
+
+    cloudDailyShorthandPattern.matchEntire(trimmed)?.let { match ->
+        val hour = match.groupValues[1].toIntOrNull()
+        val minute = match.groupValues[2].toIntOrNull()
+        require(hour != null && hour in 0..23 && minute != null && minute in 0..59) { CLOUD_SCHEDULE_ERROR }
+        return NormalizedCloudSchedule("$minute $hour * * *")
+    }
+
+    cloudWeeklyShorthandPattern.matchEntire(trimmed)?.let { match ->
+        val dow = DayOfWeek.valueOf(match.groupValues[1].uppercase())
+        val hour = match.groupValues[2].toIntOrNull()
+        val minute = match.groupValues[3].toIntOrNull()
+        require(hour != null && hour in 0..23 && minute != null && minute in 0..59) { CLOUD_SCHEDULE_ERROR }
+        val cronDow = if (dow == DayOfWeek.SUNDAY) 0 else dow.value
+        return NormalizedCloudSchedule("$minute $hour * * $cronDow")
+    }
+
+    cloudIntervalShorthandPattern.matchEntire(trimmed)?.let { match ->
+        val minutes = match.groupValues[1].toLongOrNull()
+        require(minutes != null && minutes in 1..525_600) { CLOUD_SCHEDULE_ERROR }
+        return NormalizedCloudSchedule("@every ${minutes}m")
+    }
+
+    cloudOnceShorthandPattern.matchEntire(trimmed)?.let { match ->
+        val localDateTime = runCatching { LocalDateTime.parse(match.groupValues[1].trim()) }.getOrNull()
+            ?: throw IllegalArgumentException(CLOUD_SCHEDULE_ERROR)
+        val instant = localDateTime.atZone(zone).toInstant()
+        require(instant.isAfter(now)) { "请选择将来的执行时间" }
+        return NormalizedCloudSchedule("@once", instant.toString())
+    }
+
+    if (trimmed.equals("@once", ignoreCase = true)) {
+        return NormalizedCloudSchedule("@once")
+    }
+
+    cloudEverySchedulePattern.matchEntire(trimmed)?.let { match ->
+        val amount = match.groupValues[1].toLongOrNull()
+        val unitMs = when (match.groupValues[2].lowercase()) {
+            "s" -> 1_000L
+            "m" -> 60_000L
+            "h" -> 3_600_000L
+            "d" -> 86_400_000L
+            else -> 0L
+        }
+        val maxMs = 366L * 86_400_000L
+        require(amount != null && amount >= 1L && unitMs > 0L && amount <= maxMs / unitMs) { CLOUD_SCHEDULE_ERROR }
+        return NormalizedCloudSchedule(trimmed)
+    }
+
+    val parts = trimmed.split(Regex("\\s+"))
+    if (parts.size == 5) {
+        return NormalizedCloudSchedule(trimmed)
+    }
+
+    throw IllegalArgumentException(CLOUD_SCHEDULE_ERROR)
+}
 
 @Serializable
 internal data class CloudChatRun(
@@ -277,7 +361,7 @@ internal class CloudChatHttpException(val status: Int, val code: String? = null)
 private val knownCloudErrors = setOf(
     "account_changed", "revision_conflict", "archived_thread", "idempotency_conflict", "active_run", "archive_active_runs",
     "archive_invalid", "archive_checksum_mismatch", "archive_too_large", "not_found",
-    "invalid_password"
+    "invalid_password", "invalid_schedule"
 )
 
 private fun cloudHttpFailure(response: Response): CloudChatHttpException {
@@ -328,6 +412,7 @@ private data class AuthMode(
     val atomicTemporaryThreads: Boolean = false,
     val runInputMaxUtf8Bytes: JsonElement? = null,
     val accountAuth: String? = null,
+    val accountBootstrap: String? = null,
     val registration: String? = null,
     val devicesAvailable: Boolean = false,
     val accountByok: String? = null,
@@ -343,6 +428,7 @@ private data class AuthMode(
     val accountByokIdempotentImport: Boolean = false,
     val accountMcp: String? = null,
     val deviceToolClaims: String? = null,
+    val cloudScheduledTaskTools: String? = null,
     val automaticLegacyImport: Boolean = false,
     val accountNativeMemory: String? = null,
     val accountNativeRoles: List<String>? = null
@@ -376,6 +462,33 @@ private class AccountPasswordUpdate(
     val newPassword: String,
     val revokeOtherSessions: Boolean = false
 )
+
+@Serializable
+internal data class CloudBootstrapPayload(
+    val accountScope: String,
+    val account: CloudBootstrapAccount,
+    val threads: List<CloudChatThread> = emptyList(),
+    val models: CloudModels? = null,
+    val answerRole: CloudAnswerRole? = null,
+    val nativeMemory: CloudNativeMemory? = null,
+    val accountRecall: CloudAccountRecall? = null,
+    val skillLibrary: JsonObject? = null
+)
+
+@Serializable
+internal data class CloudBootstrapAccount(
+    val accountScope: String,
+    val email: String? = null,
+    val name: String? = null,
+    val avatarEditable: Boolean = false,
+    val profileEditable: Boolean = false,
+    val passwordChangeAvailable: Boolean = false
+)
+
+internal sealed interface CloudBootstrapFetch {
+    data class NotModified(val etag: String?) : CloudBootstrapFetch
+    data class Updated(val payload: CloudBootstrapPayload, val etag: String?) : CloudBootstrapFetch
+}
 
 private const val DEVICE_AUTH_V1 = "better-auth-device-v1"
 
@@ -580,7 +693,7 @@ internal class CloudChatSessionJar(private val origin: CloudChatOrigin) : Cookie
         if (closed || !isAccountOrigin(url)) return
         val originPath = url.encodedPath
         if (originPath != "/api/auth/sign-in/email" && originPath != "/api/auth/sign-out" &&
-            !(deviceCookies && originPath in setOf("/v1/me", "/api/auth/sign-up/email"))
+            !(deviceCookies && originPath in setOf("/v1/me", "/v1/bootstrap", "/api/auth/sign-up/email"))
         ) return
         val current = cookies.singleOrNull {
             isCloudSessionCookie(it, origin) && (it.name == CLOUD_SESSION_COOKIE_NAME) == deviceCookies
@@ -635,6 +748,8 @@ internal class CloudChatClient private constructor(
     @Volatile private var accountScope: String? = null
     var supportsDeviceSessions: Boolean = false
         private set
+    var supportsBootstrap: Boolean = false
+        private set
     var devicesAvailable: Boolean = false
         private set
     var deviceCompaction: Boolean = false
@@ -681,17 +796,138 @@ internal class CloudChatClient private constructor(
     private fun validDisplayName(value: String?): String? =
         value?.trim()?.takeIf { it.length in 1..80 && it.none(Char::isISOControl) }
 
+    private fun applyVerifiedAccount(
+        scope: String,
+        accountEmail: String?,
+        accountName: String?,
+        canEditAvatar: Boolean,
+        canEditProfile: Boolean,
+        canChangePassword: Boolean
+    ): String {
+        if (!scope.matches(cloudAccountScopePattern)) {
+            throw IOException("Invalid cloud account confirmation")
+        }
+        email = accountEmail?.takeIf { it.length in 3..320 && '@' in it && it.none(Char::isISOControl) }
+        displayName = validDisplayName(accountName)
+        avatarEditable = canEditAvatar
+        profileEditable = canEditProfile
+        passwordChangeAvailable = canChangePassword
+        return scope
+    }
+
+    internal fun hydrateVerifiedMetadata(cache: CloudBootstrapCache) {
+        email = cache.accountEmail?.takeIf { it.length in 3..320 && '@' in it && it.none(Char::isISOControl) }
+        displayName = validDisplayName(cache.accountName)
+        avatarEditable = cache.avatarEditable
+        profileEditable = cache.profileEditable
+        passwordChangeAvailable = cache.passwordChangeAvailable
+        supportsByokHeaders = cache.capabilities.supportsByokHeaders
+        supportsFullOpenAiUrl = cache.capabilities.supportsFullOpenAiUrl
+    }
+
     private suspend fun verifyAccount(): String {
         val result = json<CloudCurrentAccount>("/v1/me", expectedStatus = 200)
-        val scope = result.accountScope
-        email = result.email?.takeIf { it.length in 3..320 && '@' in it && it.none(Char::isISOControl) }
-        displayName = validDisplayName(result.name)
-        avatarEditable = result.avatarEditable
-        profileEditable = result.profileEditable
-        passwordChangeAvailable = result.passwordChangeAvailable
-        if (!scope.matches(cloudAccountScopePattern))
-            throw IOException("Invalid cloud account confirmation")
-        return scope
+        return applyVerifiedAccount(
+            scope = result.accountScope,
+            accountEmail = result.email,
+            accountName = result.name,
+            canEditAvatar = result.avatarEditable,
+            canEditProfile = result.profileEditable,
+            canChangePassword = result.passwordChangeAvailable
+        )
+    }
+
+    suspend fun fetchBootstrap(ifNoneMatch: String? = null): CloudBootstrapFetch {
+        val expected = accountScope ?: throw CloudChatHttpException(401)
+        require(supportsBootstrap)
+        val builder = request("/v1/bootstrap").header("Accept", "application/json")
+        ifNoneMatch?.takeIf { it.matches(bootstrapEtagPattern) }?.let {
+            builder.header("If-None-Match", it)
+        }
+        return suspendCancellableCoroutine { continuation ->
+            val call = network.newCall(builder.build())
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(
+                            if (e is SSLHandshakeException || e is SSLPeerUnverifiedException) CloudChatTlsException()
+                            else IOException("Cloud connection failed")
+                        )
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val outcome = response.use { res ->
+                            if (res.code == 304) {
+                                val tag = res.header("ETag")?.trim()?.takeIf { it.matches(bootstrapEtagPattern) }
+                                return@use CloudBootstrapFetch.NotModified(tag ?: ifNoneMatch)
+                            }
+                            if (!res.isSuccessful) throw cloudHttpFailure(res)
+                            if (res.code != 200) throw IOException("Unexpected cloud response status")
+                            val source = res.body.source()
+                            if (source.request(SNAPSHOT_LIMIT + 1)) throw IOException("Cloud response too large")
+                            val parsed = cloudJson.decodeFromString<CloudBootstrapPayload>(source.readUtf8())
+                            if (accountScope != expected ||
+                                parsed.accountScope != expected ||
+                                parsed.account.accountScope != expected ||
+                                parsed.threads.any { !validThread(it) } ||
+                                parsed.threads.distinctBy { it.id }.size != parsed.threads.size
+                            ) {
+                                throw IOException("Cloud bootstrap payload did not match the signed-in account")
+                            }
+                            applyVerifiedAccount(
+                                scope = parsed.account.accountScope,
+                                accountEmail = parsed.account.email,
+                                accountName = parsed.account.name,
+                                canEditAvatar = parsed.account.avatarEditable,
+                                canEditProfile = parsed.account.profileEditable,
+                                canChangePassword = parsed.account.passwordChangeAvailable
+                            )
+                            parsed.models?.let { reply ->
+                                if (reply.models.size > 64 ||
+                                    reply.models.distinctBy { it.id }.size != reply.models.size ||
+                                    !reply.models.all { it.valid() && it.protocol in byokProtocols }
+                                ) {
+                                    throw IOException("Invalid cloud model list")
+                                }
+                                supportsByokHeaders = reply.customHeadersSupported
+                                supportsFullOpenAiUrl = reply.fullOpenAiUrlSupported
+                            }
+                            parsed.answerRole?.let { role ->
+                                if (role.revision < 0 || role.modelConfigId?.matches(idFormat) == false) {
+                                    throw IOException("Invalid cloud answer role")
+                                }
+                            }
+                            parsed.nativeMemory?.let { memory ->
+                                if (memory.revision < 0 ||
+                                    (memory.enabled && memory.observerModelConfigId?.matches(idFormat) != true) ||
+                                    (memory.reflectorModelConfigId != null &&
+                                        ("reflector" !in nativeMemoryRoles || !memory.reflectorModelConfigId.matches(idFormat))) ||
+                                    (!memory.enabled && (memory.observerModelConfigId != null || memory.reflectorModelConfigId != null))
+                                ) {
+                                    throw IOException("Invalid native cloud memory status")
+                                }
+                            }
+                            parsed.accountRecall?.let { recall ->
+                                if (recall.revision < 0) throw IOException("Invalid account recall revision")
+                            }
+                            val tag = res.header("ETag")?.trim()?.takeIf { it.matches(bootstrapEtagPattern) }
+                            CloudBootstrapFetch.Updated(parsed, tag)
+                        }
+                        if (continuation.isActive) continuation.resume(outcome)
+                    } catch (error: Exception) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(
+                                if (error is CloudChatHttpException) error
+                                else IOException("Cloud response interrupted")
+                            )
+                        }
+                    }
+                }
+            })
+        }
     }
 
     suspend fun getAvatar(): ByteArray? {
@@ -736,6 +972,7 @@ internal class CloudChatClient private constructor(
         accountMemoryControls = accountRecallAvailable && mode.accountMemoryControls == true
         atomicTemporaryThreads = accountMemoryControls && mode.atomicTemporaryThreads
         supportsDeviceSessions = mode.accountAuth == DEVICE_AUTH_V1
+        supportsBootstrap = supportsDeviceSessions && mode.accountBootstrap == "v1"
         memoryAvailable = mode.memoryAvailable ?: false.takeIf { supportsDeviceSessions }
         deleteAvailable = mode.deleteAvailable
         renameAvailable = supportsDeviceSessions && mode.renameAvailable
@@ -759,6 +996,7 @@ internal class CloudChatClient private constructor(
         supportsModelImport = supportsByok && mode.accountByokIdempotentImport
         supportsHostedMcp = supportsByok && mode.accountMcp == "streamable-http-v1"
         supportsDeviceClaims = supportsHostedMcp && richTurns && mode.deviceToolClaims == "v1"
+        supportsCloudScheduledTaskTools = supportsHostedMcp && richTurns && mode.cloudScheduledTaskTools == "v1"
         automaticLegacyImport = mode.automaticLegacyImport && nativeMemoryRoles.isNotEmpty()
         if (supportsDeviceSessions) session.selectDeviceCookies()
     }
@@ -917,6 +1155,8 @@ internal class CloudChatClient private constructor(
         private set
     var supportsDeviceClaims = false
         private set
+    var supportsCloudScheduledTaskTools = false
+        private set
     var supportsHostedMcp = false
         private set
 
@@ -1074,14 +1314,16 @@ internal class CloudChatClient private constructor(
         skillBindings: List<CloudScheduledSkillBinding> = emptyList()
     ): CloudScheduledTask {
         check(accountScope != null && !closed)
+        val normalized = normalizeCloudScheduleInput(schedule, timezone)
+        val effectiveNextRunAt = nextRunAt ?: normalized.nextRunAt
         val payload = cloudScheduledTaskSelectionPayload(mcpTools, skillBindings).toMutableMap()
         val body = buildJsonObject {
             put("threadId", threadId)
             put("prompt", prompt)
-            put("schedule", schedule)
+            put("schedule", normalized.schedule)
             put("timezone", timezone)
             put("enabled", enabled)
-            nextRunAt?.let { put("nextRunAt", it) }
+            effectiveNextRunAt?.let { put("nextRunAt", it) }
             modelConfigId?.let { put("modelConfigId", it) }
             payload.forEach { (key, value) -> put(key, value) }
         }
@@ -1090,9 +1332,21 @@ internal class CloudChatClient private constructor(
 
     suspend fun updateScheduledTask(task: CloudScheduledTask, patch: JsonObject): CloudScheduledTask {
         check(accountScope != null && !closed && task.revision >= 0)
+        val rawSchedule = (patch["schedule"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val effectiveTimezone = (patch["timezone"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: task.timezone
+        val normalized = rawSchedule?.let { normalizeCloudScheduleInput(it, effectiveTimezone) }
         val payload = buildJsonObject {
             put("expectedRevision", task.revision)
-            for ((key, value) in patch) put(key, value)
+            for ((key, value) in patch) {
+                if (key == "schedule" && normalized != null) {
+                    put("schedule", normalized.schedule)
+                } else {
+                    put(key, value)
+                }
+            }
+            if (normalized?.nextRunAt != null && "nextRunAt" !in patch) {
+                put("nextRunAt", normalized.nextRunAt)
+            }
         }
         return json<CloudScheduledTaskReply>("/v1/scheduled-tasks/${pathId(task.id)}", payload.toString(), expectedStatus = 200, method = "PATCH").task
     }
@@ -1425,6 +1679,7 @@ internal class CloudChatClient private constructor(
 
     companion object {
         private val inviteFormat = Regex("[A-Za-z0-9_-]{32,128}")
+        private val bootstrapEtagPattern = Regex("\"[0-9a-f]{16,64}\"")
 
         private fun registrationOffer(mode: AuthMode): CloudRegistrationOffer? {
             if (mode.mode != "account" || mode.accountAuth != DEVICE_AUTH_V1) return null
@@ -1474,7 +1729,14 @@ internal class CloudChatClient private constructor(
             return signInAccount(email, password, profile.origin, profile.trust, profile.trust?.fingerprint)
         }
 
-        suspend fun resumeAccount(profile: MainCloudProfile, saved: MainCloudSavedSession): CloudChatClient {
+        suspend fun resumeAccount(profile: MainCloudProfile, saved: MainCloudSavedSession): CloudChatClient =
+            resumeAccountWithBootstrap(profile, saved, ifNoneMatch = null).first
+
+        suspend fun resumeAccountWithBootstrap(
+            profile: MainCloudProfile,
+            saved: MainCloudSavedSession,
+            ifNoneMatch: String? = null
+        ): Pair<CloudChatClient, CloudBootstrapFetch?> {
             require(saved.accountScope.matches(cloudAccountScopePattern))
             require(profile.trust == null || profile.trust.isValidFor(profile.origin))
             val client = CloudChatClient(profile.origin, profile.trust)
@@ -1489,9 +1751,14 @@ internal class CloudChatClient private constructor(
                 client.takeCapabilities(mode)
                 client.accountScope = saved.accountScope
                 client.session.seedDeviceCookie(saved.cookie)
+                if (client.supportsBootstrap) {
+                    val bootstrap = client.fetchBootstrap(ifNoneMatch)
+                    connected = true
+                    return client to bootstrap
+                }
                 if (client.verifyAccount() != saved.accountScope) throw CloudSessionRejected()
                 connected = true
-                return client
+                return client to null
             } finally {
                 if (!connected) client.clearSession()
             }

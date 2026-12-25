@@ -67,6 +67,11 @@ internal fun MainCloudConversationControls(vm: ChatViewModel, state: MainCloudSt
     val session = vm.cloudConversation
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         when {
+            state.threadLoading -> Unit
+            state.isOfflineCached && state.conversation -> FlowRow(Modifier.fillMaxWidth()) {
+                TextButton(colors = settingsTextButtonColors(), onClick = session::restoreSavedSession) { Text("重试连接") }
+                TextButton(colors = settingsTextButtonColors(), onClick = onAccount) { Text(stringResource(R.string.cloud_account)) }
+            }
             !state.connected && !state.busy -> TextButton(colors = settingsTextButtonColors(), onClick = onAccount) { Text(stringResource(R.string.cloud_sign_in_continue)) }
             state.createUnconfirmed && !state.busy -> TextButton(colors = settingsTextButtonColors(), onClick = session::refreshThreadList) {
                 Text(stringResource(R.string.cloud_check_created))
@@ -346,9 +351,10 @@ internal fun CloudTurn(state: MainCloudState, index: Int, vm: ChatViewModel, onO
                     endStateLabel = when (run.status) {
                         "cancelled" -> stringResource(R.string.cloud_stopped)
                         "interrupted" -> stringResource(R.string.cloud_interrupted)
+                        "failed" -> stringResource(R.string.cloud_failed)
                         else -> null
                     },
-                    endStateWarning = run.status == "interrupted",
+                    endStateWarning = run.status == "interrupted" || run.status == "failed",
                     canEdit = canAct && state.turnVersions && run.text.isNotBlank(),
                     onEditClick = { editing = true },
                     revisionIndexLabel = versions?.let { stringResource(R.string.revision_counter, it.position, it.total) },

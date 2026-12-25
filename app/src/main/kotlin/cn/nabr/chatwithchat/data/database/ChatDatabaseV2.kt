@@ -8,6 +8,7 @@ import cn.nabr.chatwithchat.data.database.dao.AccountSyncDao
 import cn.nabr.chatwithchat.data.database.dao.ChatHistoryDao
 import cn.nabr.chatwithchat.data.database.dao.ChatPlatformModelV2Dao
 import cn.nabr.chatwithchat.data.database.dao.ChatRoomV2Dao
+import cn.nabr.chatwithchat.data.database.dao.CloudThreadCacheDao
 import cn.nabr.chatwithchat.data.database.dao.ContextManagementDao
 import cn.nabr.chatwithchat.data.database.dao.McpDao
 import cn.nabr.chatwithchat.data.database.dao.MemoryActivityLogDao
@@ -39,6 +40,8 @@ import cn.nabr.chatwithchat.data.database.entity.ChatHistoryVectorEntryEntity
 import cn.nabr.chatwithchat.data.database.entity.ChatHistoryVectorSnapshotEntity
 import cn.nabr.chatwithchat.data.database.entity.ChatPlatformModelV2
 import cn.nabr.chatwithchat.data.database.entity.ChatRoomV2
+import cn.nabr.chatwithchat.data.database.entity.CloudThreadCacheEntity
+import cn.nabr.chatwithchat.data.database.entity.CloudThreadSnapshotCacheEntity
 import cn.nabr.chatwithchat.data.database.entity.ContextCheckpointSegment
 import cn.nabr.chatwithchat.data.database.entity.ContextNativeCompactionState
 import cn.nabr.chatwithchat.data.database.entity.ContextRangeState
@@ -123,10 +126,12 @@ import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskRunDao
         VisualAssetEntity::class,
         VisualAssetCatalogEntity::class,
         MessageVisualRefEntity::class,
-        VisualAssetProviderRefEntity::class
+        VisualAssetProviderRefEntity::class,
+        CloudThreadCacheEntity::class,
+        CloudThreadSnapshotCacheEntity::class
     ],
-    version = 36,
-    autoMigrations = [AutoMigration(from = 30, to = 31), AutoMigration(from = 31, to = 32), AutoMigration(from = 32, to = 33), AutoMigration(from = 33, to = 34), AutoMigration(from = 34, to = 35), AutoMigration(from = 35, to = 36)],
+    version = 37,
+    autoMigrations = [AutoMigration(from = 30, to = 31), AutoMigration(from = 31, to = 32), AutoMigration(from = 32, to = 33), AutoMigration(from = 33, to = 34), AutoMigration(from = 34, to = 35), AutoMigration(from = 35, to = 36), AutoMigration(from = 36, to = 37)],
     exportSchema = true
 )
 @TypeConverters(
@@ -141,6 +146,7 @@ import cn.nabr.chatwithchat.data.schedule.ChatScheduledTaskRunDao
 abstract class ChatDatabaseV2 : RoomDatabase() {
 
     abstract fun accountSyncDao(): AccountSyncDao
+    abstract fun cloudThreadCacheDao(): CloudThreadCacheDao
 
     abstract fun scheduledTaskDao(): ChatScheduledTaskDao
     abstract fun scheduledTaskRunDao(): ChatScheduledTaskRunDao

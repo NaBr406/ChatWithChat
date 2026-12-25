@@ -233,7 +233,7 @@ fun ChatShellScreen(
         snapshotFlow { drawerState.targetValue }
             .filter { targetValue -> targetValue == DrawerValue.Open }
             .collect {
-                if (!chatListState.isSelectionMode && !chatListState.isSearchMode) {
+                if (!chatListState.isSelectionMode && chatListState.selectedCloudThreadIds.isEmpty() && !chatListState.isSearchMode) {
                     homeViewModel.fetchChats()
                     session.refreshDrawer()
                 }
@@ -278,11 +278,15 @@ fun ChatShellScreen(
                 // 只接多选/搜索两态，普通关抽屉交给上面的原生跟手动画。
                 // 位置很关键：OnBackPressedDispatcher 是 LIFO 派发，只有组合在 ModalDrawerSheet 内部
                 // 才会晚于抽屉自己的 handler 注册，从而在这两态下抢先响应。
-                BackHandler(enabled = chatListState.isSelectionMode || chatListState.isSearchMode) {
-                    if (chatListState.isSelectionMode) {
-                        homeViewModel.disableSelectionMode()
-                    } else {
-                        homeViewModel.disableSearchMode()
+                BackHandler(
+                    enabled = chatListState.isSelectionMode ||
+                        chatListState.selectedCloudThreadIds.isNotEmpty() ||
+                        chatListState.isSearchMode
+                ) {
+                    when {
+                        chatListState.isSelectionMode -> homeViewModel.disableSelectionMode()
+                        chatListState.selectedCloudThreadIds.isNotEmpty() -> homeViewModel.clearCloudThreadSelection()
+                        else -> homeViewModel.disableSearchMode()
                     }
                 }
                 ChatHistoryDrawer(
@@ -317,35 +321,46 @@ fun ChatShellScreen(
                         }
                     },
                     cloudHistory = cloud.threads.map { thread ->
-                        CloudHistoryEntry(thread.id, thread.title, thread.archived, cloud.generating && cloud.conversationId == thread.id)
+                        CloudHistoryEntry(
+                            id = thread.id,
+                            title = thread.title,
+                            archived = thread.archived,
+                            running = cloud.generating && cloud.conversationId == thread.id,
+                            updatedAt = thread.updatedAt
+                        )
                     },
                     selectedCloudThreadIds = chatListState.selectedCloudThreadIds,
                     onCloudLongClick = homeViewModel::toggleCloudThreadSelection,
                     onCloudSelected = homeViewModel::toggleCloudThreadSelection,
                     onCloudArchiveSelected = {
-                        session.archiveSelectedThreads(chatListState.selectedCloudThreadIds) {
-                            homeViewModel.clearCloudThreadSelection()
-                        }
+                        session.archiveSelectedThreads(
+                            selectedThreadIds = chatListState.selectedCloudThreadIds,
+                            onCompleted = { homeViewModel.clearCloudThreadSelection() },
+                            onFailed = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
+                        )
                     },
                     onCloudRestoreSelected = {
-                        session.restoreSelectedThreads(chatListState.selectedCloudThreadIds) {
-                            homeViewModel.clearCloudThreadSelection()
-                        }
+                        session.restoreSelectedThreads(
+                            selectedThreadIds = chatListState.selectedCloudThreadIds,
+                            onCompleted = { homeViewModel.clearCloudThreadSelection() },
+                            onFailed = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
+                        )
                     },
                     onCloudDeleteSelected = { showCloudDeleteWarning = true },
                     onCloudExportSelected = { exportCloudArchive(chatListState.selectedCloudThreadIds) },
                     onCloudImport = ::importCloudArchive,
                     cloudActionsAvailable = cloud.connected,
+                    cloudDeleteAvailable = cloud.deleteAvailable != false,
                     onCloudClick = open@{ id ->
                         val current = session.state.value
-                        if (!current.connected || current.accountEpoch != cloud.accountEpoch || current.threads.none { it.id == id }) return@open
+                        if ((!current.connected && !current.cacheHydrated) || current.accountEpoch != cloud.accountEpoch || current.threads.none { it.id == id }) return@open
                         if (current.conversationId != id && (current.busy || current.unresolved || current.deleteUnconfirmed)) {
                             Toast.makeText(context, "请等待当前操作结束或核对发送结果", Toast.LENGTH_SHORT).show()
                             return@open
                         }
                         closeDrawer()
                         session.selectCloud()
-                        if (current.conversationId != id || !current.snapshotFresh) session.openThread(id)
+                        if (current.conversationId != id || (!current.snapshotFresh && current.connected)) session.openThread(id)
                         onCloudChat()
                     },
                     onChatClick = { chatRoom ->
@@ -444,14 +459,22 @@ fun ChatShellScreen(
     }
 
     if (showCloudDeleteWarning) {
+        val selectedIds = chatListState.selectedCloudThreadIds
         DeleteWarningDialog(
-            selectedCount = chatListState.selectedCloudThreadIds.size,
+            selectedCount = selectedIds.size,
             onDismissRequest = { showCloudDeleteWarning = false },
             onConfirm = {
                 showCloudDeleteWarning = false
-                session.deleteSelectedThreads(chatListState.selectedCloudThreadIds) {
-                    homeViewModel.clearCloudThreadSelection()
-                }
+                session.deleteSelectedThreads(
+                    selectedThreadIds = selectedIds,
+                    onCompleted = { deletedCount ->
+                        homeViewModel.clearCloudThreadSelection()
+                        Toast.makeText(context, context.getString(R.string.deleted_chats, deletedCount), Toast.LENGTH_SHORT).show()
+                    },
+                    onFailed = { message ->
+                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    }
+                )
             }
         )
     }

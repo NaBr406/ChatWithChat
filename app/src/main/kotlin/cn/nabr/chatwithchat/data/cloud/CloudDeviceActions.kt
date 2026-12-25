@@ -110,8 +110,17 @@ internal class CloudDeviceActions @Inject constructor(
     }
 
     private suspend fun verifyChoice(prompt: ApprovalPrompt, key: String, consent: DeviceConsent): AvailableChatModel {
-        val selected = requireNotNull(consent.model).model
-        return choices(prompt, key).single { it.model == selected }.model
+        val available = choices(prompt, key)
+        if (available.isEmpty()) throw DeviceFailure("unavailable")
+        consent.model?.let { explicit ->
+            return available.single { it.model == explicit.model }.model
+        }
+        val preferred = settings.resolveDefaultChatModel()
+        return available.firstOrNull { choice ->
+            preferred != null &&
+                choice.model.platformUid == preferred.platformUid &&
+                choice.model.modelId == preferred.modelId
+        }?.model ?: available.first().model
     }
 
     private suspend fun boundRoom(key: String): ChatRoomV2? {

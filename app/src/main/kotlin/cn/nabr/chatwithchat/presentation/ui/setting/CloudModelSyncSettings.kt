@@ -44,7 +44,8 @@ internal fun CloudModelSyncSettings(platform: PlatformV2, models: List<PlatformM
     var selecting by remember(platform.uid, status.profileRevision, status.accountEpoch) { mutableStateOf(false) }
     var consent by remember(platform, status.profileRevision, status.accountEpoch) { mutableStateOf<CloudModelUploadConsent?>(null) }
     var requested by remember(platform.uid, status.profileRevision, status.accountEpoch) { mutableStateOf(false) }
-    var automatic by remember(consent) { mutableStateOf(false) }
+    val autoSyncEnabled = platform.uid !in status.autoSyncOptOutPlatformUids
+    var automatic by remember(consent, autoSyncEnabled) { mutableStateOf(autoSyncEnabled) }
     val initialNote = remember(platform.uid, status.accountEpoch) { status.note }
     val endpoint = platform.deviceEndpoint()
     if (status.deviceInference && endpoint != null) {
@@ -76,8 +77,21 @@ internal fun CloudModelSyncSettings(platform: PlatformV2, models: List<PlatformM
     }
     val available = (listOf(platform.model) + models.filter { it.enabled }.map { it.modelId })
         .filter(String::isNotBlank).distinct().mapNotNull { model -> prepareCloudModel(platform, model, status.byokProtocols, status.supportsByokHeaders, status.supportsFullOpenAiUrl) }
-    val linked = platform.uid in status.autoSyncPlatformUids
     Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (available.isNotEmpty() || !autoSyncEnabled) {
+            SettingsRow(
+                title = stringResource(R.string.cloud_auto_sync),
+                enabled = !status.busy,
+                toggleValue = autoSyncEnabled,
+                onClick = {
+                    requested = true
+                    session.setPlatformAutoSyncEnabled(platform.uid, !autoSyncEnabled)
+                },
+                trailingContent = {
+                    Switch(checked = autoSyncEnabled, enabled = !status.busy, onCheckedChange = null, colors = settingsSwitchColors())
+                }
+            )
+        }
         SettingsRow(
             title = stringResource(if (available.isEmpty()) R.string.cloud_device_only else R.string.cloud_sync_model),
             enabled = !status.busy && available.isNotEmpty(),
@@ -103,21 +117,7 @@ internal fun CloudModelSyncSettings(platform: PlatformV2, models: List<PlatformM
                 )
             }
         }
-        if (linked) {
-            SettingsRow(
-                title = stringResource(R.string.cloud_auto_sync),
-                enabled = !status.busy,
-                toggleValue = true,
-                onClick = {
-                    requested = true
-                    session.stopModelAutoSync(platform.uid)
-                },
-                trailingContent = {
-                    Switch(checked = true, enabled = !status.busy, onCheckedChange = null, colors = settingsSwitchColors())
-                }
-            )
-        }
-        if ((requested || linked && status.note != initialNote) && status.note.isNotBlank()) Text(status.note, style = MaterialTheme.typography.bodyMedium)
+        if ((requested || autoSyncEnabled && status.note != initialNote) && status.note.isNotBlank()) Text(status.note, style = MaterialTheme.typography.bodyMedium)
     }
     consent?.let { confirmation ->
         HigActionDialog(

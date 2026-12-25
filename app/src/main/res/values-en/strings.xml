@@ -198,7 +198,7 @@
     <string name="cloud_device_only">On this device only</string>
     <string name="cloud_sync_model">Sync a model to the cloud</string>
     <string name="cloud_sync_unavailable">Check your key and model URL. Only public HTTPS endpoints and supported headers can be synced.</string>
-    <string name="cloud_sync_help">Your key is uploaded only after you select a model and confirm. Direct chats keep using the local key.</string>
+    <string name="cloud_sync_help">Eligible public HTTPS provider keys and models sync to the cloud automatically by default. You can also sync a single model here or turn off auto-sync. Direct chats keep using the local key.</string>
     <string name="cloud_auto_sync">Sync key changes</string>
     <string name="cloud_sync_title">Sync this API key?</string>
     <string name="cloud_sync_notice">Cloud: %1$s\nModel: %2$s\nProvider: %3$s (%4$s)\n\nThis sync includes the model name, service URL, key and configured custom headers. Keys and headers are stored encrypted. Other signed-in devices can use the model without downloading the key.\n\nWhen you send a chat, the cloud and selected provider also receive your message, its attachments, applicable instructions and selected Skills.</string>
@@ -291,6 +291,7 @@
     <string name="reasoning_mode_not_supported">Unavailable</string>
     <string name="cloud_stopped">Stopped</string>
     <string name="cloud_interrupted">Response interrupted</string>
+    <string name="cloud_failed">Response failed</string>
     <string name="provider_key_set">Set</string>
     <string name="provider_models_unavailable">Could not load models. Check your connection and API key, then try again.</string>
 
@@ -457,6 +458,7 @@
     <string name="mcp_on_device">On this device</string>
     <string name="mcp_host_delete">Remove %1$s and its access token from the cloud? Local settings will be kept.</string>
     <string name="mcp_cloud_request">Allow this cloud tool call?</string>
+    <string name="mcp_cloud_high_risk_request">Allow this high-risk MCP tool call?</string>
     <string name="mcp_cloud_target">Send these arguments to %2$s at %1$s and return its result to the current model.</string>
     <string name="mcp_cloud_allow">Allow once</string>
     <string name="mcp_cloud_deny">Deny</string>
@@ -518,9 +520,12 @@
     <string name="account_sync_issue_tool_message">This MCP or tool record needs credentials that are not on this device. Android will not copy or invent credentials. Add local credentials before retrying, or ignore this item.</string>
     <string name="account_sync_issue_generic_message">This sync data cannot currently be restored safely on this device. Retry it or explicitly ignore it.</string>
 
-    <string name="cloud_task_history">执行记录</string>
-    <string name="cloud_task_history_title">任务执行记录</string>
-    <string name="cloud_task_history_empty">暂无执行记录</string>
+    <string name="cloud_task_history">Execution history</string>
+    <string name="cloud_task_history_title">Execution history</string>
+    <string name="cloud_task_history_empty">No executions yet</string>
+    <string name="cloud_task_run_started">Task run started</string>
+    <string name="cloud_task_last_run">Last run %1$s</string>
+    <string name="cloud_task_load_failed">Could not load cloud tasks. Check your network and try again.</string>
     <string name="task_execution_history">Execution history</string>
     <string name="task_execution_history_empty">No executions yet</string>
     <string name="task_execution_error">Error: %1$s</string>
